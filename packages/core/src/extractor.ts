@@ -5,7 +5,16 @@ import "dotenv/config";
 
 // 1. Strict schema rules to keep the JSON graphs organized
 export const ALLOWED_NODE_TYPES = z.enum(["Policy", "Condition", "Action", "Person", "System", "Process"]);
-export const ALLOWED_EDGE_TYPES = z.enum(["HAS_RULE", "TRIGGERS", "RESPONSIBLE_FOR", "DEPENDS_ON", "OVERRIDES"]);
+
+// EXTENSION: Added IS_SUBCOMPONENT_OF to enable pristine parent-child hierarchy building
+export const ALLOWED_EDGE_TYPES = z.enum([
+  "HAS_RULE", 
+  "TRIGGERS", 
+  "RESPONSIBLE_FOR", 
+  "DEPENDS_ON", 
+  "OVERRIDES", 
+  "IS_SUBCOMPONENT_OF"
+]);
 
 export const NodeSchema = z.object({
   id: z.string().describe("A unique, lowercased snake_case ID. Example: 'aniket_barun', 'database_p0_incident'"),
@@ -28,7 +37,7 @@ export const GraphFragmentSchema = z.object({
 export type GraphFragment = z.infer<typeof GraphFragmentSchema>;
 
 // Initialize the OpenAI client pointing to NVIDIA's base URL
-const openai = new OpenAI({
+export const openai = new OpenAI({
   apiKey: process.env.NVIDIA_API_KEY,
   baseURL: 'https://integrate.api.nvidia.com/v1',
 });
@@ -57,9 +66,18 @@ export function chunkUnstructuredText(text: string, maxParagraphs: number = 2): 
 /**
  * Streams the response from NVIDIA gpt-oss-120b, displays reasoning steps,
  * and compiles the incoming data safely into a validated JSON Graph Fragment.
+ * Incorporates a snapshot of existing graph system memory to force structural deduplication.
  */
-export async function streamAndExtractGraph(unstructuredText: string): Promise<GraphFragment> {
+export async function streamAndExtractGraph(
+  unstructuredText: string,
+  existingEntities: Array<{ id: string, type: string, label: string }> = []
+): Promise<GraphFragment> {
   const jsonSchema = zodToJsonSchema(GraphFragmentSchema);
+
+  // Stringify database memory slice into a compact in-context list for the system instruction window
+  const entityReferenceList = existingEntities
+    .map(e => `- ID: "${e.id}" (Type: ${e.type}, Label: "${e.label}")`)
+    .join("\n");
   
   const completion = await openai.chat.completions.create({
     model: "openai/gpt-oss-120b",
@@ -68,6 +86,12 @@ export async function streamAndExtractGraph(unstructuredText: string): Promise<G
         role: "system",
         content: `You are the strict structural parsing engine for Project Lattice. 
         Convert the raw input text completely into a valid JSON object matching the requested schema.
+
+        CRITICAL ENTITY DEDUPLICATION RULE:
+        Here is a reference list of nodes that ALREADY exist in our system graph memory:
+        ${entityReferenceList || "No existing entities in database yet."}
+
+        If an entity or concept extracted from the user text closely matches, describes, or references an item in the list above, you MUST reuse that exact "id" and "type". Do NOT create a duplicate node with a variant name or alternative ID string. If it matches nothing in the historical cache, generate a brand new lowercased snake_case ID.
 
         CRITICAL NODE VALIDATION RULES:
         Every node object MUST have exactly these three keys:
@@ -81,7 +105,7 @@ export async function streamAndExtractGraph(unstructuredText: string): Promise<G
         Every edge object MUST have exactly these four keys:
         1. "source": string (the source node ID)
         2. "target": string (the target node ID)
-        3. "type": string (MUST be one of: "HAS_RULE", "TRIGGERS", "RESPONSIBLE_FOR", "DEPENDS_ON", "OVERRIDES")
+        3. "type": string (MUST be one of: "HAS_RULE", "TRIGGERS", "RESPONSIBLE_FOR", "DEPENDS_ON", "OVERRIDES", "IS_SUBCOMPONENT_OF")
         4. "description": string (clear text context explaining the connection)
 
         CRITICAL DIRECTION: Do NOT use the key "relationship". You MUST use the key "type" for edge connections.`
@@ -99,7 +123,7 @@ export async function streamAndExtractGraph(unstructuredText: string): Promise<G
     },
     stream: true
   });
-   
+     
   let fullJsonBuffer = "";
   
   for await (const chunk of completion) {
@@ -113,7 +137,7 @@ export async function streamAndExtractGraph(unstructuredText: string): Promise<G
     const textChunk = chunk.choices[0]?.delta?.content || '';
     fullJsonBuffer += textChunk;
     
-    // Print the raw JSON building in real-time to the terminal terminal
+    // Print the raw JSON building in real-time to the terminal
     process.stdout.write(textChunk);
   }
   

@@ -1,5 +1,5 @@
 import neo4j from 'neo4j-driver';
-import { GraphFragment } from './extractor.js';
+import { GraphFragment, openai } from './extractor.js';
 
 // Connect using the standard Bolt protocol exposed by our local Docker container
 const driver = neo4j.driver(
@@ -33,7 +33,7 @@ export async function getExistingSystemEntities(): Promise<Array<{ id: string, t
 
 /**
  * Safely reconciles and commits an incoming streaming graph fragment into Memgraph.
- * Uses an upsert strategy for nodes and handles dynamic edge pruning on OVERRIDES.
+ * Uses an upsert strategy for nodes and dynamically cuts stale paths on route changes.
  */
 export async function reconcileAndCommitGraph(fragment: GraphFragment): Promise<void> {
   const session = driver.session();
@@ -56,18 +56,19 @@ export async function reconcileAndCommitGraph(fragment: GraphFragment): Promise<
       });
     }
 
-    // 2. Commit Edges and process dynamic relationship dependencies
+    // 2. Commit Edges and process dynamic routing overrides
     for (const edge of fragment.edges) {
       
-      // Dynamic Edge Pruning: If a new explicit OVERRIDES rule is processed,
-      // trace the target and prune stale standard triggering pathways to resolve contradictions.
-      if (edge.type === 'OVERRIDES') {
-        console.log(`⚠️ Conflict Detected: [${edge.source}] overrides a system pathway. Pruning stale pipeline vertices...`);
+      // FIXED TYPE-MATCHING DIvERTER: Scope deletions strictly to the active relationship type
+      // to prevent alternative valid asset tracks from getting wiped out natively.
+      if (edge.type === 'OVERRIDES' || edge.description.toLowerCase().includes('instead of')) {
+        console.log(`⚠️ Route Diversion Detected: Severing stale [${edge.type}] channels for ${edge.source}...`);
         
         await session.run(`
-          MATCH (src:LatticeNode { id: $source })-[stale:CONNECTION { type: "TRIGGERS" }]->(target:LatticeNode)
+          MATCH (src:LatticeNode { id: $source })-[stale:CONNECTION { type: $type }]->(old_target:LatticeNode)
+          WHERE old_target.id <> $target
           DELETE stale
-        `, { source: edge.source });
+        `, { source: edge.source, target: edge.target, type: edge.type });
       }
 
       // Merge relationship paths cleanly
@@ -91,6 +92,69 @@ export async function reconcileAndCommitGraph(fragment: GraphFragment): Promise<
   } catch (error) {
     console.error("❌ Graph Reconciliation Layer Exception:", error);
     throw error;
+  } finally {
+    await session.close();
+  }
+}
+
+/**
+ * Dynamically compiles a node's local graph infrastructure topology 
+ * into a clean, human-readable Markdown summary panel on-demand.
+ * DIRECTION-AGNOSTIC: Fetches both incoming and outgoing edges.
+ */
+export async function generateNodeMarkdownSummary(nodeId: string): Promise<string> {
+  const session = driver.session();
+  
+  try {
+    // Bidirectional query structure captures complete system context loops
+    const result = await session.run(`
+      MATCH (target:LatticeNode { id: $id })
+      OPTIONAL MATCH (target)-[r:CONNECTION]-(neighbor:LatticeNode)
+      RETURN target, r, neighbor
+    `, { id: nodeId });
+
+    if (result.records.length === 0) {
+      return `### Node Not Found\nNo active graph coordinates matching \`${nodeId}\` exist in memory.`;
+    }
+
+    const rootRecord = result.records[0];
+    const targetNode = rootRecord.get('target').properties;
+    
+    // Structure into a clean slice payload for the compiler
+    const structuralSlice = {
+      name: targetNode.label,
+      type: targetNode.type,
+      id: nodeId,
+      connections: result.records
+        .filter(record => record.get('r') !== null)
+        .map(record => ({
+          relationshipType: record.get('r').properties.type,
+          description: record.get('r').properties.description,
+          connectedNodeLabel: record.get('neighbor').properties.label,
+          connectedNodeType: record.get('neighbor').properties.type
+        }))
+    };
+
+    const completion = await openai.chat.completions.create({
+      model: "meta/llama-3.1-8b-instruct", 
+      messages: [
+        {
+          role: "system",
+          content: "You are the automated UI documentation generator for Project Lattice. Convert the provided clean JSON graph slice into a precise, sleek, bulleted Markdown summary panel for a web dashboard. Do not hallucinate outside info or introduce narrative filler."
+        },
+        {
+          role: "user",
+          content: `Generate a markdown overview panel for this architectural data state:\n${JSON.stringify(structuralSlice, null, 2)}`
+        }
+      ],
+      temperature: 0.1
+    });
+
+    return completion.choices[0].message.content || "Failed to generate overview metadata panel.";
+
+  } catch (error) {
+    console.error(`❌ Summary compilation exception for node [${nodeId}]:`, error);
+    return `### Connection System Error\nCould not compile active state tracking summary view for \`${nodeId}\`.`;
   } finally {
     await session.close();
   }

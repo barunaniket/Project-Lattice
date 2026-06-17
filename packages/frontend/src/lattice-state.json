@@ -1,24 +1,34 @@
 {
   "nodes": [
     {
-      "id": "aniket_barun",
-      "type": "Person",
-      "label": "Aniket Barun"
+      "id": "database_failover_incident",
+      "type": "Condition",
+      "label": "Database failover incident"
     },
     {
-      "id": "direct_pipeline_bypass",
+      "id": "iam_auth_gateway_latency_exceeds_500ms",
+      "type": "Condition",
+      "label": "IAM Auth Gateway latency exceeds 500ms"
+    },
+    {
+      "id": "emergency_degradation_state",
       "type": "Process",
-      "label": "Direct pipeline bypass"
+      "label": "Emergency Degradation State"
     },
     {
-      "id": "devops_team",
+      "id": "aniket_temporary_backup_proxy",
       "type": "System",
-      "label": "DevOps team"
+      "label": "Aniket's temporary backup proxy"
     },
     {
-      "id": "devops_group_channel",
-      "type": "System",
-      "label": "DevOps group channel"
+      "id": "active_session_token",
+      "type": "Condition",
+      "label": "Active session token issued by IAM Auth Gateway"
+    },
+    {
+      "id": "unauthenticated_mutation",
+      "type": "Condition",
+      "label": "Unauthenticated database mutation"
     },
     {
       "id": "supabase",
@@ -26,51 +36,75 @@
       "label": "Supabase"
     },
     {
-      "id": "devops_team_down",
-      "type": "Condition",
-      "label": "DevOps team down"
+      "id": "central_audit_ledger",
+      "type": "System",
+      "label": "Central Audit Ledger"
     },
     {
-      "id": "override_devops_channel",
-      "type": "Action",
-      "label": "Override DevOps group channel"
+      "id": "policy_override_session_token_requirement",
+      "type": "Policy",
+      "label": "Override standard session token requirement during Emergency Degradation State"
     },
     {
-      "id": "log_incidents_to_supabase",
+      "id": "divert_and_log_bypass_to_supabase",
       "type": "Action",
-      "label": "Log incidents to Supabase"
+      "label": "Divert compliance metrics and log bypass incidents to Supabase"
     }
   ],
   "edges": [
     {
-      "source": "aniket_barun",
-      "target": "direct_pipeline_bypass",
-      "type": "RESPONSIBLE_FOR",
-      "description": "Aniket set up the direct pipeline bypass"
-    },
-    {
-      "source": "devops_team_down",
-      "target": "override_devops_channel",
+      "source": "database_failover_incident",
+      "target": "emergency_degradation_state",
       "type": "TRIGGERS",
-      "description": "When DevOps team is down, the override action is triggered"
+      "description": "A database failover incident triggers entry into Emergency Degradation State"
     },
     {
-      "source": "devops_team_down",
-      "target": "log_incidents_to_supabase",
+      "source": "iam_auth_gateway_latency_exceeds_500ms",
+      "target": "emergency_degradation_state",
       "type": "TRIGGERS",
-      "description": "When DevOps team is down, logging incidents to Supabase is triggered"
+      "description": "IAM Auth Gateway latency >500ms triggers entry into Emergency Degradation State"
     },
     {
-      "source": "override_devops_channel",
-      "target": "devops_group_channel",
+      "source": "emergency_degradation_state",
+      "target": "policy_override_session_token_requirement",
+      "type": "HAS_RULE",
+      "description": "During Emergency Degradation State, the proxy overrides the standard session token requirement"
+    },
+    {
+      "source": "policy_override_session_token_requirement",
+      "target": "aniket_temporary_backup_proxy",
+      "type": "DEPENDS_ON",
+      "description": "The override is performed by Aniket's temporary backup proxy"
+    },
+    {
+      "source": "policy_override_session_token_requirement",
+      "target": "active_session_token",
       "type": "OVERRIDES",
-      "description": "Override replaces the DevOps group channel"
+      "description": "The override supersedes the active session token requirement"
     },
     {
-      "source": "log_incidents_to_supabase",
+      "source": "policy_override_session_token_requirement",
+      "target": "unauthenticated_mutation",
+      "type": "TRIGGERS",
+      "description": "The override permits unauthenticated database mutations"
+    },
+    {
+      "source": "policy_override_session_token_requirement",
+      "target": "divert_and_log_bypass_to_supabase",
+      "type": "HAS_RULE",
+      "description": "The override includes diverting compliance metrics and logging bypass incidents to Supabase"
+    },
+    {
+      "source": "divert_and_log_bypass_to_supabase",
       "target": "supabase",
       "type": "DEPENDS_ON",
-      "description": "Logging action writes incidents to Supabase"
+      "description": "Bypass incidents are logged directly to Supabase"
+    },
+    {
+      "source": "divert_and_log_bypass_to_supabase",
+      "target": "central_audit_ledger",
+      "type": "OVERRIDES",
+      "description": "Logging bypasses the Central Audit Ledger"
     }
   ]
 }
