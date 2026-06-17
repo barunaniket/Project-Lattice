@@ -1,0 +1,11 @@
+{
+  "name": "@lattice/core",
+  "version": "1.0.0",
+  "main": "src/index.ts",
+  "type": "module",
+  "dependencies": {
+    "openai": "^4.0.0",
+    "zod": "^3.0.0",
+    "zod-to-json-schema": "^3.0.0"
+  }
+}
