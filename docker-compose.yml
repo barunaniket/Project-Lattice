@@ -1,0 +1,24 @@
+version: '3.8'
+
+services:
+  memgraph:
+    image: memgraph/memgraph-mage:latest
+    container_name: lattice-memgraph
+    ports:
+      - "7687:7687" # Bolt protocol port for backend connection
+      - "7444:7444" # WebSocket log port
+    volumes:
+      - mg_lib:/var/lib/memgraph
+
+  memgraph-lab:
+    image: memgraph/lab:latest
+    container_name: lattice-lab
+    ports:
+      - "3000:3000" # Visual browser dashboard
+    depends_on:
+      - memgraph
+    environment:
+      - QUICK_CONNECT_MG_HOST=memgraph
+
+volumes:
+  mg_lib:
