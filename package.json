@@ -6,7 +6,8 @@
     "packages/*"
   ],
   "scripts": {
-    "test:core": "tsx --env-file=.env packages/core/src/index.ts"
+    "test:core": "tsx --env-file=.env packages/core/src/index.ts",
+    "dev:frontend": "vite packages/frontend"
   },
   "devDependencies": {
     "typescript": "^5.0.0",

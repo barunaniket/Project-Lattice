@@ -1,0 +1,99 @@
+{
+  "nodes": [
+    {
+      "id": "production_database_bottleneck",
+      "type": "Condition",
+      "label": "Production database bottleneck occurs"
+    },
+    {
+      "id": "on_call_engineer",
+      "type": "Person",
+      "label": "On-call engineer"
+    },
+    {
+      "id": "devops_group",
+      "type": "System",
+      "label": "DevOps group"
+    },
+    {
+      "id": "alert_action",
+      "type": "Action",
+      "label": "Trigger alert to DevOps group"
+    },
+    {
+      "id": "krishna",
+      "type": "Person",
+      "label": "Krishna"
+    },
+    {
+      "id": "kishan",
+      "type": "Person",
+      "label": "Kishan"
+    },
+    {
+      "id": "standard_alert_system",
+      "type": "System",
+      "label": "Standard alert system"
+    },
+    {
+      "id": "supabase",
+      "type": "System",
+      "label": "Supabase"
+    },
+    {
+      "id": "log_bug_action",
+      "type": "Action",
+      "label": "Log bug directly into Supabase"
+    }
+  ],
+  "edges": [
+    {
+      "source": "production_database_bottleneck",
+      "target": "alert_action",
+      "type": "TRIGGERS",
+      "description": "Bottleneck occurrence triggers alert to DevOps group"
+    },
+    {
+      "source": "on_call_engineer",
+      "target": "alert_action",
+      "type": "RESPONSIBLE_FOR",
+      "description": "On-call engineer must trigger alert to DevOps group"
+    },
+    {
+      "source": "alert_action",
+      "target": "devops_group",
+      "type": "TRIGGERS",
+      "description": "Alert is sent to DevOps group"
+    },
+    {
+      "source": "krishna",
+      "target": "standard_alert_system",
+      "type": "OVERRIDES",
+      "description": "Krishna overrides the standard alert system"
+    },
+    {
+      "source": "kishan",
+      "target": "standard_alert_system",
+      "type": "OVERRIDES",
+      "description": "Kishan overrides the standard alert system"
+    },
+    {
+      "source": "krishna",
+      "target": "log_bug_action",
+      "type": "RESPONSIBLE_FOR",
+      "description": "Krishna logs bug directly into Supabase"
+    },
+    {
+      "source": "kishan",
+      "target": "log_bug_action",
+      "type": "RESPONSIBLE_FOR",
+      "description": "Kishan logs bug directly into Supabase"
+    },
+    {
+      "source": "log_bug_action",
+      "target": "supabase",
+      "type": "DEPENDS_ON",
+      "description": "Logging bug depends on Supabase"
+    }
+  ]
+}
