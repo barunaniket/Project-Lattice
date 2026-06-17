@@ -1,99 +1,76 @@
 {
   "nodes": [
     {
-      "id": "condition_production_db_bottleneck",
-      "type": "Condition",
-      "label": "Production database bottleneck"
-    },
-    {
-      "id": "person_on_call_engineer",
+      "id": "aniket_barun",
       "type": "Person",
-      "label": "On-call engineer"
+      "label": "Aniket Barun"
     },
     {
-      "id": "action_trigger_alert",
-      "type": "Action",
-      "label": "Trigger alert to DevOps group"
-    },
-    {
-      "id": "system_devops_group",
-      "type": "System",
-      "label": "DevOps group"
-    },
-    {
-      "id": "person_krishna",
-      "type": "Person",
-      "label": "Krishna"
-    },
-    {
-      "id": "person_kishan",
-      "type": "Person",
-      "label": "Kishan"
-    },
-    {
-      "id": "system_standard_alert_system",
-      "type": "System",
-      "label": "Standard alert system"
-    },
-    {
-      "id": "process_logging_bug",
+      "id": "direct_pipeline_bypass",
       "type": "Process",
-      "label": "Log bug directly into Supabase"
+      "label": "Direct pipeline bypass"
     },
     {
-      "id": "system_supabase",
+      "id": "devops_team",
+      "type": "System",
+      "label": "DevOps team"
+    },
+    {
+      "id": "devops_group_channel",
+      "type": "System",
+      "label": "DevOps group channel"
+    },
+    {
+      "id": "supabase",
       "type": "System",
       "label": "Supabase"
+    },
+    {
+      "id": "devops_team_down",
+      "type": "Condition",
+      "label": "DevOps team down"
+    },
+    {
+      "id": "override_devops_channel",
+      "type": "Action",
+      "label": "Override DevOps group channel"
+    },
+    {
+      "id": "log_incidents_to_supabase",
+      "type": "Action",
+      "label": "Log incidents to Supabase"
     }
   ],
   "edges": [
     {
-      "source": "condition_production_db_bottleneck",
-      "target": "action_trigger_alert",
+      "source": "aniket_barun",
+      "target": "direct_pipeline_bypass",
+      "type": "RESPONSIBLE_FOR",
+      "description": "Aniket set up the direct pipeline bypass"
+    },
+    {
+      "source": "devops_team_down",
+      "target": "override_devops_channel",
       "type": "TRIGGERS",
-      "description": "When a production database bottleneck occurs, it triggers the alert action."
+      "description": "When DevOps team is down, the override action is triggered"
     },
     {
-      "source": "person_on_call_engineer",
-      "target": "action_trigger_alert",
-      "type": "RESPONSIBLE_FOR",
-      "description": "On-call engineer is responsible for triggering the alert."
+      "source": "devops_team_down",
+      "target": "log_incidents_to_supabase",
+      "type": "TRIGGERS",
+      "description": "When DevOps team is down, logging incidents to Supabase is triggered"
     },
     {
-      "source": "action_trigger_alert",
-      "target": "system_devops_group",
-      "type": "DEPENDS_ON",
-      "description": "Alert is sent to the DevOps group."
-    },
-    {
-      "source": "person_krishna",
-      "target": "system_standard_alert_system",
+      "source": "override_devops_channel",
+      "target": "devops_group_channel",
       "type": "OVERRIDES",
-      "description": "Krishna overrides the standard alert system when handling a bottleneck."
+      "description": "Override replaces the DevOps group channel"
     },
     {
-      "source": "person_kishan",
-      "target": "system_standard_alert_system",
-      "type": "OVERRIDES",
-      "description": "Kishan overrides the standard alert system when handling a bottleneck."
-    },
-    {
-      "source": "person_krishna",
-      "target": "process_logging_bug",
-      "type": "RESPONSIBLE_FOR",
-      "description": "Krishna logs the bug directly into Supabase."
-    },
-    {
-      "source": "person_kishan",
-      "target": "process_logging_bug",
-      "type": "RESPONSIBLE_FOR",
-      "description": "Kishan logs the bug directly into Supabase."
-    },
-    {
-      "source": "process_logging_bug",
-      "target": "system_supabase",
+      "source": "log_incidents_to_supabase",
+      "target": "supabase",
       "type": "DEPENDS_ON",
-      "description": "Logging process stores the bug in Supabase."
+      "description": "Logging action writes incidents to Supabase"
     }
   ]
 }

@@ -1,39 +1,55 @@
 import { chunkUnstructuredText, streamAndExtractGraph } from "./extractor.js";
-import { commitGraphToDatabase, closeDatabaseConnection } from "./database.js";
+import { getExistingSystemEntities, reconcileAndCommitGraph, closeDatabaseConnection } from "./database.js";
 import * as fs from "fs";
 import * as path from "path";
 
-async function runIngestionTest() {
-  const sampleDataStream = `
-    INCIDENT LOG 10:42 AM:
-    If a production database bottleneck occurs, the on-call engineer must trigger an alert to the DevOps group.
-    
-    SLACK THREAD 11:15 AM:
-    Aniket Barun: Hey team, just a heads up on the incident flow. 
-    If Krishna or Kishan are already handling a database bottleneck, they completely override the standard alert system.
-    They are responsible for logging the bug directly into Supabase instead of triggering a DevOps alert.
-  `;
+async function runSequentialChallengeTest() {
+  // Phase 1 Payload
+  const doc1 = "Our DevOps Group handles all primary infrastructure scaling workflows and owns the main deployment channels.";
+  
+  // Phase 2 Payload (Injected synonyms and contradictions)
+  const doc2 = "Yo, emergency update: Aniket Barun just set up a direct pipeline bypass. If the devops team goes down, Aniket's scripts completely override the devops group channel and log incidents straight to Supabase.";
 
-  console.log("--- Project Lattice: Ingestion & DB Commit Pipeline ---");
-  const chunks = chunkUnstructuredText(sampleDataStream, 2);
-  const targetChunk = chunks.join("\n"); 
+  const outputPath = path.join(process.cwd(), "packages", "frontend", "src", "lattice-state.json");
 
   try {
-    const validatedGraph = await streamAndExtractGraph(targetChunk);
+    // --- CYCLE 1: BASELINE ---
+    console.log("\n=============================================");
+    console.log("🚀 STARTING INGESTION CYCLE 1: BASELINE");
+    console.log("=============================================");
     
-    // Save to file for frontend canvas visualization
-    const outputPath = path.join(process.cwd(), "packages", "frontend", "src", "lattice-state.json");
-    fs.writeFileSync(outputPath, JSON.stringify(validatedGraph, null, 2), "utf-8");
-    console.log(`✓ Local JSON synchronized.`);
+    const existingNodes1 = await getExistingSystemEntities();
+    const graph1 = await streamAndExtractGraph(doc1, existingNodes1);
+    
+    // Save to disk and commit to database
+    fs.writeFileSync(outputPath, JSON.stringify(graph1, null, 2), "utf-8");
+    await reconcileAndCommitGraph(graph1);
 
-    // Commit natively to Memgraph Graph Database instance
-    await commitGraphToDatabase(validatedGraph);
+
+    // --- CYCLE 2: CHALLENGE INJECTION ---
+    console.log("\n=============================================");
+    console.log("🔥 STARTING INGESTION CYCLE 2: CONFLICT & SYNONYM CHALLENGE");
+    console.log("=============================================");
+    
+    // Pull the memory state we JUST committed in Cycle 1
+    const existingNodes2 = await getExistingSystemEntities();
+    console.log(`\n[Memory Check] DB contains ${existingNodes2.length} entities. Handing context to LLM...`);
+
+    const graph2 = await streamAndExtractGraph(doc2, existingNodes2);
+    
+    // Save the combined ultimate state out for our visual web canvas
+    fs.writeFileSync(outputPath, JSON.stringify(graph2, null, 2), "utf-8");
+    await reconcileAndCommitGraph(graph2);
+
+    console.log("\n=============================================");
+    console.log("✓ ALL INGESTION CYCLES COMPLETE");
+    console.log("=============================================");
 
   } catch (error) {
-    console.error("\n❌ Pipeline failed:", error);
+    console.error("\n❌ Gauntlet pipeline failed:", error);
   } finally {
     await closeDatabaseConnection();
   }
 }
 
-runIngestionTest();
+runSequentialChallengeTest();
