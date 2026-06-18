@@ -2,6 +2,7 @@ import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { withSession, initSchema, closeDriver } from "../src/db.js";
 import { runTimelineHealer } from "../src/healers/timeline.js";
 import { runIntegrityHealer } from "../src/healers/integrity.js";
+import { mergeNodes } from "../src/healers/dedup.js";
 import { revertHeal } from "../src/heal-audit.js";
 
 /**
@@ -88,6 +89,43 @@ describe.skipIf(!runDb)("healers (integration)", () => {
       s.run(`MATCH (:LatticeNode { id:'test_rsrc' })-[r:CONNECTION]->(:LatticeNode { id:'test_rdst' }) RETURN r.valid_to AS validTo`)
     );
     expect(res.records[0].get("validTo")).toBe("Infinity");
+  });
+
+  it("dedup mergeNodes remaps edges + tombstones without violating the unique-id constraint", async () => {
+    // Regression for the bug where MERGE bound the survivor inline and created a duplicate node.
+    await withSession((s) =>
+      s.run(`
+        MERGE (surv:LatticeNode { id: 'test_surv' }) SET surv.type='System', surv.label='Survivor', surv.status='active', surv.created_at=1
+        MERGE (dup:LatticeNode { id: 'test_dup' })  SET dup.type='System',  dup.label='Duplicate', dup.status='active', dup.created_at=2
+        MERGE (inn:LatticeNode { id: 'test_in' })   SET inn.type='Person',  inn.label='Inbound',   inn.status='active', inn.created_at=1
+        MERGE (out:LatticeNode { id: 'test_out' })  SET out.type='System',  out.label='Outbound',  out.status='active', out.created_at=1
+        MERGE (inn)-[:CONNECTION { type:'RESPONSIBLE_FOR' }]->(dup)
+        MERGE (dup)-[:CONNECTION { type:'DEPENDS_ON' }]->(out)
+      `)
+    );
+
+    const row = (id: string) => ({ id, type: "System", label: id, embedding: null, createdAt: 1 });
+    await expect(mergeNodes(row("test_surv"), row("test_dup"))).resolves.toBeUndefined();
+
+    const res = await withSession(async (s) => {
+      const dup = await s.run(`MATCH (d:LatticeNode { id:'test_dup' }) RETURN coalesce(d.status,'active') AS status, d.merged_into AS into`);
+      const inbound = await s.run(`MATCH (:LatticeNode { id:'test_in' })-[r:CONNECTION]->(t:LatticeNode) RETURN t.id AS to`);
+      const outbound = await s.run(`MATCH (s:LatticeNode)-[r:CONNECTION]->(:LatticeNode { id:'test_out' }) RETURN s.id AS from`);
+      const survCount = await s.run(`MATCH (n:LatticeNode { id:'test_surv' }) RETURN count(n) AS n`);
+      return {
+        dupStatus: dup.records[0].get("status"),
+        dupInto: dup.records[0].get("into"),
+        inboundTo: inbound.records.map((r) => r.get("to")),
+        outboundFrom: outbound.records.map((r) => r.get("from")),
+        survCount: Number(survCount.records[0].get("n")),
+      };
+    });
+
+    expect(res.survCount).toBe(1); // no duplicate survivor node was created
+    expect(res.dupStatus).toBe("tombstoned");
+    expect(res.dupInto).toBe("test_surv");
+    expect(res.inboundTo).toContain("test_surv"); // inbound edge remapped to survivor
+    expect(res.outboundFrom).toContain("test_surv"); // outbound edge remapped to survivor
   });
 
   it("integrity healer removes a self-loop and revert restores it", async () => {

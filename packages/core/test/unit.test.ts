@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { cosineSimilarity } from "../src/llm.js";
 import { Mutex } from "../src/lock.js";
-import { chooseSurvivor, memoKey, buildCandidates, NodeRow } from "../src/healers/dedup.js";
+import { chooseSurvivor, memoKey, buildCandidates, isAcronymPair, NodeRow } from "../src/healers/dedup.js";
 import { GraphFragmentSchema } from "../src/extractor.js";
 
 describe("cosineSimilarity", () => {
@@ -78,12 +78,37 @@ describe("buildCandidates (embedding pre-filter)", () => {
     expect(pairs).not.toContain("a-g"); // cross type but only ~0.88 < 0.93
   });
 
+  it("proposes acronym/full-name pairs even when embeddings disagree", () => {
+    // Orthogonal embeddings (cosine 0) would normally never be candidates...
+    const nodes: NodeRow[] = [
+      node("cis", "System", [1, 0, 0]),
+      { id: "customer_identity_service", type: "System", label: "Customer Identity Service", embedding: [0, 1, 0], createdAt: 1 },
+    ];
+    // ...but "cis" is the initialism of "Customer Identity Service", so it must be a candidate.
+    nodes[0].label = "CIS";
+    const pairs = buildCandidates(nodes).map((c) => [c.a.id, c.b.id].sort().join("-"));
+    expect(pairs).toContain("cis-customer_identity_service");
+  });
+
   it("skips nodes without an embedding", () => {
     const nodes: NodeRow[] = [
       node("a", "System", [1, 0, 0]),
       { id: "x", type: "System", label: "x", embedding: null, createdAt: 1 },
     ];
     expect(buildCandidates(nodes)).toHaveLength(0);
+  });
+});
+
+describe("isAcronymPair", () => {
+  it("matches initialisms in either order", () => {
+    expect(isAcronymPair("CIS", "Customer Identity Service")).toBe(true);
+    expect(isAcronymPair("Customer Identity Service", "CIS")).toBe(true);
+    expect(isAcronymPair("API Gateway", "AG")).toBe(true);
+  });
+  it("does not match unrelated or coincidental short strings", () => {
+    expect(isAcronymPair("CIS", "Central Audit Ledger")).toBe(false);
+    expect(isAcronymPair("Redis", "Customer Identity Service")).toBe(false);
+    expect(isAcronymPair("Token Service", "Session Store")).toBe(false);
   });
 });
 

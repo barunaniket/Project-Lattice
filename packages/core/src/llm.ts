@@ -8,12 +8,21 @@
  *   - judgeDuplicate(a, b)   -> boolean   (the MATCH/DISTINCT semantic check)
  */
 
+import OpenAI from "openai";
 import { openai } from "./extractor.js";
 import { config } from "./config.js";
 import { createLogger } from "./logger.js";
 import { sleep, throttle, isRateLimit } from "./throttle.js";
 
 const log = createLogger("llm");
+
+// Separate client for the judge lane (dedup/supersession/redundancy). Points at config.judgeBaseUrl
+// so these high-volume calls can run on a local/cheap endpoint (e.g. Ollama) instead of the
+// rate-limited extraction provider. Embeddings stay on the main `openai` client.
+const judgeClient = new OpenAI({
+  baseURL: config.judgeBaseUrl,
+  apiKey: config.judgeApiKey || process.env.NVIDIA_API_KEY || "not-needed",
+});
 
 /**
  * Run an async op with bounded retries, exponential backoff, and a hard per-attempt timeout.
@@ -92,7 +101,7 @@ export function cosineSimilarity(a: number[], b: number[]): number {
  */
 export async function judgeDuplicate(labelA: string, labelB: string): Promise<boolean> {
   const res = await withRetry("judgeDuplicate", () =>
-    openai.chat.completions.create({
+    judgeClient.chat.completions.create({
       model: config.judgeModel,
       messages: [
         {
@@ -137,7 +146,7 @@ export interface SupersessionContext {
  */
 export async function judgeSupersession(ctx: SupersessionContext): Promise<boolean> {
   const res = await withRetry("judgeSupersession", () =>
-    openai.chat.completions.create({
+    judgeClient.chat.completions.create({
       model: config.judgeModel,
       messages: [
         {
@@ -184,7 +193,7 @@ export interface RedundancyContext {
  */
 export async function judgeRedundantRelation(ctx: RedundancyContext): Promise<boolean> {
   const res = await withRetry("judgeRedundantRelation", () =>
-    openai.chat.completions.create({
+    judgeClient.chat.completions.create({
       model: config.judgeModel,
       messages: [
         {

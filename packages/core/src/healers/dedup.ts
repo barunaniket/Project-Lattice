@@ -45,6 +45,29 @@ export function memoKey(a: { id: string; label: string }, b: { id: string; label
 }
 
 /**
+ * Acronym/initialism detector: does one label look like the initials of the other?
+ * e.g. "CIS" vs "Customer Identity Service". Catches abbreviation duplicates that the
+ * embedding pre-filter misses (a bare acronym isn't vector-similar to its full name).
+ */
+export function isAcronymPair(labelA: string, labelB: string): boolean {
+  const initials = (s: string) =>
+    s.trim().split(/\s+/).filter(Boolean).map((w) => w[0]).join("").toUpperCase();
+  const letters = (s: string) => s.replace(/[^a-z0-9]/gi, "").toUpperCase();
+  const check = (acr: string, full: string): boolean => {
+    const a = letters(acr);
+    const fullWords = full.trim().split(/\s+/).filter(Boolean);
+    return (
+      acr.trim().split(/\s+/).length === 1 &&
+      fullWords.length >= 2 &&
+      a.length >= 2 &&
+      a.length <= 6 &&
+      a === initials(full)
+    );
+  };
+  return check(labelA, labelB) || check(labelB, labelA);
+}
+
+/**
  * Survivor = oldest node (smallest created_at); tie-break shorter id, then lexicographic id.
  * Deterministic, unlike the original "shorter id" rule.
  */
@@ -137,7 +160,9 @@ export function buildCandidates(nodes: NodeRow[]): Candidate[] {
       const b = embedded[j];
       const sim = cosineSimilarity(a.embedding as number[], b.embedding as number[]);
       const threshold = a.type === b.type ? config.simThreshold : config.crossTypeSimThreshold;
-      if (sim >= threshold) candidates.push({ a, b, sim });
+      // Acronym pairs are always candidates (ranked high) even if embeddings disagree.
+      const acronym = isAcronymPair(a.label, b.label);
+      if (sim >= threshold || acronym) candidates.push({ a, b, sim: acronym ? Math.max(sim, 0.99) : sim });
     }
   }
   candidates.sort((x, y) => y.sim - x.sim);
@@ -145,7 +170,7 @@ export function buildCandidates(nodes: NodeRow[]): Candidate[] {
 }
 
 /** Atomically merge `duplicate` into `survivor`: remap edges, tombstone, audit. */
-async function mergeNodes(survivor: NodeRow, duplicate: NodeRow): Promise<void> {
+export async function mergeNodes(survivor: NodeRow, duplicate: NodeRow): Promise<void> {
   await graphMutationLock.runExclusive(() =>
     withSession((session) =>
       session.executeWrite(async (tx) => {
@@ -198,20 +223,25 @@ async function mergeNodes(survivor: NodeRow, duplicate: NodeRow): Promise<void> 
         );
 
         // 3. Remap inbound edges (skip would-be self-loops; preserve survivor's existing edges).
+        // Pre-MATCH the survivor so MERGE only creates the RELATIONSHIP, never a duplicate node
+        // (binding `s` inside the MERGE would let Cypher create a second survivor -> unique-id
+        // constraint violation).
         await tx.run(
-          `MATCH (a:LatticeNode)-[r:CONNECTION]->(d:LatticeNode { id: $dup })
+          `MATCH (s:LatticeNode { id: $survivor })
+           MATCH (a:LatticeNode)-[r:CONNECTION]->(d:LatticeNode { id: $dup })
            WHERE a.id <> $survivor
-           MERGE (a)-[nr:CONNECTION { type: r.type }]->(s:LatticeNode { id: $survivor })
+           MERGE (a)-[nr:CONNECTION { type: r.type }]->(s)
              ON CREATE SET nr = properties(r), nr.consolidated_by_event = $eventId
            DELETE r`,
           { dup: duplicate.id, survivor: survivor.id, eventId }
         );
 
-        // 4. Remap outbound edges.
+        // 4. Remap outbound edges (survivor pre-matched for the same reason).
         await tx.run(
-          `MATCH (d:LatticeNode { id: $dup })-[r:CONNECTION]->(b:LatticeNode)
+          `MATCH (s:LatticeNode { id: $survivor })
+           MATCH (d:LatticeNode { id: $dup })-[r:CONNECTION]->(b:LatticeNode)
            WHERE b.id <> $survivor
-           MERGE (s:LatticeNode { id: $survivor })-[nr:CONNECTION { type: r.type }]->(b)
+           MERGE (s)-[nr:CONNECTION { type: r.type }]->(b)
              ON CREATE SET nr = properties(r), nr.consolidated_by_event = $eventId
            DELETE r`,
           { dup: duplicate.id, survivor: survivor.id, eventId }

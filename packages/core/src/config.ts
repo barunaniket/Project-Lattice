@@ -39,6 +39,11 @@ export const config = {
   // variance. 1 = single streaming call (fast); 3 = robust (3x cost).
   extractionSamples: envInt("LATTICE_EXTRACTION_SAMPLES", 3),
   judgeModel: envStr("LATTICE_JUDGE_MODEL", "deepseek-ai/deepseek-v4-pro"),
+  // The judge (dedup/supersession/redundancy) lane can point at a separate, cheaper endpoint —
+  // e.g. local Ollama (http://localhost:11434/v1) — to keep these high-volume calls off the
+  // rate-limited extraction provider. Defaults to NVIDIA so behavior is unchanged unless set.
+  judgeBaseUrl: envStr("LATTICE_JUDGE_BASE_URL", "https://integrate.api.nvidia.com/v1"),
+  judgeApiKey: envStr("LATTICE_JUDGE_API_KEY", ""),
   summaryModel: envStr("LATTICE_SUMMARY_MODEL", "meta/llama-3.1-8b-instruct"),
   embeddingModel: envStr("LATTICE_EMBEDDING_MODEL", "nvidia/nv-embedqa-e5-v5"),
 
