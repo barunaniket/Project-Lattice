@@ -10,8 +10,14 @@
     "dev:frontend": "vite packages/frontend"
   },
   "devDependencies": {
+    "@types/ioredis": "^4.28.10",
     "@types/node": "^25.9.3",
     "tsx": "^4.0.0",
     "typescript": "^5.0.0"
+  },
+  "dependencies": {
+    "@google/genai": "^2.8.0",
+    "bullmq": "^5.79.0",
+    "ioredis": "^5.11.1"
   }
 }

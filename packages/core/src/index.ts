@@ -23,7 +23,7 @@ async function runSequentialChallengeTest() {
   try {
     // --- INITIALIZE BACKGROUND DAEMON ---
     // Spin up the 24/7 self-healing Weaver background engine to consolidate memory loops every 5 seconds
-    startWeaverDaemon(5000);
+    startWeaverDaemon(60000);
 
     // --- CYCLE 1: BASELINE POOL ---
     console.log("\n=============================================");

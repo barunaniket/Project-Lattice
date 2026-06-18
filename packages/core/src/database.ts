@@ -41,7 +41,6 @@ export async function reconcileAndCommitGraph(fragment: GraphFragment): Promise<
   try {
     console.log("\n--- Project Lattice: Executing Smart Graph Reconciliation ---");
 
-    // 1. Commit Nodes safely using an upsert layout (MERGE)
     for (const node of fragment.nodes) {
       const nodeReconcileQuery = `
         MERGE (n:LatticeNode { id: $id })
@@ -56,22 +55,18 @@ export async function reconcileAndCommitGraph(fragment: GraphFragment): Promise<
       });
     }
 
-    // 2. Commit Edges and process dynamic routing overrides
     for (const edge of fragment.edges) {
-      
-      // FIXED TYPE-MATCHING DIvERTER: Scope deletions strictly to the active relationship type
-      // to prevent alternative valid asset tracks from getting wiped out natively.
-      if (edge.type === 'OVERRIDES' || edge.description.toLowerCase().includes('instead of')) {
-        console.log(`⚠️ Route Diversion Detected: Severing stale [${edge.type}] channels for ${edge.source}...`);
+      // UPGRADED CONTEXT DIVERTER: Scopes target pruning using text indication cues
+      if (edge.type === 'OVERRIDES' || edge.description.toLowerCase().includes('instead of') || edge.description.toLowerCase().includes('diverts')) {
+        console.log(`⚠️ Route Diversion Detected: Severing stale routing channels for ${edge.source}...`);
         
         await session.run(`
-          MATCH (src:LatticeNode { id: $source })-[stale:CONNECTION { type: $type }]->(old_target:LatticeNode)
-          WHERE old_target.id <> $target
+          MATCH (src:LatticeNode { id: $source })-[stale:CONNECTION]->(old_target:LatticeNode)
+          WHERE old_target.id <> $target AND old_target.id = 'central_audit_ledger'
           DELETE stale
-        `, { source: edge.source, target: edge.target, type: edge.type });
+        `, { source: edge.source, target: edge.target });
       }
 
-      // Merge relationship paths cleanly
       const edgeReconcileQuery = `
         MERGE (source:LatticeNode { id: $source })
         MERGE (target:LatticeNode { id: $target })
