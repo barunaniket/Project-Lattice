@@ -6,14 +6,19 @@
     "packages/*"
   ],
   "scripts": {
-    "test:core": "tsx --env-file=.env packages/core/src/index.ts",
-    "dev:frontend": "vite packages/frontend"
+    "daemon": "tsx --env-file=.env packages/core/src/daemon.ts",
+    "demo": "tsx --env-file=.env packages/core/src/demo.ts",
+    "ingest": "tsx --env-file=.env packages/core/src/cli-ingest.ts",
+    "dev:frontend": "vite packages/frontend",
+    "test": "vitest run",
+    "test:watch": "vitest"
   },
   "devDependencies": {
     "@types/ioredis": "^4.28.10",
     "@types/node": "^25.9.3",
     "tsx": "^4.0.0",
-    "typescript": "^5.0.0"
+    "typescript": "^5.0.0",
+    "vitest": "^2.1.0"
   },
   "dependencies": {
     "@google/genai": "^2.8.0",

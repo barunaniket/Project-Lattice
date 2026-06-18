@@ -118,10 +118,11 @@ export async function streamAndExtractGraph(
     ],
     temperature: 0.1, // Keep it highly deterministic for structured extraction
     max_tokens: 4096,
+    // NVIDIA extends response_format with a `schema` field not present in the base OpenAI types.
     response_format: {
       type: "json_object",
-      schema: jsonSchema as any
-    },
+      schema: jsonSchema,
+    } as any,
     stream: true
   });
      
@@ -129,7 +130,8 @@ export async function streamAndExtractGraph(
   
   for await (const chunk of completion) {
     // 1. Capture and display internal chain-of-thought/reasoning tokens if available
-    const reasoning = chunk.choices[0]?.delta?.reasoning_content;
+    // `reasoning_content` is an NVIDIA streaming extension not in the base Delta type.
+    const reasoning = (chunk.choices[0]?.delta as any)?.reasoning_content;
     if (reasoning) {
       process.stdout.write(`[Reasoning]: ${reasoning}`);
     }

@@ -1,0 +1,85 @@
+/**
+ * Project Lattice 24x7 supervised daemon — the real runtime entry point.
+ *
+ * Replaces the old one-shot index.ts gauntlet. Starts:
+ *   - Loop 1: ingestion drain   (durable :IngestDoc inbox -> extract -> reconcile)
+ *   - Loop 2: self-healing      (timeline -> dedup -> integrity, atomic + audited)
+ *   - Loop 3: health server      (/health, /metrics)
+ *
+ * Both mutating loops serialize their writes through the global graph mutation lock, so
+ * ingestion and healing never interleave. Loops never die on error (the scheduler catches
+ * and counts); the process only exits on a fatal/uncaught condition, where a supervisor
+ * (docker `restart: unless-stopped`) brings it back.
+ */
+
+import "dotenv/config";
+import http from "node:http";
+import { initSchema, closeDriver } from "./db.js";
+import { Scheduler } from "./scheduler.js";
+import { drainOnce, recoverInFlight } from "./ingest.js";
+import { runAllHealers } from "./healers/index.js";
+import { startHealthServer } from "./health.js";
+import { config } from "./config.js";
+import { createLogger } from "./logger.js";
+
+const log = createLogger("daemon");
+
+let shuttingDown = false;
+
+async function main(): Promise<void> {
+  log.info("starting Project Lattice daemon", {
+    ingestIntervalMs: config.ingestIntervalMs,
+    healIntervalMs: config.healIntervalMs,
+    healthPort: config.healthPort,
+  });
+
+  await initSchema();
+  await recoverInFlight(); // re-queue anything stuck 'processing' from a previous crash
+
+  const scheduler = new Scheduler();
+  const healthServer = startHealthServer(scheduler);
+
+  scheduler.startLoop("ingest", config.ingestIntervalMs, async () => {
+    const items = await drainOnce();
+    return { items };
+  });
+
+  scheduler.startLoop("heal", config.healIntervalMs, async () => {
+    const summary = await runAllHealers();
+    return { items: summary.total };
+  });
+
+  registerShutdown(scheduler, healthServer);
+  log.info("daemon running");
+}
+
+function registerShutdown(scheduler: Scheduler, healthServer: http.Server): void {
+  const shutdown = async (signal: string, code: number): Promise<void> => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    log.info("shutting down", { signal });
+    scheduler.stop();
+    await new Promise<void>((resolve) => healthServer.close(() => resolve()));
+    await closeDriver();
+    log.info("shutdown complete");
+    process.exit(code);
+  };
+
+  process.on("SIGINT", () => void shutdown("SIGINT", 0));
+  process.on("SIGTERM", () => void shutdown("SIGTERM", 0));
+
+  // Fatal conditions: log, attempt a clean stop, then exit non-zero so the supervisor restarts.
+  process.on("uncaughtException", (err) => {
+    log.error("uncaughtException", { err });
+    void shutdown("uncaughtException", 1);
+  });
+  process.on("unhandledRejection", (reason) => {
+    log.error("unhandledRejection", { reason: reason instanceof Error ? reason : String(reason) });
+    void shutdown("unhandledRejection", 1);
+  });
+}
+
+main().catch((err) => {
+  log.error("daemon failed to start", { err });
+  process.exit(1);
+});

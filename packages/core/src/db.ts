@@ -1,0 +1,77 @@
+/**
+ * Single shared Memgraph driver pool.
+ *
+ * Replaces the three independent neo4j.driver instances that database.ts, queue.ts and
+ * weaver.ts each created. A single pool lets ingestion and healing coordinate through one
+ * connection lifecycle and is closed exactly once on shutdown.
+ */
+
+import neo4j, { Driver, Session } from "neo4j-driver";
+import { config } from "./config.js";
+import { createLogger } from "./logger.js";
+
+const log = createLogger("db");
+
+let driver: Driver | null = null;
+
+/** Lazily construct (or return) the process-wide driver. */
+export function getDriver(): Driver {
+  if (driver === null) {
+    driver = neo4j.driver(
+      config.boltUrl,
+      neo4j.auth.basic(config.boltUser, config.boltPassword),
+      { disableLosslessIntegers: true }
+    );
+  }
+  return driver;
+}
+
+/** Open a fresh session. Callers are responsible for closing it (use `withSession`). */
+export function newSession(): Session {
+  return getDriver().session();
+}
+
+/** Run `fn` with a session that is always closed, even on throw. */
+export async function withSession<T>(fn: (session: Session) => Promise<T>): Promise<T> {
+  const session = newSession();
+  try {
+    return await fn(session);
+  } finally {
+    await session.close();
+  }
+}
+
+/**
+ * Idempotent schema setup. Creates the index/uniqueness constraint that the entire
+ * system relies on (every node is keyed by `id`). Safe to call on every startup.
+ */
+export async function initSchema(): Promise<void> {
+  await withSession(async (session) => {
+    // Memgraph supports CREATE CONSTRAINT ... IS UNIQUE and CREATE INDEX. Both are no-ops
+    // if they already exist (we swallow the "already exists" path defensively per statement).
+    const statements = [
+      "CREATE CONSTRAINT ON (n:LatticeNode) ASSERT n.id IS UNIQUE",
+      "CREATE INDEX ON :LatticeNode(id)",
+      "CREATE INDEX ON :LatticeNode(type)",
+      "CREATE INDEX ON :IngestDoc(status)",
+      "CREATE INDEX ON :HealEvent(id)",
+    ];
+    for (const stmt of statements) {
+      try {
+        await session.run(stmt);
+      } catch (err) {
+        // Constraint/index already present, or unsupported syntax on this build — log and continue.
+        log.debug("initSchema statement skipped", { stmt, err: (err as Error).message });
+      }
+    }
+  });
+  log.info("schema initialized");
+}
+
+/** Close the shared pool. Called once during graceful shutdown. */
+export async function closeDriver(): Promise<void> {
+  if (driver !== null) {
+    await driver.close();
+    driver = null;
+  }
+}

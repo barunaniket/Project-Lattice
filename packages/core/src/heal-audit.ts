@@ -1,0 +1,182 @@
+/**
+ * Heal audit log + reversal.
+ *
+ * Every healing mutation writes a :HealEvent in the SAME transaction as the change, capturing
+ * a `before` snapshot rich enough to undo it. `revertHeal(id)` replays the inverse so no heal is
+ * permanently destructive. Combined with soft-delete (tombstoning) in the dedup healer, this
+ * guarantees nothing is ever truly lost.
+ */
+
+import { randomUUID } from "node:crypto";
+import { ManagedTransaction } from "neo4j-driver";
+import { withSession } from "./db.js";
+import { graphMutationLock } from "./lock.js";
+import { createLogger } from "./logger.js";
+
+const log = createLogger("heal-audit");
+
+export type HealKind = "timeline" | "dedup" | "integrity";
+
+/** Snapshot of one edge for restore-on-revert. */
+export interface EdgeSnapshot {
+  from: string;
+  to: string;
+  type: string;
+  props: Record<string, unknown>;
+}
+
+export interface DedupBefore {
+  duplicateId: string;
+  survivorId: string;
+  duplicateNode: Record<string, unknown>;
+  inbound: EdgeSnapshot[];
+  outbound: EdgeSnapshot[];
+}
+
+export interface TimelineBefore {
+  source: string;
+  target: string;
+  type: string;
+  document_date: string;
+  prevValidTo: unknown;
+}
+
+export interface IntegrityBefore {
+  action: string;
+  edges: EdgeSnapshot[];
+}
+
+/**
+ * Record a heal event inside an active write transaction. Returns the generated event id,
+ * which callers also stamp onto the rows they mutate (so a revert can target exactly them).
+ */
+export async function recordHeal(
+  tx: ManagedTransaction,
+  kind: HealKind,
+  targetRef: string,
+  before: unknown,
+  after: unknown
+): Promise<string> {
+  const id = "heal_" + randomUUID();
+  await tx.run(
+    `CREATE (e:HealEvent {
+       id: $id, kind: $kind, target_ref: $targetRef, actor: 'WeaverDaemon',
+       ts: $ts, before_json: $before, after_json: $after, reverted: false
+     })`,
+    {
+      id,
+      kind,
+      targetRef,
+      ts: Date.now(),
+      before: JSON.stringify(before ?? null),
+      after: JSON.stringify(after ?? null),
+    }
+  );
+  return id;
+}
+
+/** Read a heal event by id (null if missing). */
+export async function getHealEvent(
+  id: string
+): Promise<{ id: string; kind: HealKind; before: unknown; reverted: boolean } | null> {
+  return withSession(async (session) => {
+    const res = await session.run(`MATCH (e:HealEvent { id: $id }) RETURN e`, { id });
+    if (res.records.length === 0) return null;
+    const e = res.records[0].get("e").properties;
+    return {
+      id: e.id,
+      kind: e.kind,
+      before: e.before_json ? JSON.parse(e.before_json) : null,
+      reverted: e.reverted === true,
+    };
+  });
+}
+
+/**
+ * Undo a heal. Acquires the graph mutation lock and applies the inverse of the recorded
+ * change in a single transaction, then marks the event `reverted`. Idempotent: reverting an
+ * already-reverted event is a no-op.
+ */
+export async function revertHeal(id: string): Promise<boolean> {
+  const event = await getHealEvent(id);
+  if (event === null) {
+    log.warn("revert: heal event not found", { id });
+    return false;
+  }
+  if (event.reverted) {
+    log.info("revert: already reverted", { id });
+    return false;
+  }
+
+  return graphMutationLock.runExclusive(() =>
+    withSession((session) =>
+      session.executeWrite(async (tx) => {
+        switch (event.kind) {
+          case "dedup":
+            await revertDedup(tx, event.before as DedupBefore);
+            break;
+          case "timeline":
+            await revertTimeline(tx, event.before as TimelineBefore);
+            break;
+          case "integrity":
+            await revertIntegrity(tx, event.before as IntegrityBefore);
+            break;
+        }
+        await tx.run(`MATCH (e:HealEvent { id: $id }) SET e.reverted = true, e.reverted_at = $now`, {
+          id,
+          now: Date.now(),
+        });
+        log.info("heal reverted", { id, kind: event.kind });
+        return true;
+      })
+    )
+  );
+}
+
+/** Restore a tombstoned duplicate node and re-attach its original edges. */
+async function revertDedup(tx: ManagedTransaction, before: DedupBefore): Promise<void> {
+  // Un-tombstone the duplicate.
+  await tx.run(
+    `MATCH (n:LatticeNode { id: $id })
+     SET n.status = 'active', n.merged_into = null, n.tombstoned_at = null`,
+    { id: before.duplicateId }
+  );
+  // Recreate the duplicate's original inbound/outbound edges.
+  for (const e of [...before.inbound, ...before.outbound]) {
+    await restoreEdge(tx, e);
+  }
+}
+
+/** Re-open a retired edge by restoring its previous valid_to. */
+async function revertTimeline(tx: ManagedTransaction, before: TimelineBefore): Promise<void> {
+  await tx.run(
+    `MATCH (s:LatticeNode { id: $source })-[r:CONNECTION { type: $type }]->(t:LatticeNode { id: $target })
+     WHERE r.document_date = $documentDate
+     SET r.valid_to = $prevValidTo`,
+    {
+      source: before.source,
+      target: before.target,
+      type: before.type,
+      documentDate: before.document_date,
+      prevValidTo: before.prevValidTo,
+    }
+  );
+}
+
+/** Restore edges the integrity healer collapsed/removed. */
+async function revertIntegrity(tx: ManagedTransaction, before: IntegrityBefore): Promise<void> {
+  for (const e of before.edges) {
+    await restoreEdge(tx, e);
+  }
+}
+
+/** MERGE an edge back into place with its recorded properties. */
+async function restoreEdge(tx: ManagedTransaction, e: EdgeSnapshot): Promise<void> {
+  await tx.run(
+    `MERGE (a:LatticeNode { id: $from })
+     MERGE (b:LatticeNode { id: $to })
+     MERGE (a)-[r:CONNECTION { type: $type }]->(b)
+     SET r += $props`,
+    { from: e.from, to: e.to, type: e.type, props: e.props }
+  );
+}

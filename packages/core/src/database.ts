@@ -1,163 +1,213 @@
-import neo4j from 'neo4j-driver';
-import { GraphFragment, openai } from './extractor.js';
+import { GraphFragment } from "./extractor.js";
+import { withSession } from "./db.js";
+import { embed } from "./llm.js";
+import { openai } from "./extractor.js";
+import { config } from "./config.js";
+import { createLogger } from "./logger.js";
 
-// Connect using the standard Bolt protocol exposed by our local Docker container
-const driver = neo4j.driver(
-  'bolt://localhost:7687',
-  neo4j.auth.basic('', '') // Memgraph community edition defaults to no auth locally
-);
+const log = createLogger("database");
 
-/**
- * Fetches every entity currently committed to the graph.
- * This is used as an extraction reference layer for the LLM to prevent synonym duplication.
- */
-export async function getExistingSystemEntities(): Promise<Array<{ id: string, type: string, label: string }>> {
-  const session = driver.session();
-  try {
-    const result = await session.run(`
-      MATCH (n:LatticeNode)
-      RETURN n.id AS id, n.type AS type, n.label AS label
-    `);
-    return result.records.map(record => ({
-      id: record.get('id'),
-      type: record.get('type'),
-      label: record.get('label')
-    }));
-  } catch (error) {
-    console.error("❌ Failed to fetch existing system entities:", error);
-    return [];
-  } finally {
-    await session.close();
-  }
+/** Convert an ISO `YYYY-MM-DD` (or any Date-parseable string) into a comparable epoch-ms int. */
+export function docTimestamp(documentDate: string): number {
+  const t = Date.parse(documentDate);
+  return Number.isFinite(t) ? t : Date.now();
 }
 
 /**
- * Safely reconciles and commits an incoming streaming graph fragment into Memgraph.
- * Uses an upsert strategy for nodes and dynamically cuts stale paths on route changes.
+ * Fetches every ACTIVE entity currently committed to the graph.
+ * Used as an extraction reference layer for the LLM to prevent synonym duplication.
+ * Tombstoned (merged-away) nodes are excluded so the LLM never re-links to dead ids.
  */
-export async function reconcileAndCommitGraph(fragment: GraphFragment): Promise<void> {
-  const session = driver.session();
-
-  try {
-    console.log("\n--- Project Lattice: Executing Smart Graph Reconciliation ---");
-
-    for (const node of fragment.nodes) {
-      const nodeReconcileQuery = `
-        MERGE (n:LatticeNode { id: $id })
-        ON CREATE SET n.type = $type, n.label = $label, n.created_at = timestamp()
-        ON MATCH SET n.last_seen = timestamp(), n.label = $label, n.type = $type
-        RETURN n
-      `;
-      await session.run(nodeReconcileQuery, {
-        id: node.id,
-        type: node.type,
-        label: node.label
-      });
+export async function getExistingSystemEntities(): Promise<
+  Array<{ id: string; type: string; label: string }>
+> {
+  return withSession(async (session) => {
+    try {
+      const result = await session.run(`
+        MATCH (n:LatticeNode)
+        WHERE coalesce(n.status, 'active') = 'active'
+        RETURN n.id AS id, n.type AS type, n.label AS label
+      `);
+      return result.records.map((record) => ({
+        id: record.get("id"),
+        type: record.get("type"),
+        label: record.get("label"),
+      }));
+    } catch (error) {
+      log.error("failed to fetch existing system entities", { error });
+      return [];
     }
-
-    for (const edge of fragment.edges) {
-      // UPGRADED CONTEXT DIVERTER: Scopes target pruning using text indication cues
-      if (edge.type === 'OVERRIDES' || edge.description.toLowerCase().includes('instead of') || edge.description.toLowerCase().includes('diverts')) {
-        console.log(`⚠️ Route Diversion Detected: Severing stale routing channels for ${edge.source}...`);
-        
-        await session.run(`
-          MATCH (src:LatticeNode { id: $source })-[stale:CONNECTION]->(old_target:LatticeNode)
-          WHERE old_target.id <> $target AND old_target.id = 'central_audit_ledger'
-          DELETE stale
-        `, { source: edge.source, target: edge.target });
-      }
-
-      const edgeReconcileQuery = `
-        MERGE (source:LatticeNode { id: $source })
-        MERGE (target:LatticeNode { id: $target })
-        MERGE (source)-[r:CONNECTION { type: $type }]->(target)
-        SET r.description = $description, r.updated_at = timestamp()
-        RETURN r
-      `;
-      
-      await session.run(edgeReconcileQuery, {
-        source: edge.source,
-        target: edge.target,
-        type: edge.type,
-        description: edge.description
-      });
-    }
-
-    console.log(`✓ Graph Ingestion Sync Complete: Processed ${fragment.nodes.length} nodes and ${fragment.edges.length} edges.`);
-  } catch (error) {
-    console.error("❌ Graph Reconciliation Layer Exception:", error);
-    throw error;
-  } finally {
-    await session.close();
-  }
+  });
 }
 
 /**
- * Dynamically compiles a node's local graph infrastructure topology 
- * into a clean, human-readable Markdown summary panel on-demand.
- * DIRECTION-AGNOSTIC: Fetches both incoming and outgoing edges.
+ * Reconciles and commits an extracted graph fragment into Memgraph.
+ *
+ * Upgrades over the original:
+ *  - Edges now carry temporal fields (document_date, doc_ts, valid_from, valid_to,
+ *    last_source_doc) so the timeline healer has real data to act on.
+ *  - Nodes carry an embedding (recomputed only when the label changes) for the dedup
+ *    pre-filter. Embedding failures are non-fatal — the graph still commits.
+ *  - The demo-specific 'central_audit_ledger' pruning is GONE; OVERRIDES/route-diversion
+ *    semantics are now handled generically + audited by the timeline & integrity healers.
+ *
+ * NOTE: this function does NOT take the graph mutation lock; the caller (ingest drain)
+ * wraps it so the commit is serialized against healing.
+ *
+ * @param sourceDoc identifier of the document this fragment came from (provenance).
  */
-export async function generateNodeMarkdownSummary(nodeId: string): Promise<string> {
-  const session = driver.session();
-  
-  try {
-    // Bidirectional query structure captures complete system context loops
-    const result = await session.run(`
-      MATCH (target:LatticeNode { id: $id })
-      OPTIONAL MATCH (target)-[r:CONNECTION]-(neighbor:LatticeNode)
-      RETURN target, r, neighbor
-    `, { id: nodeId });
+export async function reconcileAndCommitGraph(
+  fragment: GraphFragment,
+  sourceDoc = "unknown"
+): Promise<void> {
+  const documentDate = fragment.document_date;
+  const docTs = docTimestamp(documentDate);
 
-    if (result.records.length === 0) {
-      return `### Node Not Found\nNo active graph coordinates matching \`${nodeId}\` exist in memory.`;
-    }
-
-    const rootRecord = result.records[0];
-    const targetNode = rootRecord.get('target').properties;
-    
-    // Structure into a clean slice payload for the compiler
-    const structuralSlice = {
-      name: targetNode.label,
-      type: targetNode.type,
-      id: nodeId,
-      connections: result.records
-        .filter(record => record.get('r') !== null)
-        .map(record => ({
-          relationshipType: record.get('r').properties.type,
-          description: record.get('r').properties.description,
-          connectedNodeLabel: record.get('neighbor').properties.label,
-          connectedNodeType: record.get('neighbor').properties.type
-        }))
-    };
-
-    const completion = await openai.chat.completions.create({
-      model: "meta/llama-3.1-8b-instruct", 
-      messages: [
-        {
-          role: "system",
-          content: "You are the automated UI documentation generator for Project Lattice. Convert the provided clean JSON graph slice into a precise, sleek, bulleted Markdown summary panel for a web dashboard. Do not hallucinate outside info or introduce narrative filler."
-        },
-        {
-          role: "user",
-          content: `Generate a markdown overview panel for this architectural data state:\n${JSON.stringify(structuralSlice, null, 2)}`
-        }
-      ],
-      temperature: 0.1
+  await withSession(async (session) => {
+    log.info("reconciling fragment", {
+      sourceDoc,
+      nodes: fragment.nodes.length,
+      edges: fragment.edges.length,
+      documentDate,
     });
 
-    return completion.choices[0].message.content || "Failed to generate overview metadata panel.";
+    // --- Nodes: idempotent upsert, then refresh embedding only if the label changed. ---
+    for (const node of fragment.nodes) {
+      const res = await session.run(
+        `
+        MERGE (n:LatticeNode { id: $id })
+        ON CREATE SET n.type = $type, n.label = $label, n.status = 'active',
+                      n.created_at = timestamp(), n.last_seen = timestamp()
+        ON MATCH SET n.last_seen = timestamp(), n.label = $label, n.type = $type
+        RETURN n.embedding_label AS embeddingLabel
+        `,
+        { id: node.id, type: node.type, label: node.label }
+      );
 
-  } catch (error) {
-    console.error(`❌ Summary compilation exception for node [${nodeId}]:`, error);
-    return `### Connection System Error\nCould not compile active state tracking summary view for \`${nodeId}\`.`;
-  } finally {
-    await session.close();
-  }
+      const currentEmbeddingLabel = res.records[0]?.get("embeddingLabel") ?? null;
+      if (currentEmbeddingLabel !== node.label) {
+        try {
+          const vector = await embed(node.label);
+          await session.run(
+            `MATCH (n:LatticeNode { id: $id })
+             SET n.embedding = $embedding, n.embedding_label = $label`,
+            { id: node.id, embedding: vector, label: node.label }
+          );
+        } catch (err) {
+          // Non-fatal: dedup healer will lazily backfill missing embeddings later.
+          log.warn("embedding failed; node committed without vector", {
+            id: node.id,
+            err: (err as Error).message,
+          });
+        }
+      }
+    }
+
+    // --- Edges: temporal upsert keyed by (source, type, target). ---
+    for (const edge of fragment.edges) {
+      await session.run(
+        `
+        MERGE (source:LatticeNode { id: $source })
+          ON CREATE SET source.status = 'active', source.created_at = timestamp()
+        MERGE (target:LatticeNode { id: $target })
+          ON CREATE SET target.status = 'active', target.created_at = timestamp()
+        MERGE (source)-[r:CONNECTION { type: $type }]->(target)
+          ON CREATE SET r.created_at = timestamp(), r.updated_at = timestamp(),
+                        r.description = $description, r.last_source_doc = $sourceDoc,
+                        r.document_date = $documentDate, r.doc_ts = $docTs,
+                        r.valid_from = $documentDate, r.valid_to = $validToInfinity
+          ON MATCH SET r.updated_at = timestamp(), r.description = $description,
+                       r.last_source_doc = $sourceDoc,
+                       r.document_date = CASE WHEN $docTs > coalesce(r.doc_ts, 0)
+                                              THEN $documentDate ELSE r.document_date END,
+                       r.doc_ts = CASE WHEN $docTs > coalesce(r.doc_ts, 0)
+                                       THEN $docTs ELSE r.doc_ts END
+        `,
+        {
+          source: edge.source,
+          target: edge.target,
+          type: edge.type,
+          description: edge.description,
+          sourceDoc,
+          documentDate,
+          docTs,
+          validToInfinity: config.validToInfinity,
+        }
+      );
+    }
+
+    log.info("reconcile complete", {
+      sourceDoc,
+      nodes: fragment.nodes.length,
+      edges: fragment.edges.length,
+    });
+  });
 }
 
 /**
- * Gracefully tears down the persistent Bolt connection channel pool on application shutdown.
+ * Dynamically compiles a node's local graph topology into a human-readable Markdown
+ * summary panel on demand. Direction-agnostic; excludes tombstoned neighbors.
  */
-export async function closeDatabaseConnection(): Promise<void> {
-  await driver.close();
+export async function generateNodeMarkdownSummary(nodeId: string): Promise<string> {
+  return withSession(async (session) => {
+    try {
+      const result = await session.run(
+        `
+        MATCH (target:LatticeNode { id: $id })
+        OPTIONAL MATCH (target)-[r:CONNECTION]-(neighbor:LatticeNode)
+        WHERE coalesce(neighbor.status, 'active') = 'active'
+        RETURN target, r, neighbor
+        `,
+        { id: nodeId }
+      );
+
+      if (result.records.length === 0) {
+        return `### Node Not Found\nNo active graph coordinates matching \`${nodeId}\` exist in memory.`;
+      }
+
+      const rootRecord = result.records[0];
+      const targetNode = rootRecord.get("target").properties;
+
+      const structuralSlice = {
+        name: targetNode.label,
+        type: targetNode.type,
+        id: nodeId,
+        connections: result.records
+          .filter((record) => record.get("r") !== null && record.get("neighbor") !== null)
+          .map((record) => ({
+            relationshipType: record.get("r").properties.type,
+            description: record.get("r").properties.description,
+            connectedNodeLabel: record.get("neighbor").properties.label,
+            connectedNodeType: record.get("neighbor").properties.type,
+          })),
+      };
+
+      const completion = await openai.chat.completions.create({
+        model: config.summaryModel,
+        messages: [
+          {
+            role: "system",
+            content:
+              "You are the automated UI documentation generator for Project Lattice. Convert the " +
+              "provided clean JSON graph slice into a precise, sleek, bulleted Markdown summary panel " +
+              "for a web dashboard. Do not hallucinate outside info or introduce narrative filler.",
+          },
+          {
+            role: "user",
+            content: `Generate a markdown overview panel for this architectural data state:\n${JSON.stringify(
+              structuralSlice,
+              null,
+              2
+            )}`,
+          },
+        ],
+        temperature: 0.1,
+      });
+
+      return completion.choices[0].message.content || "Failed to generate overview metadata panel.";
+    } catch (error) {
+      log.error("summary compilation failed", { nodeId, error });
+      return `### Connection System Error\nCould not compile active state tracking summary view for \`${nodeId}\`.`;
+    }
+  });
 }

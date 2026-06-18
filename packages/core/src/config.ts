@@ -1,0 +1,80 @@
+/**
+ * Centralized configuration for Project Lattice.
+ *
+ * Every tunable that used to be hardcoded across database.ts / queue.ts / weaver.ts
+ * (bolt URL, model ids, intervals, the 'central_audit_ledger' literal) lives here so
+ * the 24x7 daemon can be configured from the environment without code edits.
+ */
+
+function envInt(name: string, fallback: number): number {
+  const raw = process.env[name];
+  if (raw === undefined || raw.trim() === "") return fallback;
+  const parsed = Number.parseInt(raw, 10);
+  return Number.isFinite(parsed) ? parsed : fallback;
+}
+
+function envFloat(name: string, fallback: number): number {
+  const raw = process.env[name];
+  if (raw === undefined || raw.trim() === "") return fallback;
+  const parsed = Number.parseFloat(raw);
+  return Number.isFinite(parsed) ? parsed : fallback;
+}
+
+function envStr(name: string, fallback: string): string {
+  const raw = process.env[name];
+  return raw === undefined || raw.trim() === "" ? fallback : raw;
+}
+
+export const config = {
+  // --- Database (Memgraph over the Bolt protocol) ---
+  boltUrl: envStr("LATTICE_BOLT_URL", "bolt://localhost:7687"),
+  boltUser: envStr("LATTICE_BOLT_USER", ""),
+  boltPassword: envStr("LATTICE_BOLT_PASSWORD", ""),
+
+  // --- LLM / embeddings (NVIDIA integrate endpoint, reusing NVIDIA_API_KEY) ---
+  nvidiaBaseUrl: envStr("LATTICE_NVIDIA_BASE_URL", "https://integrate.api.nvidia.com/v1"),
+  extractionModel: envStr("LATTICE_EXTRACTION_MODEL", "openai/gpt-oss-120b"),
+  judgeModel: envStr("LATTICE_JUDGE_MODEL", "deepseek-ai/deepseek-v4-pro"),
+  summaryModel: envStr("LATTICE_SUMMARY_MODEL", "meta/llama-3.1-8b-instruct"),
+  embeddingModel: envStr("LATTICE_EMBEDDING_MODEL", "nvidia/nv-embedqa-e5-v5"),
+
+  // --- LLM resilience ---
+  llmMaxRetries: envInt("LATTICE_LLM_MAX_RETRIES", 3),
+  llmTimeoutMs: envInt("LATTICE_LLM_TIMEOUT_MS", 60_000),
+  llmBackoffBaseMs: envInt("LATTICE_LLM_BACKOFF_BASE_MS", 500),
+
+  // --- Loop cadences (ms) ---
+  ingestIntervalMs: envInt("LATTICE_INGEST_INTERVAL_MS", 5_000),
+  healIntervalMs: envInt("LATTICE_HEAL_INTERVAL_MS", 60_000),
+  heartbeatStaleMs: envInt("LATTICE_HEARTBEAT_STALE_MS", 5 * 60_000),
+
+  // --- Ingestion durability ---
+  maxIngestAttempts: envInt("LATTICE_MAX_INGEST_ATTEMPTS", 3),
+  ingestBackoffBaseMs: envInt("LATTICE_INGEST_BACKOFF_BASE_MS", 10_000),
+
+  // --- Dedup healer ---
+  // Cosine similarity above which two same-type nodes are sent to the LLM judge.
+  simThreshold: envFloat("LATTICE_DEDUP_SIM_THRESHOLD", 0.86),
+  // Max LLM judge calls per heal cycle (protects against cost blowups on large graphs).
+  dedupBudgetPerCycle: envInt("LATTICE_DEDUP_BUDGET_PER_CYCLE", 25),
+
+  // --- Timeline healer ---
+  // Max supersession-judge LLM calls per cycle. Retirement only happens on a confirmed
+  // SUPERSEDES verdict, so multi-valued relations (a source legitimately related to many
+  // targets) are never falsely retired.
+  timelineBudgetPerCycle: envInt("LATTICE_TIMELINE_BUDGET_PER_CYCLE", 25),
+
+  // --- Redundancy healer ---
+  // Max redundancy-judge LLM calls per cycle. Parallel different-type edges on the same pair
+  // are collapsed only when an LLM confirms they mean the same thing (else kept as-is).
+  redundancyBudgetPerCycle: envInt("LATTICE_REDUNDANCY_BUDGET_PER_CYCLE", 25),
+
+  // --- Health server ---
+  healthPort: envInt("LATTICE_HEALTH_PORT", 8088),
+
+  // --- Sentinels ---
+  // Open-ended validity marker for currently-active edges.
+  validToInfinity: "Infinity",
+} as const;
+
+export type Config = typeof config;

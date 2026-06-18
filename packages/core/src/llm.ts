@@ -1,0 +1,213 @@
+/**
+ * LLM + embedding helpers with shared retry/timeout/backoff.
+ *
+ * Wraps the existing NVIDIA-pointed OpenAI client (exported from extractor.ts) so every
+ * network call in the daemon goes through one resilient path. Provides:
+ *   - embed(text)            -> number[]  (for the dedup pre-filter)
+ *   - cosineSimilarity(a, b) -> number
+ *   - judgeDuplicate(a, b)   -> boolean   (the MATCH/DISTINCT semantic check)
+ */
+
+import { openai } from "./extractor.js";
+import { config } from "./config.js";
+import { createLogger } from "./logger.js";
+
+const log = createLogger("llm");
+
+const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
+/**
+ * Run an async op with bounded retries, exponential backoff, and a hard per-attempt timeout.
+ * Deterministic backoff (no jitter) keeps it test-friendly.
+ */
+export async function withRetry<T>(label: string, op: () => Promise<T>): Promise<T> {
+  let lastErr: unknown;
+  for (let attempt = 0; attempt <= config.llmMaxRetries; attempt++) {
+    try {
+      return await withTimeout(op(), config.llmTimeoutMs, label);
+    } catch (err) {
+      lastErr = err;
+      if (attempt < config.llmMaxRetries) {
+        const delay = config.llmBackoffBaseMs * 2 ** attempt;
+        log.warn("llm call failed, retrying", { label, attempt, delay, err: (err as Error).message });
+        await sleep(delay);
+      }
+    }
+  }
+  log.error("llm call exhausted retries", { label, err: lastErr });
+  throw lastErr;
+}
+
+function withTimeout<T>(p: Promise<T>, ms: number, label: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`Timeout after ${ms}ms: ${label}`)), ms);
+    p.then(
+      (v) => {
+        clearTimeout(timer);
+        resolve(v);
+      },
+      (e) => {
+        clearTimeout(timer);
+        reject(e);
+      }
+    );
+  });
+}
+
+/** Embed a single string into a dense vector. */
+export async function embed(text: string): Promise<number[]> {
+  const res = await withRetry("embed", () =>
+    openai.embeddings.create({
+      model: config.embeddingModel,
+      input: text,
+      // NVIDIA NeMo Retriever embedders require an input_type ("query" | "passage").
+      // Stored node labels are treated as passages.
+      // @ts-expect-error - NVIDIA-specific extension not in the base OpenAI types.
+      input_type: "passage",
+    })
+  );
+  return res.data[0].embedding as number[];
+}
+
+/** Cosine similarity between two equal-length vectors. Returns 0 for degenerate input. */
+export function cosineSimilarity(a: number[], b: number[]): number {
+  if (a.length === 0 || a.length !== b.length) return 0;
+  let dot = 0;
+  let na = 0;
+  let nb = 0;
+  for (let i = 0; i < a.length; i++) {
+    dot += a[i] * b[i];
+    na += a[i] * a[i];
+    nb += b[i] * b[i];
+  }
+  if (na === 0 || nb === 0) return 0;
+  return dot / (Math.sqrt(na) * Math.sqrt(nb));
+}
+
+/**
+ * Ask the judge model whether two labels denote the same concept.
+ * Returns true only on an unambiguous MATCH; anything else (incl. errors after retries)
+ * is treated as DISTINCT so the healer fails safe (never merges on uncertainty).
+ */
+export async function judgeDuplicate(labelA: string, labelB: string): Promise<boolean> {
+  const res = await withRetry("judgeDuplicate", () =>
+    openai.chat.completions.create({
+      model: config.judgeModel,
+      messages: [
+        {
+          role: "system",
+          content:
+            "You are the structural consistency auditor for Project Lattice's memory graph. " +
+            "Determine if two textual descriptions represent the EXACT same systemic condition, " +
+            "component, or policy rule despite phrasing differences. Respond with EXACTLY 'MATCH' " +
+            "or 'DISTINCT'. No other text.",
+        },
+        {
+          role: "user",
+          content: `Do these two entities represent the same system concept?\n1. "${labelA}"\n2. "${labelB}"`,
+        },
+      ],
+      temperature: 0.1,
+      stream: false,
+    })
+  );
+
+  const decision = res.choices[0]?.message?.content?.trim().toUpperCase() ?? "";
+  // Require a clean MATCH and absence of DISTINCT to avoid false positives like "DISTINCT MATCHES".
+  return decision.includes("MATCH") && !decision.includes("DISTINCT");
+}
+
+export interface SupersessionContext {
+  sourceLabel: string;
+  type: string;
+  olderTargetLabel: string;
+  olderDesc: string | null;
+  olderDate: string | null;
+  newerTargetLabel: string;
+  newerDesc: string | null;
+  newerDate: string | null;
+}
+
+/**
+ * Decide whether a newer relation REPLACES an older one (so the older is no longer true), vs
+ * the two simply coexisting. This is the gate that stops the timeline healer from falsely
+ * retiring multi-valued relations (e.g. a gateway can trigger BOTH logs AND a token).
+ * Returns true only on an explicit SUPERSEDES; anything else (incl. errors) -> false (no retire).
+ */
+export async function judgeSupersession(ctx: SupersessionContext): Promise<boolean> {
+  const res = await withRetry("judgeSupersession", () =>
+    openai.chat.completions.create({
+      model: config.judgeModel,
+      messages: [
+        {
+          role: "system",
+          content:
+            "You audit a knowledge graph's timeline. A single entity normally has MANY " +
+            "simultaneous, independent relationships, so two relations from the same source are " +
+            "usually BOTH still true. Only answer SUPERSEDES when the newer relation genuinely " +
+            "REPLACES/CONTRADICTS the older one — e.g. a reroute ('to X instead of Y'), a policy " +
+            "override, or a changed owner — making the older relation no longer hold. If both can " +
+            "be true at once, answer COEXISTS. Respond with EXACTLY 'SUPERSEDES' or 'COEXISTS'.",
+        },
+        {
+          role: "user",
+          content:
+            `Source: "${ctx.sourceLabel}"  (relation type: ${ctx.type})\n` +
+            `OLDER (${ctx.olderDate}): -> "${ctx.olderTargetLabel}"  // ${ctx.olderDesc ?? ""}\n` +
+            `NEWER (${ctx.newerDate}): -> "${ctx.newerTargetLabel}"  // ${ctx.newerDesc ?? ""}\n` +
+            `Does the NEWER relation supersede the OLDER one?`,
+        },
+      ],
+      temperature: 0.1,
+      stream: false,
+    })
+  );
+  const decision = res.choices[0]?.message?.content?.trim().toUpperCase() ?? "";
+  return decision.includes("SUPERSEDES") && !decision.includes("COEXIST");
+}
+
+export interface RedundancyContext {
+  sourceLabel: string;
+  targetLabel: string;
+  typeA: string;
+  descA: string | null;
+  typeB: string;
+  descB: string | null;
+}
+
+/**
+ * Decide whether two DIFFERENT-typed relations between the same ordered pair express the same
+ * underlying fact (redundant) or distinct facts. Used to collapse accidental parallel edges
+ * (e.g. RESPONSIBLE_FOR vs TRIGGERS for "gateway issues token") without destroying genuinely
+ * distinct relations (e.g. DEPENDS_ON vs TRIGGERS). Returns true only on a clean REDUNDANT.
+ */
+export async function judgeRedundantRelation(ctx: RedundancyContext): Promise<boolean> {
+  const res = await withRetry("judgeRedundantRelation", () =>
+    openai.chat.completions.create({
+      model: config.judgeModel,
+      messages: [
+        {
+          role: "system",
+          content:
+            "You audit a knowledge graph. Two relationships of DIFFERENT types connect the same " +
+            "source to the same target. Decide if they express THE SAME underlying fact (one is " +
+            "a redundant rephrasing of the other) or TWO genuinely distinct facts that can both " +
+            "be true. Be conservative: only answer REDUNDANT if they truly mean the same thing. " +
+            "Respond with EXACTLY 'REDUNDANT' or 'DISTINCT'.",
+        },
+        {
+          role: "user",
+          content:
+            `Source: "${ctx.sourceLabel}"  ->  Target: "${ctx.targetLabel}"\n` +
+            `Relation A [${ctx.typeA}]: ${ctx.descA ?? ""}\n` +
+            `Relation B [${ctx.typeB}]: ${ctx.descB ?? ""}\n` +
+            `Are A and B redundant (same fact)?`,
+        },
+      ],
+      temperature: 0.1,
+      stream: false,
+    })
+  );
+  const decision = res.choices[0]?.message?.content?.trim().toUpperCase() ?? "";
+  return decision.includes("REDUNDANT") && !decision.includes("DISTINCT");
+}

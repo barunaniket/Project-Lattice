@@ -4,6 +4,10 @@ services:
   memgraph:
     image: memgraph/memgraph-mage:latest
     container_name: lattice-memgraph
+    restart: unless-stopped
+    # IN_MEMORY_TRANSACTIONAL gives us ACID write transactions, which the atomic
+    # multi-step heals (executeWrite) rely on for all-or-nothing application.
+    command: ["--storage-mode=IN_MEMORY_TRANSACTIONAL", "--log-level=WARNING"]
     ports:
       - "7687:7687" # Bolt protocol port for backend connection
       - "7444:7444" # WebSocket log port
@@ -13,6 +17,7 @@ services:
   memgraph-lab:
     image: memgraph/lab:latest
     container_name: lattice-lab
+    restart: unless-stopped
     ports:
       - "3000:3000" # Visual browser dashboard
     depends_on:

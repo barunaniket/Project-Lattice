@@ -1,0 +1,105 @@
+/**
+ * Read-only projection of the live graph for the frontend canvas.
+ *
+ * Surfaces the new model so the UI can show self-healing as it happens: node status
+ * (active vs tombstoned/merged), edge validity windows (active vs retired by the timeline
+ * healer), recent heal events, and the ingestion queue breakdown.
+ */
+
+import { withSession } from "./db.js";
+import { config } from "./config.js";
+
+export interface GraphViewNode {
+  id: string;
+  type: string;
+  label: string;
+  status: string; // 'active' | 'tombstoned'
+  mergedInto: string | null;
+}
+
+export interface GraphViewEdge {
+  source: string;
+  target: string;
+  type: string;
+  description: string | null;
+  documentDate: string | null;
+  validTo: string | null;
+  active: boolean; // valid_to === Infinity sentinel
+}
+
+export interface GraphViewHeal {
+  id: string;
+  kind: string;
+  ts: number;
+  targetRef: string;
+  reverted: boolean;
+}
+
+export interface GraphView {
+  nodes: GraphViewNode[];
+  edges: GraphViewEdge[];
+  heals: GraphViewHeal[];
+  ingest: { pending: number; processing: number; done: number; failed: number };
+  generatedAt: number;
+}
+
+export async function getGraphView(healLimit = 25): Promise<GraphView> {
+  return withSession(async (session) => {
+    const nodesRes = await session.run(`
+      MATCH (n:LatticeNode)
+      RETURN n.id AS id, n.type AS type, n.label AS label,
+             coalesce(n.status, 'active') AS status, n.merged_into AS mergedInto
+    `);
+    const nodes: GraphViewNode[] = nodesRes.records.map((r) => ({
+      id: r.get("id"),
+      type: r.get("type"),
+      label: r.get("label"),
+      status: r.get("status"),
+      mergedInto: r.get("mergedInto") ?? null,
+    }));
+
+    const edgesRes = await session.run(`
+      MATCH (a:LatticeNode)-[r:CONNECTION]->(b:LatticeNode)
+      RETURN a.id AS source, b.id AS target, r.type AS type, r.description AS description,
+             r.document_date AS documentDate, r.valid_to AS validTo
+    `);
+    const edges: GraphViewEdge[] = edgesRes.records.map((r) => {
+      const validTo = r.get("validTo") ?? null;
+      return {
+        source: r.get("source"),
+        target: r.get("target"),
+        type: r.get("type"),
+        description: r.get("description") ?? null,
+        documentDate: r.get("documentDate") ?? null,
+        validTo,
+        active: validTo === config.validToInfinity,
+      };
+    });
+
+    // LIMIT must be an integer literal in Memgraph; healLimit is a trusted internal int.
+    const limit = Math.max(1, Math.floor(healLimit));
+    const healsRes = await session.run(`MATCH (e:HealEvent) RETURN e ORDER BY e.ts DESC LIMIT ${limit}`);
+    const heals: GraphViewHeal[] = healsRes.records.map((r) => {
+      const e = r.get("e").properties;
+      return {
+        id: e.id,
+        kind: e.kind,
+        ts: Number(e.ts ?? 0),
+        targetRef: e.target_ref,
+        reverted: e.reverted === true,
+      };
+    });
+
+    const ingestRes = await session.run(`
+      MATCH (d:IngestDoc)
+      RETURN d.status AS status, count(d) AS n
+    `);
+    const ingest = { pending: 0, processing: 0, done: 0, failed: 0 };
+    for (const rec of ingestRes.records) {
+      const status = rec.get("status") as keyof typeof ingest;
+      if (status in ingest) ingest[status] = Number(rec.get("n") ?? 0);
+    }
+
+    return { nodes, edges, heals, ingest, generatedAt: Date.now() };
+  });
+}
