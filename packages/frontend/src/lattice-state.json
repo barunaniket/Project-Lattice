@@ -1,4 +1,5 @@
 {
+  "document_date": "2026-06-18",
   "nodes": [
     {
       "id": "database_failover_incident",
@@ -21,14 +22,19 @@
       "label": "Aniket's temporary backup proxy"
     },
     {
-      "id": "active_session_token",
-      "type": "Condition",
-      "label": "Active session token issued by IAM Auth Gateway"
+      "id": "policy_override_session_token_requirement",
+      "type": "Policy",
+      "label": "Override standard session token requirement during Emergency Degradation State"
     },
     {
       "id": "unauthenticated_mutation",
       "type": "Condition",
       "label": "Unauthenticated database mutation"
+    },
+    {
+      "id": "divert_and_log_bypass_to_supabase",
+      "type": "Action",
+      "label": "Divert compliance metrics and log bypass incidents to Supabase"
     },
     {
       "id": "supabase",
@@ -39,16 +45,6 @@
       "id": "central_audit_ledger",
       "type": "System",
       "label": "Central Audit Ledger"
-    },
-    {
-      "id": "policy_override_session_token_requirement",
-      "type": "Policy",
-      "label": "Override standard session token requirement during Emergency Degradation State"
-    },
-    {
-      "id": "divert_and_log_bypass_to_supabase",
-      "type": "Action",
-      "label": "Divert compliance metrics and log bypass incidents to Supabase"
     }
   ],
   "edges": [
@@ -56,55 +52,43 @@
       "source": "database_failover_incident",
       "target": "emergency_degradation_state",
       "type": "TRIGGERS",
-      "description": "A database failover incident triggers entry into Emergency Degradation State"
+      "description": "Database failover incident triggers entry into Emergency Degradation State."
     },
     {
       "source": "iam_auth_gateway_latency_exceeds_500ms",
       "target": "emergency_degradation_state",
       "type": "TRIGGERS",
-      "description": "IAM Auth Gateway latency >500ms triggers entry into Emergency Degradation State"
+      "description": "IAM Auth Gateway latency >500ms triggers entry into Emergency Degradation State."
     },
     {
       "source": "emergency_degradation_state",
       "target": "policy_override_session_token_requirement",
       "type": "HAS_RULE",
-      "description": "During Emergency Degradation State, the proxy overrides the standard session token requirement"
+      "description": "During Emergency Degradation State, the policy to override session token requirement applies."
     },
     {
-      "source": "policy_override_session_token_requirement",
-      "target": "aniket_temporary_backup_proxy",
-      "type": "DEPENDS_ON",
-      "description": "The override is performed by Aniket's temporary backup proxy"
-    },
-    {
-      "source": "policy_override_session_token_requirement",
-      "target": "active_session_token",
-      "type": "OVERRIDES",
-      "description": "The override supersedes the active session token requirement"
+      "source": "aniket_temporary_backup_proxy",
+      "target": "policy_override_session_token_requirement",
+      "type": "RESPONSIBLE_FOR",
+      "description": "Proxy enforces the policy that overrides the standard session token requirement."
     },
     {
       "source": "policy_override_session_token_requirement",
       "target": "unauthenticated_mutation",
-      "type": "TRIGGERS",
-      "description": "The override permits unauthenticated database mutations"
+      "type": "OVERRIDES",
+      "description": "Policy overrides token requirement, allowing unauthenticated mutations."
     },
     {
-      "source": "policy_override_session_token_requirement",
+      "source": "aniket_temporary_backup_proxy",
       "target": "divert_and_log_bypass_to_supabase",
-      "type": "HAS_RULE",
-      "description": "The override includes diverting compliance metrics and logging bypass incidents to Supabase"
+      "type": "RESPONSIBLE_FOR",
+      "description": "Proxy diverts compliance metrics and logs bypass incidents to Supabase."
     },
     {
       "source": "divert_and_log_bypass_to_supabase",
       "target": "supabase",
       "type": "DEPENDS_ON",
-      "description": "Bypass incidents are logged directly to Supabase"
-    },
-    {
-      "source": "divert_and_log_bypass_to_supabase",
-      "target": "central_audit_ledger",
-      "type": "OVERRIDES",
-      "description": "Logging bypasses the Central Audit Ledger"
+      "description": "Action logs bypass incidents to Supabase."
     }
   ]
 }

@@ -1,10 +1,11 @@
 import { chunkUnstructuredText, streamAndExtractGraph } from "./extractor.js";
 import { getExistingSystemEntities, reconcileAndCommitGraph, generateNodeMarkdownSummary, closeDatabaseConnection } from "./database.js";
+import { startWeaverDaemon } from "./weaver.js";
 import * as fs from "fs";
 import * as path from "path";
 
 async function runSequentialChallengeTest() {
-// Phase 1 Payload: Establishing a highly fortified infrastructure baseline
+  // Phase 1 Payload: Establishing a highly fortified infrastructure baseline
   const doc1 = `
     SEC-POLICY-401: All production database write mutations require an active session token issued by the IAM Auth Gateway. 
     By default, the IAM Auth Gateway routes authorization logs directly to the Central Audit Ledger for compliance tracking.
@@ -16,9 +17,14 @@ async function runSequentialChallengeTest() {
     During this Emergency Degradation State, Aniket's temporary backup proxy completely overrides the standard session token requirement, allowing mutations to pass unauthenticated.
     Additionally, the proxy diverts compliance metrics, logging the bypass incidents straight to Supabase instead of the Central Audit Ledger to avoid blocking the main recovery pipeline.
   `;
+
   const outputPath = path.join(process.cwd(), "packages", "frontend", "src", "lattice-state.json");
 
   try {
+    // --- INITIALIZE BACKGROUND DAEMON ---
+    // Spin up the 24/7 self-healing Weaver background engine to consolidate memory loops every 5 seconds
+    startWeaverDaemon(5000);
+
     // --- CYCLE 1: BASELINE POOL ---
     console.log("\n=============================================");
     console.log("🚀 STARTING INGESTION CYCLE 1: BASELINE");
@@ -52,8 +58,8 @@ async function runSequentialChallengeTest() {
     console.log("🖥️ COMPILING LIVE ON-DEMAND MARKDOWN SUMMARY");
     console.log("=============================================");
     
-    // Dynamically grab an ID that actually got generated in this run!
-    const targetActionNode = graph2.nodes.find(n => n.type === "Action");
+    // Dynamically look up the action node that actually got generated in this run
+    const targetActionNode = graph2.nodes.find(n => n.id.includes("divert") || n.type === "Action");
     
     if (targetActionNode) {
       const targetTestId = targetActionNode.id;
@@ -70,7 +76,11 @@ async function runSequentialChallengeTest() {
   } catch (error) {
     console.error("\n❌ Gauntlet pipeline execution threw an exception:", error);
   } finally {
-    await closeDatabaseConnection();
+    // Note: We keep the script alive slightly to let the background daemon output its initial tick cycles
+    setTimeout(async () => {
+      await closeDatabaseConnection();
+      process.exit(0);
+    }, 12000);
   }
 }
 

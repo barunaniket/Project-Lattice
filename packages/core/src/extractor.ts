@@ -6,7 +6,6 @@ import "dotenv/config";
 // 1. Strict schema rules to keep the JSON graphs organized
 export const ALLOWED_NODE_TYPES = z.enum(["Policy", "Condition", "Action", "Person", "System", "Process"]);
 
-// EXTENSION: Added IS_SUBCOMPONENT_OF to enable pristine parent-child hierarchy building
 export const ALLOWED_EDGE_TYPES = z.enum([
   "HAS_RULE", 
   "TRIGGERS", 
@@ -29,7 +28,9 @@ export const EdgeSchema = z.object({
   description: z.string().describe("Brief context on why this relationship connection exists.")
 });
 
+// TEMPORAL EXTENSION: Every extracted fragment now tracks its document date orientation
 export const GraphFragmentSchema = z.object({
+  document_date: z.string().default(() => new Date().toISOString().split('T')[0]).describe("The ISO YYYY-MM-DD date when this document or message was originally written."),
   nodes: z.array(NodeSchema),
   edges: z.array(EdgeSchema)
 });
