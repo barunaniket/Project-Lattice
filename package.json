@@ -11,7 +11,8 @@
     "ingest": "tsx --env-file=.env packages/core/src/cli-ingest.ts",
     "dev:frontend": "vite packages/frontend",
     "test": "vitest run",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "eval": "tsx --env-file=.env packages/core/eval/score.ts"
   },
   "devDependencies": {
     "@types/ioredis": "^4.28.10",

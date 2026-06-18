@@ -34,14 +34,21 @@ export const config = {
   // --- LLM / embeddings (NVIDIA integrate endpoint, reusing NVIDIA_API_KEY) ---
   nvidiaBaseUrl: envStr("LATTICE_NVIDIA_BASE_URL", "https://integrate.api.nvidia.com/v1"),
   extractionModel: envStr("LATTICE_EXTRACTION_MODEL", "openai/gpt-oss-120b"),
+  // Self-consistency: number of independent extraction samples per document. Nodes/edges are
+  // kept by majority vote across samples, which drops one-off hallucinations and cuts run-to-run
+  // variance. 1 = single streaming call (fast); 3 = robust (3x cost).
+  extractionSamples: envInt("LATTICE_EXTRACTION_SAMPLES", 3),
   judgeModel: envStr("LATTICE_JUDGE_MODEL", "deepseek-ai/deepseek-v4-pro"),
   summaryModel: envStr("LATTICE_SUMMARY_MODEL", "meta/llama-3.1-8b-instruct"),
   embeddingModel: envStr("LATTICE_EMBEDDING_MODEL", "nvidia/nv-embedqa-e5-v5"),
 
   // --- LLM resilience ---
-  llmMaxRetries: envInt("LATTICE_LLM_MAX_RETRIES", 3),
+  llmMaxRetries: envInt("LATTICE_LLM_MAX_RETRIES", 4),
   llmTimeoutMs: envInt("LATTICE_LLM_TIMEOUT_MS", 60_000),
-  llmBackoffBaseMs: envInt("LATTICE_LLM_BACKOFF_BASE_MS", 500),
+  llmBackoffBaseMs: envInt("LATTICE_LLM_BACKOFF_BASE_MS", 1_000),
+  // Global minimum spacing between ANY two LLM/embedding requests. Serializes calls to respect
+  // provider rate limits (NVIDIA free tier 429s easily under bursty heal/extraction load).
+  llmMinIntervalMs: envInt("LATTICE_LLM_MIN_INTERVAL_MS", 350),
 
   // --- Loop cadences (ms) ---
   ingestIntervalMs: envInt("LATTICE_INGEST_INTERVAL_MS", 5_000),
@@ -55,6 +62,9 @@ export const config = {
   // --- Dedup healer ---
   // Cosine similarity above which two same-type nodes are sent to the LLM judge.
   simThreshold: envFloat("LATTICE_DEDUP_SIM_THRESHOLD", 0.86),
+  // Stricter threshold for comparing nodes of DIFFERENT types (catches the same entity extracted
+  // under inconsistent types, e.g. a token typed Condition in one doc and Action in another).
+  crossTypeSimThreshold: envFloat("LATTICE_DEDUP_CROSS_TYPE_SIM", 0.93),
   // Max LLM judge calls per heal cycle (protects against cost blowups on large graphs).
   dedupBudgetPerCycle: envInt("LATTICE_DEDUP_BUDGET_PER_CYCLE", 25),
 

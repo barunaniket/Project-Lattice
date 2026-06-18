@@ -60,18 +60,22 @@ describe("buildCandidates (embedding pre-filter)", () => {
     createdAt: 1,
   });
 
-  it("only pairs same-type nodes above the similarity threshold", () => {
+  it("pairs same-type nodes above threshold, and cross-type only when very similar", () => {
+    // cross-type moderate similarity: cos([1,0],[0.88,0.4749]) ~= 0.88 (above same-type 0.86,
+    // below cross-type 0.93) -> must NOT pair across types.
     const nodes: NodeRow[] = [
       node("a", "System", [1, 0, 0]),
-      node("b", "System", [0.999, 0.001, 0]), // ~identical to a -> candidate
+      node("b", "System", [0.999, 0.001, 0]), // ~identical, same type -> candidate
       node("c", "System", [0, 1, 0]), // orthogonal -> filtered out
-      node("d", "Person", [1, 0, 0]), // same vector as a but different type -> no cross-type pair
+      node("d", "Person", [1, 0, 0]), // identical vector, different type -> NOW a candidate (>=0.93)
+      node("g", "Person", [0.88, 0.4749, 0]), // ~0.88 vs a, different type -> below cross threshold
     ];
     const candidates = buildCandidates(nodes);
     const pairs = candidates.map((c) => [c.a.id, c.b.id].sort().join("-"));
-    expect(pairs).toContain("a-b");
-    expect(pairs).not.toContain("a-c");
-    expect(pairs).not.toContain("a-d");
+    expect(pairs).toContain("a-b"); // same type, high sim
+    expect(pairs).toContain("a-d"); // cross type, identical -> caught by stricter threshold
+    expect(pairs).not.toContain("a-c"); // orthogonal
+    expect(pairs).not.toContain("a-g"); // cross type but only ~0.88 < 0.93
   });
 
   it("skips nodes without an embedding", () => {

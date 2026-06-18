@@ -122,23 +122,22 @@ interface Candidate {
   sim: number;
 }
 
-/** Build above-threshold same-type candidate pairs, highest similarity first. */
+/**
+ * Build above-threshold candidate pairs, highest similarity first.
+ * Same-type pairs use simThreshold; DIFFERENT-type pairs use the stricter crossTypeSimThreshold,
+ * so the same entity extracted under inconsistent types (e.g. a token typed Condition vs Action)
+ * can still be caught and merged, without loosely merging genuinely different concepts.
+ */
 export function buildCandidates(nodes: NodeRow[]): Candidate[] {
-  const buckets = new Map<string, NodeRow[]>();
-  for (const n of nodes) {
-    if (n.embedding === null) continue;
-    const arr = buckets.get(n.type) ?? [];
-    arr.push(n);
-    buckets.set(n.type, arr);
-  }
-
+  const embedded = nodes.filter((n) => n.embedding !== null);
   const candidates: Candidate[] = [];
-  for (const arr of buckets.values()) {
-    for (let i = 0; i < arr.length; i++) {
-      for (let j = i + 1; j < arr.length; j++) {
-        const sim = cosineSimilarity(arr[i].embedding as number[], arr[j].embedding as number[]);
-        if (sim >= config.simThreshold) candidates.push({ a: arr[i], b: arr[j], sim });
-      }
+  for (let i = 0; i < embedded.length; i++) {
+    for (let j = i + 1; j < embedded.length; j++) {
+      const a = embedded[i];
+      const b = embedded[j];
+      const sim = cosineSimilarity(a.embedding as number[], b.embedding as number[]);
+      const threshold = a.type === b.type ? config.simThreshold : config.crossTypeSimThreshold;
+      if (sim >= threshold) candidates.push({ a, b, sim });
     }
   }
   candidates.sort((x, y) => y.sim - x.sim);

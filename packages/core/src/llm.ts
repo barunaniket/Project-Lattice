@@ -11,10 +11,9 @@
 import { openai } from "./extractor.js";
 import { config } from "./config.js";
 import { createLogger } from "./logger.js";
+import { sleep, throttle, isRateLimit } from "./throttle.js";
 
 const log = createLogger("llm");
-
-const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
 /**
  * Run an async op with bounded retries, exponential backoff, and a hard per-attempt timeout.
@@ -24,11 +23,13 @@ export async function withRetry<T>(label: string, op: () => Promise<T>): Promise
   let lastErr: unknown;
   for (let attempt = 0; attempt <= config.llmMaxRetries; attempt++) {
     try {
+      await throttle();
       return await withTimeout(op(), config.llmTimeoutMs, label);
     } catch (err) {
       lastErr = err;
       if (attempt < config.llmMaxRetries) {
-        const delay = config.llmBackoffBaseMs * 2 ** attempt;
+        // Rate-limit errors get extra backoff so we stop hammering a throttled endpoint.
+        const delay = config.llmBackoffBaseMs * 2 ** attempt * (isRateLimit(err) ? 3 : 1);
         log.warn("llm call failed, retrying", { label, attempt, delay, err: (err as Error).message });
         await sleep(delay);
       }

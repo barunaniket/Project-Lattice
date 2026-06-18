@@ -1,0 +1,76 @@
+{
+  "_comment": "HARDER eval, different domain (platform/identity infra). Stresses: abbreviation joins (CIS), role/pronoun coreference (the on-call engineer / She -> Priya), a GENUINE supersession (sessions move Redis -> DynamoDB 'instead of'), multi-valued relations that must COEXIST (CIS depends on multiple services), and a cross-type join risk (nightly sync as Process vs Action).",
+  "entities": {
+    "cis": { "types": ["System", "Process", "Policy"], "aliases": ["Customer Identity Service", "CIS", "identity service"] },
+    "api_gateway": { "types": ["System"], "aliases": ["API Gateway"] },
+    "token_service": { "types": ["System"], "aliases": ["Token Service"] },
+    "redis": { "types": ["System"], "aliases": ["Redis", "Redis cache"] },
+    "dynamodb": { "types": ["System"], "aliases": ["DynamoDB", "Dynamo"] },
+    "priya": { "types": ["Person"], "aliases": ["Priya", "on-call engineer"] },
+    "latency_spike": { "types": ["Condition"], "aliases": ["latency spike", "p99 latency spike"] },
+    "regional_failover": { "types": ["Action", "Process"], "aliases": ["regional failover", "failover"] },
+    "nightly_sync": { "types": ["Process", "Action", "System"], "aliases": ["Nightly Sync", "nightly sync job", "sync job"] },
+    "analytics_warehouse": { "types": ["System"], "aliases": ["analytics warehouse", "data warehouse"] }
+  },
+  "documents": [
+    {
+      "id": "hard_doc1",
+      "date": "2026-05-01",
+      "text": "The Customer Identity Service (CIS) authenticates every API request. CIS depends on the API Gateway and the Token Service. CIS stores user sessions in Redis.",
+      "nodes": ["cis", "api_gateway", "token_service", "redis"],
+      "edges": [
+        { "source": "cis", "target": "api_gateway", "types": ["DEPENDS_ON"] },
+        { "source": "cis", "target": "token_service", "types": ["DEPENDS_ON"] },
+        { "source": "cis", "target": "redis", "types": ["DEPENDS_ON", "HAS_RULE"] }
+      ]
+    },
+    {
+      "id": "hard_doc2",
+      "date": "2026-05-20",
+      "text": "After a P99 latency spike, the on-call engineer, Priya, triggered a regional failover. She is responsible for CIS.",
+      "nodes": ["latency_spike", "priya", "regional_failover", "cis"],
+      "edges": [
+        { "source": "latency_spike", "target": "regional_failover", "types": ["TRIGGERS"] },
+        { "source": "priya", "target": "regional_failover", "types": ["RESPONSIBLE_FOR", "TRIGGERS"] },
+        { "source": "priya", "target": "cis", "types": ["RESPONSIBLE_FOR"] }
+      ]
+    },
+    {
+      "id": "hard_doc3",
+      "date": "2026-06-10",
+      "text": "CIS now stores user sessions in DynamoDB instead of Redis to reduce latency.",
+      "nodes": ["cis", "dynamodb", "redis"],
+      "edges": [
+        { "source": "cis", "target": "dynamodb", "types": ["DEPENDS_ON", "HAS_RULE"] }
+      ]
+    },
+    {
+      "id": "hard_doc4",
+      "date": "2026-06-12",
+      "text": "Priya is responsible for CIS and also owns the Token Service.",
+      "nodes": ["priya", "cis", "token_service"],
+      "edges": [
+        { "source": "priya", "target": "cis", "types": ["RESPONSIBLE_FOR"] },
+        { "source": "priya", "target": "token_service", "types": ["RESPONSIBLE_FOR"] }
+      ]
+    },
+    {
+      "id": "hard_doc5",
+      "date": "2026-06-15",
+      "text": "The nightly sync job replicates CIS data into the analytics warehouse every night at 02:00.",
+      "nodes": ["nightly_sync", "cis", "analytics_warehouse"],
+      "edges": [
+        { "source": "nightly_sync", "target": "analytics_warehouse", "types": ["TRIGGERS", "RESPONSIBLE_FOR", "DEPENDS_ON"] },
+        { "source": "nightly_sync", "target": "cis", "types": ["DEPENDS_ON"] }
+      ]
+    },
+    {
+      "id": "hard_doc6",
+      "date": "2026-06-16",
+      "text": "Nightly Sync is currently disabled during the migration.",
+      "nodes": ["nightly_sync"],
+      "edges": []
+    }
+  ],
+  "joinCritical": ["cis", "priya", "token_service", "redis", "nightly_sync"]
+}

@@ -1,0 +1,67 @@
+{
+  "_comment": "Hand-labeled ground truth for the Lattice extraction+join eval. 'entities' is the canonical registry used for cross-document JOIN scoring: each key lists the surface forms (aliases) that should all resolve to ONE graph node. Documents reference entity keys. Edge 'types' lists acceptable relation types (extraction legitimately varies between e.g. RESPONSIBLE_FOR and TRIGGERS).",
+  "entities": {
+    "iam_auth_gateway": { "types": ["System"], "aliases": ["IAM Auth Gateway", "Authentication Gateway", "Auth Gateway", "Identity Auth Gateway"] },
+    "session_token": { "types": ["Condition", "System", "Action", "Process"], "aliases": ["active session token", "session token", "fresh session token"] },
+    "central_audit_ledger": { "types": ["System"], "aliases": ["Central Audit Ledger", "audit ledger"] },
+    "supabase": { "types": ["System"], "aliases": ["Supabase"] },
+    "backup_proxy": { "types": ["System", "Person", "Process"], "aliases": ["temporary backup proxy", "backup proxy"] },
+    "emergency_degradation_state": { "types": ["Condition"], "aliases": ["Emergency Degradation State", "degradation state"] },
+    "production_database": { "types": ["System"], "aliases": ["production database", "prod database"] },
+    "write_mutation": { "types": ["Action", "Process", "Condition"], "aliases": ["write mutation", "production write request", "write request", "database write mutation"] },
+    "aniket": { "types": ["Person"], "aliases": ["Aniket"] },
+    "compliance_report": { "types": ["Process", "Policy", "System", "Action"], "aliases": ["quarterly compliance report", "compliance report"] }
+  },
+  "documents": [
+    {
+      "id": "eval_doc1",
+      "date": "2026-06-10",
+      "text": "All production database write mutations require an active session token issued by the IAM Auth Gateway. The IAM Auth Gateway routes authorization logs to the Central Audit Ledger for compliance tracking.",
+      "nodes": ["iam_auth_gateway", "session_token", "production_database", "write_mutation", "central_audit_ledger"],
+      "edges": [
+        { "source": "write_mutation", "target": "session_token", "types": ["DEPENDS_ON", "HAS_RULE"] },
+        { "source": "iam_auth_gateway", "target": "session_token", "types": ["RESPONSIBLE_FOR", "TRIGGERS", "HAS_RULE"] },
+        { "source": "iam_auth_gateway", "target": "central_audit_ledger", "types": ["TRIGGERS", "RESPONSIBLE_FOR", "DEPENDS_ON"] }
+      ]
+    },
+    {
+      "id": "eval_doc2",
+      "date": "2026-06-12",
+      "text": "The Authentication Gateway is operated and maintained by Aniket.",
+      "nodes": ["iam_auth_gateway", "aniket"],
+      "edges": [
+        { "source": "aniket", "target": "iam_auth_gateway", "types": ["RESPONSIBLE_FOR"] }
+      ]
+    },
+    {
+      "id": "eval_doc3",
+      "date": "2026-06-17",
+      "text": "During an Emergency Degradation State, the temporary backup proxy overrides the standard session token requirement. The proxy then diverts compliance logs to Supabase instead of the Central Audit Ledger.",
+      "nodes": ["emergency_degradation_state", "backup_proxy", "session_token", "supabase", "central_audit_ledger"],
+      "edges": [
+        { "source": "emergency_degradation_state", "target": "backup_proxy", "types": ["TRIGGERS"] },
+        { "source": "backup_proxy", "target": "session_token", "types": ["OVERRIDES"] },
+        { "source": "backup_proxy", "target": "supabase", "types": ["TRIGGERS", "RESPONSIBLE_FOR", "DEPENDS_ON", "HAS_RULE"] }
+      ]
+    },
+    {
+      "id": "eval_doc4",
+      "date": "2026-06-18",
+      "text": "The Identity Auth Gateway issues a fresh session token for each production write request.",
+      "nodes": ["iam_auth_gateway", "session_token", "write_mutation"],
+      "edges": [
+        { "source": "iam_auth_gateway", "target": "session_token", "types": ["RESPONSIBLE_FOR", "TRIGGERS", "HAS_RULE"] }
+      ]
+    },
+    {
+      "id": "eval_doc5",
+      "date": "2026-06-15",
+      "text": "Aniket reviews the quarterly compliance report every Friday.",
+      "nodes": ["aniket", "compliance_report"],
+      "edges": [
+        { "source": "aniket", "target": "compliance_report", "types": ["RESPONSIBLE_FOR", "DEPENDS_ON", "HAS_RULE", "TRIGGERS"] }
+      ]
+    }
+  ],
+  "joinCritical": ["iam_auth_gateway", "session_token", "central_audit_ledger", "aniket", "write_mutation"]
+}

@@ -2,37 +2,42 @@ import OpenAI from "openai";
 import { z } from "zod";
 import { zodToJsonSchema } from "zod-to-json-schema";
 import "dotenv/config";
+import { config } from "./config.js";
+import { throttle, isRateLimit, sleep } from "./throttle.js";
 
 // 1. Strict schema rules to keep the JSON graphs organized
 export const ALLOWED_NODE_TYPES = z.enum(["Policy", "Condition", "Action", "Person", "System", "Process"]);
 
 export const ALLOWED_EDGE_TYPES = z.enum([
-  "HAS_RULE", 
-  "TRIGGERS", 
-  "RESPONSIBLE_FOR", 
-  "DEPENDS_ON", 
-  "OVERRIDES", 
-  "IS_SUBCOMPONENT_OF"
+  "HAS_RULE",
+  "TRIGGERS",
+  "RESPONSIBLE_FOR",
+  "DEPENDS_ON",
+  "OVERRIDES",
+  "IS_SUBCOMPONENT_OF",
 ]);
 
 export const NodeSchema = z.object({
   id: z.string().describe("A unique, lowercased snake_case ID. Example: 'aniket_barun', 'database_p0_incident'"),
   type: ALLOWED_NODE_TYPES,
-  label: z.string().describe("A clean, concise human-readable description of the entity or rule.")
+  label: z.string().describe("A clean, concise human-readable description of the entity or rule."),
 });
 
 export const EdgeSchema = z.object({
   source: z.string().describe("The ID of the source node."),
   target: z.string().describe("The ID of the target node."),
   type: ALLOWED_EDGE_TYPES,
-  description: z.string().describe("Brief context on why this relationship connection exists.")
+  description: z.string().describe("Brief context on why this relationship connection exists."),
 });
 
 // TEMPORAL EXTENSION: Every extracted fragment now tracks its document date orientation
 export const GraphFragmentSchema = z.object({
-  document_date: z.string().default(() => new Date().toISOString().split('T')[0]).describe("The ISO YYYY-MM-DD date when this document or message was originally written."),
+  document_date: z
+    .string()
+    .default(() => new Date().toISOString().split("T")[0])
+    .describe("The ISO YYYY-MM-DD date when this document or message was originally written."),
   nodes: z.array(NodeSchema),
-  edges: z.array(EdgeSchema)
+  edges: z.array(EdgeSchema),
 });
 
 export type GraphFragment = z.infer<typeof GraphFragmentSchema>;
@@ -40,14 +45,14 @@ export type GraphFragment = z.infer<typeof GraphFragmentSchema>;
 // Initialize the OpenAI client pointing to NVIDIA's base URL
 export const openai = new OpenAI({
   apiKey: process.env.NVIDIA_API_KEY,
-  baseURL: 'https://integrate.api.nvidia.com/v1',
+  baseURL: config.nvidiaBaseUrl,
 });
 
 /**
  * Splits massive unstructured text dumps into smaller, semantically distinct chunks.
  */
 export function chunkUnstructuredText(text: string, maxParagraphs: number = 2): string[] {
-  const lines = text.split(/\n+/).map(line => line.trim()).filter(Boolean);
+  const lines = text.split(/\n+/).map((line) => line.trim()).filter(Boolean);
   const chunks: string[] = [];
   let currentChunk: string[] = [];
 
@@ -64,88 +69,230 @@ export function chunkUnstructuredText(text: string, maxParagraphs: number = 2): 
   return chunks;
 }
 
+function buildSystemPrompt(entityReferenceList: string): string {
+  return `You are the strict structural parsing engine for Project Lattice.
+Convert the raw input text completely into a valid JSON object matching the requested schema.
+
+CRITICAL: ATOMIC NODES ONLY.
+- Every node represents exactly ONE entity or concept, named by a SHORT noun phrase (1-4 words).
+- A node label MUST NOT be a sentence, a clause, or a relationship. It names a thing, not a fact.
+- NEVER encode a relationship inside a node. Decompose every sentence into its component entities
+  plus edges between them.
+  · If the text says "A requires B", produce node "A", node "B", and edge A -[DEPENDS_ON]-> B.
+  · If the text says "X routes logs to Y", produce node "X", node "Y" (and a "Logs" node if it is a
+    real entity), connected by edges — never a single node describing the whole sentence.
+- BAD node labels (DO NOT DO THIS): "Production database write mutations require active session token",
+  "IAM Auth Gateway routes authorization logs to Central Audit Ledger", "Aniket reviews the report".
+- GOOD node labels: "Production Database", "Write Mutation", "Session Token", "IAM Auth Gateway",
+  "Central Audit Ledger", "Authorization Logs".
+
+CRITICAL ENTITY DEDUPLICATION RULE:
+Here is a reference list of nodes that ALREADY exist in our system graph memory:
+${entityReferenceList || "No existing entities in database yet."}
+
+If an entity or concept extracted from the user text closely matches, describes, or references an item
+in the list above, you MUST reuse that exact "id" and "type". Do NOT create a duplicate node with a
+variant name or alternative ID string. If it matches nothing in the historical cache, generate a brand
+new lowercased snake_case ID.
+
+CRITICAL NODE VALIDATION RULES:
+Every node object MUST have exactly these three keys:
+1. "id": string (lowercased snake_case)
+2. "type": string (MUST be one of: "Policy", "Condition", "Action", "Person", "System", "Process")
+3. "label": string (a short noun phrase naming ONE entity — NOT a sentence)
+Do NOT use the keys "name" or "description" inside a node object. You MUST use the key "label".
+
+CRITICAL EDGE VALIDATION RULES:
+Every edge object MUST have exactly these four keys:
+1. "source": string (the source node ID)
+2. "target": string (the target node ID)
+3. "type": string (MUST be one of: "HAS_RULE", "TRIGGERS", "RESPONSIBLE_FOR", "DEPENDS_ON", "OVERRIDES", "IS_SUBCOMPONENT_OF")
+4. "description": string (clear text context explaining the connection)
+Do NOT use the key "relationship". You MUST use the key "type" for edge connections.`;
+}
+
+/** Throttled + 429-aware retry wrapper for a single provider call. */
+async function callWithRetry<T>(fn: () => Promise<T>): Promise<T> {
+  let lastErr: unknown;
+  for (let attempt = 0; attempt <= config.llmMaxRetries; attempt++) {
+    try {
+      await throttle();
+      return await fn();
+    } catch (err) {
+      lastErr = err;
+      if (attempt < config.llmMaxRetries) {
+        await sleep(config.llmBackoffBaseMs * 2 ** attempt * (isRateLimit(err) ? 3 : 1));
+      }
+    }
+  }
+  throw lastErr;
+}
+
+/** One extraction sample. Streams to the terminal when `doStream` is set (single-sample UX). */
+async function extractSample(
+  systemPrompt: string,
+  jsonSchema: object,
+  unstructuredText: string,
+  doStream: boolean
+): Promise<GraphFragment> {
+  if (!doStream) {
+    const completion = await callWithRetry(() =>
+      openai.chat.completions.create({
+        model: config.extractionModel,
+        messages: [
+          { role: "system", content: systemPrompt },
+          { role: "user", content: unstructuredText },
+        ],
+        temperature: 0.1,
+        max_tokens: 4096,
+        response_format: { type: "json_object", schema: jsonSchema } as any,
+        stream: false,
+      })
+    );
+    const raw = completion.choices[0]?.message?.content?.trim() || "{}";
+    const clean = raw.replace(/```json|```/g, "").trim();
+    return GraphFragmentSchema.parse(JSON.parse(clean));
+  }
+
+  const completion = await callWithRetry(() =>
+    openai.chat.completions.create({
+      model: config.extractionModel,
+      messages: [
+        { role: "system", content: systemPrompt },
+        { role: "user", content: unstructuredText },
+      ],
+      temperature: 0.1,
+      max_tokens: 4096,
+      response_format: { type: "json_object", schema: jsonSchema } as any,
+      stream: true,
+    })
+  );
+
+  let fullJsonBuffer = "";
+  for await (const chunk of completion) {
+    // `reasoning_content` is an NVIDIA streaming extension not in the base Delta type.
+    const reasoning = (chunk.choices[0]?.delta as any)?.reasoning_content;
+    if (reasoning) process.stdout.write(`[Reasoning]: ${reasoning}`);
+    const textChunk = chunk.choices[0]?.delta?.content || "";
+    fullJsonBuffer += textChunk;
+    process.stdout.write(textChunk);
+  }
+  console.log("\n\n[Stream Complete] Validating schema integrity via Zod...");
+  return GraphFragmentSchema.parse(JSON.parse(fullJsonBuffer.replace(/```json|```/g, "").trim()));
+}
+
+// --- self-consistency voting helpers ---
+const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9\s]/g, " ").replace(/\s+/g, " ").trim();
+function bump(m: Map<string, number>, k: string): void {
+  m.set(k, (m.get(k) ?? 0) + 1);
+}
+function topVote(m: Map<string, number>): string {
+  let best = "";
+  let n = -1;
+  for (const [k, v] of m) if (v > n) {
+    n = v;
+    best = k;
+  }
+  return best;
+}
+
 /**
- * Streams the response from NVIDIA gpt-oss-120b, displays reasoning steps,
- * and compiles the incoming data safely into a validated JSON Graph Fragment.
- * Incorporates a snapshot of existing graph system memory to force structural deduplication.
+ * Merge K independent extraction samples by MAJORITY VOTE. A node (keyed by normalized label) or
+ * edge (keyed by normalized endpoints + type) is kept only if it appears in >= ceil(K/2)+... a
+ * majority of samples. This drops one-off hallucinations and "sentence-node" flukes, and makes
+ * the output far more stable run to run.
+ */
+function mergeByVote(frags: GraphFragment[]): GraphFragment {
+  const k = frags.length;
+  const threshold = Math.floor(k / 2) + 1;
+
+  const nodeAgg = new Map<string, { count: number; ids: Map<string, number>; labels: Map<string, number>; types: Map<string, number> }>();
+  for (const f of frags) {
+    const seen = new Set<string>();
+    for (const nd of f.nodes) {
+      const key = norm(nd.label);
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      let a = nodeAgg.get(key);
+      if (!a) {
+        a = { count: 0, ids: new Map(), labels: new Map(), types: new Map() };
+        nodeAgg.set(key, a);
+      }
+      a.count++;
+      bump(a.ids, nd.id);
+      bump(a.labels, nd.label);
+      bump(a.types, nd.type);
+    }
+  }
+
+  const kept = new Map<string, { id: string; label: string; type: string }>();
+  for (const [key, a] of nodeAgg) {
+    if (a.count >= threshold) kept.set(key, { id: topVote(a.ids), label: topVote(a.labels), type: topVote(a.types) });
+  }
+
+  const edgeAgg = new Map<string, { count: number; types: Map<string, number>; descs: Map<string, number>; src: string; tgt: string }>();
+  for (const f of frags) {
+    const idToNorm = new Map<string, string>();
+    for (const nd of f.nodes) idToNorm.set(nd.id, norm(nd.label));
+    const seen = new Set<string>();
+    for (const e of f.edges) {
+      const s = idToNorm.get(e.source);
+      const t = idToNorm.get(e.target);
+      if (!s || !t) continue;
+      const key = `${s}=>${t}=>${e.type}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      let a = edgeAgg.get(key);
+      if (!a) {
+        a = { count: 0, types: new Map(), descs: new Map(), src: s, tgt: t };
+        edgeAgg.set(key, a);
+      }
+      a.count++;
+      bump(a.types, e.type);
+      if (e.description) bump(a.descs, e.description);
+    }
+  }
+
+  const nodes = [...kept.values()];
+  const edges: GraphFragment["edges"] = [];
+  for (const a of edgeAgg.values()) {
+    if (a.count >= threshold && kept.has(a.src) && kept.has(a.tgt)) {
+      edges.push({
+        source: kept.get(a.src)!.id,
+        target: kept.get(a.tgt)!.id,
+        type: topVote(a.types) as any,
+        description: topVote(a.descs) || "",
+      });
+    }
+  }
+
+  return GraphFragmentSchema.parse({ document_date: frags[0]?.document_date, nodes, edges });
+}
+
+/**
+ * Extract a validated graph fragment from text. Reuses existing entities (via the prompt) to force
+ * cross-document joins. With config.extractionSamples > 1 it runs self-consistency voting; with 1 it
+ * streams a single call to the terminal (nicer for the demo).
  */
 export async function streamAndExtractGraph(
   unstructuredText: string,
-  existingEntities: Array<{ id: string, type: string, label: string }> = []
+  existingEntities: Array<{ id: string; type: string; label: string }> = []
 ): Promise<GraphFragment> {
   const jsonSchema = zodToJsonSchema(GraphFragmentSchema);
-
-  // Stringify database memory slice into a compact in-context list for the system instruction window
   const entityReferenceList = existingEntities
-    .map(e => `- ID: "${e.id}" (Type: ${e.type}, Label: "${e.label}")`)
+    .map((e) => `- ID: "${e.id}" (Type: ${e.type}, Label: "${e.label}")`)
     .join("\n");
-  
-  const completion = await openai.chat.completions.create({
-    model: "openai/gpt-oss-120b",
-    messages: [
-      {
-        role: "system",
-        content: `You are the strict structural parsing engine for Project Lattice. 
-        Convert the raw input text completely into a valid JSON object matching the requested schema.
+  const systemPrompt = buildSystemPrompt(entityReferenceList);
 
-        CRITICAL ENTITY DEDUPLICATION RULE:
-        Here is a reference list of nodes that ALREADY exist in our system graph memory:
-        ${entityReferenceList || "No existing entities in database yet."}
-
-        If an entity or concept extracted from the user text closely matches, describes, or references an item in the list above, you MUST reuse that exact "id" and "type". Do NOT create a duplicate node with a variant name or alternative ID string. If it matches nothing in the historical cache, generate a brand new lowercased snake_case ID.
-
-        CRITICAL NODE VALIDATION RULES:
-        Every node object MUST have exactly these three keys:
-        1. "id": string (lowercased snake_case)
-        2. "type": string (MUST be one of: "Policy", "Condition", "Action", "Person", "System", "Process")
-        3. "label": string (clean, concise human-readable description of the entity or rule)
-
-        CRITICAL DIRECTION: Do NOT use the keys "name" or "description" inside a node object. You MUST use the key "label".
-
-        CRITICAL EDGE VALIDATION RULES:
-        Every edge object MUST have exactly these four keys:
-        1. "source": string (the source node ID)
-        2. "target": string (the target node ID)
-        3. "type": string (MUST be one of: "HAS_RULE", "TRIGGERS", "RESPONSIBLE_FOR", "DEPENDS_ON", "OVERRIDES", "IS_SUBCOMPONENT_OF")
-        4. "description": string (clear text context explaining the connection)
-
-        CRITICAL DIRECTION: Do NOT use the key "relationship". You MUST use the key "type" for edge connections.`
-      },
-      {
-        role: "user",
-        content: unstructuredText
-      }
-    ],
-    temperature: 0.1, // Keep it highly deterministic for structured extraction
-    max_tokens: 4096,
-    // NVIDIA extends response_format with a `schema` field not present in the base OpenAI types.
-    response_format: {
-      type: "json_object",
-      schema: jsonSchema,
-    } as any,
-    stream: true
-  });
-     
-  let fullJsonBuffer = "";
-  
-  for await (const chunk of completion) {
-    // 1. Capture and display internal chain-of-thought/reasoning tokens if available
-    // `reasoning_content` is an NVIDIA streaming extension not in the base Delta type.
-    const reasoning = (chunk.choices[0]?.delta as any)?.reasoning_content;
-    if (reasoning) {
-      process.stdout.write(`[Reasoning]: ${reasoning}`);
-    }
-
-    // 2. Accumulate the structural JSON tokens into our buffer string
-    const textChunk = chunk.choices[0]?.delta?.content || '';
-    fullJsonBuffer += textChunk;
-    
-    // Print the raw JSON building in real-time to the terminal
-    process.stdout.write(textChunk);
+  const samples = Math.max(1, config.extractionSamples);
+  if (samples === 1) {
+    return extractSample(systemPrompt, jsonSchema, unstructuredText, true);
   }
-  
-  console.log("\n\n[Stream Complete] Validating schema integrity via Zod...");
-  
-  // Parse and enforce strict structural safety before sending it upstream
-  return GraphFragmentSchema.parse(JSON.parse(fullJsonBuffer));
+
+  const frags: GraphFragment[] = [];
+  for (let i = 0; i < samples; i++) {
+    process.stderr.write(`[extract] sample ${i + 1}/${samples}\n`);
+    frags.push(await extractSample(systemPrompt, jsonSchema, unstructuredText, false));
+  }
+  return mergeByVote(frags);
 }
