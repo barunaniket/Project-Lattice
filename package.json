@@ -10,6 +10,7 @@
     "demo": "tsx --env-file=.env packages/core/src/demo.ts",
     "ingest": "tsx --env-file=.env packages/core/src/cli-ingest.ts",
     "backfill": "tsx --env-file=.env packages/core/src/cli-backfill.ts",
+    "reset": "tsx --env-file=.env packages/core/src/cli-reset.ts",
     "dev:frontend": "vite packages/frontend",
     "test": "vitest run",
     "test:watch": "vitest",

@@ -19,7 +19,6 @@ import { getExistingSystemEntities, reconcileAndCommitGraph } from "./database.j
 import { chunkText } from "./rag/chunk.js";
 import { indexChunks, setChunkEntities } from "./rag/vectorstore.js";
 import { isImportant } from "./rag/importance.js";
-import { summarizeForExtraction } from "./rag/summarize.js";
 import { config } from "./config.js";
 import { createLogger } from "./logger.js";
 
@@ -130,38 +129,38 @@ async function markFailureOrRetry(id: string, attempts: number, err: Error): Pro
 }
 
 /**
- * Process a claimed document through the hybrid pipeline:
- *   1. RAG (always)      — chunk + embed + index into Qdrant (cheap, lossless, searchable).
- *   2. Brain (selective) — only if `isImportant`: summarize long docs, extract entities, reconcile.
- *   3. Link             — tag the doc's chunks with the extracted entity ids (the RAG↔brain bridge).
+ * STAGE B — index + cheap gate. Always RAG-index (so the message is searchable / visible in the
+ * frontend immediately), then run the cheap importance gate. Chatter is marked `done` (RAG only).
+ * Important messages are parked as `ready_brain` for the batch-brain loop (STAGE C) to extract in
+ * ONE call alongside other same-day messages — instead of one slow extraction call per message.
  */
-async function processDoc(doc: { id: string; text: string; documentDate: string; attempts: number }): Promise<void> {
+async function processIndex(doc: { id: string; text: string; documentDate: string; attempts: number }): Promise<void> {
   try {
-    // 1. RAG: always make it searchable.
     const chunks = chunkText(doc.text);
     const indexed = await indexChunks(
       chunks.map((c) => ({ docId: doc.id, chunkIndex: c.index, text: c.text, documentDate: doc.documentDate }))
     );
 
-    // 2. Brain: study only durable content.
     if (await isImportant(doc.text)) {
-      const existing = await getExistingSystemEntities();
-      const studyText = await summarizeForExtraction(doc.text);
-      const fragment = await streamAndExtractGraph(studyText, existing);
-      fragment.document_date = doc.documentDate; // provenance: the doc's date wins
-
-      await graphMutationLock.runExclusive(() => reconcileAndCommitGraph(fragment, doc.id));
-
-      // 3. Bridge: link the searchable chunks to the entities the brain learned.
-      await setChunkEntities(doc.id, chunks.length, fragment.nodes.map((n) => n.id));
-      log.info("document ingested (brain + rag)", { id: doc.id, chunks: indexed, entities: fragment.nodes.length });
+      await markReadyForBrain(doc.id, chunks.length);
+      log.info("document indexed; queued for brain batch", { id: doc.id, chunks: indexed });
     } else {
+      await markDone(doc.id);
       log.info("document ingested (rag only)", { id: doc.id, chunks: indexed });
     }
-    await markDone(doc.id);
   } catch (err) {
     await markFailureOrRetry(doc.id, doc.attempts, err as Error);
   }
+}
+
+/** Park an important doc for the batch-brain loop, remembering its chunk count for later linking. */
+async function markReadyForBrain(id: string, chunkCount: number): Promise<void> {
+  await withSession((s) =>
+    s.run(`MATCH (d:IngestDoc { id: $id }) SET d.status = 'ready_brain', d.chunk_count = $chunkCount`, {
+      id,
+      chunkCount,
+    })
+  );
 }
 
 /**
@@ -173,10 +172,114 @@ export async function drainOnce(maxPerTick = 10): Promise<number> {
   while (processed < maxPerTick) {
     const doc = await claimNext();
     if (doc === null) break;
-    await processDoc(doc);
+    await processIndex(doc);
     processed += 1;
   }
   return processed;
+}
+
+// ---------------------------------------------------------------------------
+// STAGE C — batch-brain loop. Collects `ready_brain` messages of the SAME document_date and
+// extracts them in ONE call (hybrid flush: dailyBatchSize reached OR oldest waited too long).
+// ---------------------------------------------------------------------------
+
+interface BrainBatchDoc { id: string; text: string; documentDate: string; chunkCount: number; attempts: number }
+
+/**
+ * Decide whether a batch is ready and, if so, claim it. Picks the document_date of the OLDEST
+ * waiting `ready_brain` doc, then flushes that date-group when it has `dailyBatchSize` messages OR
+ * its oldest member has waited `dailyBatchMaxWaitMs`. Claimed docs flip to `processing_brain`.
+ * Returns [] when nothing is ready to flush yet.
+ */
+async function claimBrainBatch(): Promise<BrainBatchDoc[]> {
+  const now = Date.now();
+  return withSession(async (session) => {
+    // Oldest waiting doc → its date + age decide the flush.
+    const head = await session.run(
+      `MATCH (d:IngestDoc { status: 'ready_brain' })
+       RETURN d.document_date AS date, d.created_at AS createdAt
+       ORDER BY d.created_at ASC LIMIT 1`
+    );
+    if (head.records.length === 0) return [];
+    const date = head.records[0].get("date");
+    const oldestAt = Number(head.records[0].get("createdAt") ?? now);
+
+    const cnt = await session.run(
+      `MATCH (d:IngestDoc { status: 'ready_brain', document_date: $date }) RETURN count(d) AS n`,
+      { date }
+    );
+    const count = Number(cnt.records[0]?.get("n") ?? 0);
+    const aged = now - oldestAt >= config.dailyBatchMaxWaitMs;
+    if (count < config.dailyBatchSize && !aged) return []; // hybrid trigger not met yet
+
+    // LIMIT must be an integer literal in Memgraph; dailyBatchSize is a trusted internal int.
+    const limit = Math.max(1, Math.floor(config.dailyBatchSize));
+    const res = await session.run(
+      `MATCH (d:IngestDoc { status: 'ready_brain', document_date: $date })
+       WITH d ORDER BY d.created_at ASC LIMIT ${limit}
+       SET d.status = 'processing_brain', d.claimed_at = $now
+       RETURN d.id AS id, d.text AS text, d.document_date AS documentDate,
+              d.chunk_count AS chunkCount, d.attempts AS attempts`,
+      { date, now }
+    );
+    return res.records.map((r) => ({
+      id: r.get("id"),
+      text: r.get("text"),
+      documentDate: r.get("documentDate"),
+      chunkCount: Number(r.get("chunkCount") ?? 0),
+      attempts: Number(r.get("attempts") ?? 0),
+    }));
+  });
+}
+
+/** Reset a failed batch's docs to `ready_brain` (retry) or `failed` (DLQ) when attempts exhausted. */
+async function failBrainBatch(docs: BrainBatchDoc[], err: Error): Promise<void> {
+  for (const d of docs) {
+    const nextAttempts = d.attempts + 1;
+    const exhausted = nextAttempts >= config.maxIngestAttempts;
+    await withSession((s) =>
+      s.run(`MATCH (x:IngestDoc { id: $id }) SET x.attempts = $nextAttempts, x.status = $status, x.error = $error`, {
+        id: d.id,
+        nextAttempts,
+        status: exhausted ? "failed" : "ready_brain",
+        error: err.message,
+      })
+    );
+  }
+  log.warn("brain batch failed", { docs: docs.length, err: err.message });
+}
+
+/**
+ * One batch-brain tick: claim a ready batch, extract its combined text in ONE call, reconcile once,
+ * link each doc's chunks, and mark all done. Returns the number of messages processed (0 if no
+ * batch was ready). Each message is delimited + dated in the prompt so facts keep their provenance.
+ */
+export async function drainBrainBatchOnce(): Promise<number> {
+  const batch = await claimBrainBatch();
+  if (batch.length === 0) return 0;
+
+  try {
+    const combined = batch
+      .map((d, i) => `=== message ${i + 1} (${d.documentDate}) ===\n${d.text}`)
+      .join("\n\n");
+    const existing = await getExistingSystemEntities();
+    const fragment = await streamAndExtractGraph(combined, existing);
+    fragment.document_date = batch[0].documentDate; // whole batch shares one date
+
+    await graphMutationLock.runExclusive(() => reconcileAndCommitGraph(fragment, `batch_${batch[0].id}`));
+
+    // Bridge: link each message's chunks to the batch's entities (coarse — same-day related msgs).
+    const entityIds = fragment.nodes.map((n) => n.id);
+    for (const d of batch) {
+      if (d.chunkCount > 0) await setChunkEntities(d.id, d.chunkCount, entityIds);
+      await markDone(d.id);
+    }
+    log.info("brain batch ingested", { messages: batch.length, date: batch[0].documentDate, entities: entityIds.length });
+    return batch.length;
+  } catch (err) {
+    await failBrainBatch(batch, err as Error);
+    return 0;
+  }
 }
 
 /**
@@ -185,12 +288,15 @@ export async function drainOnce(maxPerTick = 10): Promise<number> {
  */
 export async function recoverInFlight(): Promise<number> {
   return withSession(async (session) => {
-    const res = await session.run(
-      `MATCH (d:IngestDoc { status: 'processing' })
-       SET d.status = 'pending', d.next_attempt_at = 0
-       RETURN count(d) AS n`
+    // 'processing' (mid-index) -> pending; 'processing_brain' (mid-batch) -> ready_brain. Both are
+    // idempotent to re-run (re-index overwrites; reconcile is content-addressed).
+    const a = await session.run(
+      `MATCH (d:IngestDoc { status: 'processing' }) SET d.status = 'pending', d.next_attempt_at = 0 RETURN count(d) AS n`
     );
-    const n = Number(res.records[0]?.get("n") ?? 0);
+    const b = await session.run(
+      `MATCH (d:IngestDoc { status: 'processing_brain' }) SET d.status = 'ready_brain' RETURN count(d) AS n`
+    );
+    const n = Number(a.records[0]?.get("n") ?? 0) + Number(b.records[0]?.get("n") ?? 0);
     if (n > 0) log.warn("recovered in-flight documents", { count: n });
     return n;
   });

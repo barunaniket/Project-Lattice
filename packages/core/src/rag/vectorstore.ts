@@ -73,6 +73,18 @@ export function isReady(): boolean {
   return ready;
 }
 
+/** Drop and recreate the chunk collection (used by `npm run reset` for a clean-slate run). */
+export async function resetCollection(): Promise<void> {
+  try {
+    await client.deleteCollection(config.qdrantCollection);
+    log.info("dropped qdrant collection", { collection: config.qdrantCollection });
+  } catch (err) {
+    log.warn("drop collection skipped", { err: (err as Error).message });
+  }
+  ready = false;
+  await ensureCollection();
+}
+
 /** Batch-embed + upsert chunks. No-op (returns 0) if Qdrant is unavailable. */
 export async function indexChunks(records: ChunkRecord[]): Promise<number> {
   if (!ready || records.length === 0) return 0;

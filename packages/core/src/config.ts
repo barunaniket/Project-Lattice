@@ -25,6 +25,12 @@ function envStr(name: string, fallback: string): string {
   return raw === undefined || raw.trim() === "" ? fallback : raw;
 }
 
+function envBool(name: string, fallback: boolean): boolean {
+  const raw = process.env[name];
+  if (raw === undefined || raw.trim() === "") return fallback;
+  return /^(1|true|yes|on)$/i.test(raw.trim());
+}
+
 export const config = {
   // --- Database (Memgraph over the Bolt protocol) ---
   boltUrl: envStr("LATTICE_BOLT_URL", "bolt://localhost:7687"),
@@ -33,16 +39,25 @@ export const config = {
 
   // --- LLM / embeddings (NVIDIA integrate endpoint, reusing NVIDIA_API_KEY) ---
   nvidiaBaseUrl: envStr("LATTICE_NVIDIA_BASE_URL", "https://integrate.api.nvidia.com/v1"),
-  extractionModel: envStr("LATTICE_EXTRACTION_MODEL", "openai/gpt-oss-120b"),
-  // Self-consistency: number of independent extraction samples per document. Nodes/edges are
-  // kept by majority vote across samples, which drops one-off hallucinations and cuts run-to-run
-  // variance. 1 = single streaming call (fast); 3 = robust (3x cost).
-  extractionSamples: envInt("LATTICE_EXTRACTION_SAMPLES", 3),
-  judgeModel: envStr("LATTICE_JUDGE_MODEL", "deepseek-ai/deepseek-v4-pro"),
-  // The judge (dedup/supersession/redundancy) lane can point at a separate, cheaper endpoint —
-  // e.g. local Ollama (http://localhost:11434/v1) — to keep these high-volume calls off the
-  // rate-limited extraction provider. Defaults to NVIDIA so behavior is unchanged unless set.
-  judgeBaseUrl: envStr("LATTICE_JUDGE_BASE_URL", "https://integrate.api.nvidia.com/v1"),
+  // Extraction lane. kimi-k2.6 is fast and strong, and honors chat_template_kwargs.thinking=false
+  // (deepseek-v4-pro does NOT accept the flag; glm-5.1 needs a different kwarg). mistral-large-3 is
+  // the no-flag fallback. This is the ONLY lane on NVIDIA, so it's the only one bound by the 40 RPM
+  // limit — batching keeps usage far under it.
+  extractionModel: envStr("LATTICE_EXTRACTION_MODEL", "moonshotai/kimi-k2.6"),
+  // Disable the model's chain-of-thought ("thinking") for structured extraction — much faster, no
+  // quality loss on this task. Sent as chat_template_kwargs.thinking (kimi-k2.6 format). false = off.
+  extractionThinking: envBool("LATTICE_EXTRACTION_THINKING", false),
+  // Output token ceiling. Higher than before because a batch of messages yields a bigger graph.
+  extractionMaxTokens: envInt("LATTICE_EXTRACTION_MAX_TOKENS", 16384),
+  // Self-consistency: number of independent extraction samples per document/batch. Nodes/edges are
+  // kept by majority vote across samples, which drops one-off hallucinations. 1 = single (fast);
+  // 3 = robust (3x cost). With a stronger model + batching, 1 is often enough — tune here.
+  extractionSamples: envInt("LATTICE_EXTRACTION_SAMPLES", 1),
+  judgeModel: envStr("LATTICE_JUDGE_MODEL", "minimax-m3:cloud"),
+  // The judge (dedup/supersession/redundancy) lane runs on its OWN endpoint so its high-volume
+  // calls never compete with extraction for a rate limit (the soak showed NVIDIA 429s starving
+  // healing when they shared a lane). Default: Ollama Cloud via the local proxy (minimax-m3:cloud).
+  judgeBaseUrl: envStr("LATTICE_JUDGE_BASE_URL", "http://localhost:11434/v1"),
   judgeApiKey: envStr("LATTICE_JUDGE_API_KEY", ""),
   summaryModel: envStr("LATTICE_SUMMARY_MODEL", "meta/llama-3.1-8b-instruct"),
   // Embedding provider lane (separate from extraction). 'nvidia' is asymmetric (query/passage
@@ -95,6 +110,15 @@ export const config = {
   // --- Health server ---
   healthPort: envInt("LATTICE_HEALTH_PORT", 8088),
 
+  // --- Daily ingestion batching (the daily path collects important messages and extracts them in
+  // ONE call instead of one-call-per-message — the fix for the soak's ingest backlog). The batch
+  // flushes on a HYBRID trigger: dailyBatchSize messages accumulated OR the oldest waiting message
+  // exceeds dailyBatchMaxWaitMs. Messages are batched per document_date to preserve the temporal
+  // ordering the timeline healer depends on. ---
+  dailyBatchSize: envInt("LATTICE_DAILY_BATCH_SIZE", 15),
+  dailyBatchMaxWaitMs: envInt("LATTICE_DAILY_BATCH_MAX_WAIT_MS", 30_000),
+  dailyBatchIntervalMs: envInt("LATTICE_DAILY_BATCH_INTERVAL_MS", 5_000),
+
   // --- Bulk backfill + async brain pass ---
   brainDrainIntervalMs: envInt("LATTICE_BRAIN_DRAIN_INTERVAL_MS", 5_000),
   // Adjacent chunks fed to the extractor alongside a flagged chunk (avoids losing facts that
@@ -107,14 +131,19 @@ export const config = {
   qdrantApiKey: envStr("LATTICE_QDRANT_API_KEY", ""),
   qdrantCollection: envStr("LATTICE_QDRANT_COLLECTION", "lattice_chunks"),
   embeddingDim: envInt("LATTICE_EMBEDDING_DIM", 1024), // nv-embedqa-e5-v5 = 1024
-  chunkChars: envInt("LATTICE_CHUNK_CHARS", 2400),
-  chunkOverlap: envInt("LATTICE_CHUNK_OVERLAP", 300),
+  // Smaller chunks keep a buried single-sentence fact from being averaged away inside a large,
+  // filler-heavy chunk (the benchmark's needle failed at 2400 because one vector summarized ~2400
+  // chars of mostly-filler). ~800 chars (a few sentences) keeps each chunk's embedding focused so
+  // needles stay retrievable; niceBreak still prefers sentence/paragraph boundaries.
+  chunkChars: envInt("LATTICE_CHUNK_CHARS", 800),
+  chunkOverlap: envInt("LATTICE_CHUNK_OVERLAP", 120),
   retrieveTopK: envInt("LATTICE_RETRIEVE_TOPK", 6),
   // Minimum cosine score for a passage to count as relevant (drops junk on weak matches).
   retrieveMinScore: envFloat("LATTICE_RETRIEVE_MIN_SCORE", 0.4),
-  // How the brain decides what to deeply study: 'llm' (judge gate), 'heuristic' (length/keywords),
+  // How the brain decides what to deeply study: 'hybrid' (heuristic first; LLM only on borderline —
+  // the cheap default), 'llm' (judge gate on every doc), 'heuristic' (length/keywords, zero LLM),
   // 'all' (study everything), or 'off' (RAG only, no auto brain extraction).
-  importanceMode: envStr("LATTICE_IMPORTANCE_MODE", "llm"),
+  importanceMode: envStr("LATTICE_IMPORTANCE_MODE", "hybrid"),
   // Heuristic gate: docs shorter than this (chars) with no keyword hit are treated as chatter.
   importanceMinChars: envInt("LATTICE_IMPORTANCE_MIN_CHARS", 80),
   // Summarize docs longer than this (chars) before brain extraction (high-signal, cheaper).

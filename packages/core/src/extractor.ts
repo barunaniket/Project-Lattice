@@ -119,6 +119,25 @@ async function callWithRetry<T>(fn: () => Promise<T>): Promise<T> {
 }
 
 /** One extraction sample. Streams to the terminal when `doStream` is set (single-sample UX). */
+/** Shared request body. `chat_template_kwargs.thinking:false` disables the model's chain-of-thought
+ * (deepseek-v4-pro is a reasoning model — turning thinking off makes structured extraction far
+ * faster with no quality loss). Only sent when thinking is OFF, so non-reasoning models/providers
+ * that don't recognize the field are unaffected. Low temperature keeps extraction deterministic. */
+function buildParams(systemPrompt: string, jsonSchema: object, unstructuredText: string, stream: boolean): any {
+  return {
+    model: config.extractionModel,
+    messages: [
+      { role: "system", content: systemPrompt },
+      { role: "user", content: unstructuredText },
+    ],
+    temperature: 0.1,
+    max_tokens: config.extractionMaxTokens,
+    response_format: { type: "json_object", schema: jsonSchema },
+    stream,
+    ...(config.extractionThinking ? {} : { chat_template_kwargs: { thinking: false } }),
+  };
+}
+
 async function extractSample(
   systemPrompt: string,
   jsonSchema: object,
@@ -127,36 +146,18 @@ async function extractSample(
 ): Promise<GraphFragment> {
   if (!doStream) {
     const completion = await callWithRetry(() =>
-      openai.chat.completions.create({
-        model: config.extractionModel,
-        messages: [
-          { role: "system", content: systemPrompt },
-          { role: "user", content: unstructuredText },
-        ],
-        temperature: 0.1,
-        max_tokens: 4096,
-        response_format: { type: "json_object", schema: jsonSchema } as any,
-        stream: false,
-      })
+      openai.chat.completions.create(buildParams(systemPrompt, jsonSchema, unstructuredText, false))
     );
     const raw = completion.choices[0]?.message?.content?.trim() || "{}";
     const clean = raw.replace(/```json|```/g, "").trim();
     return GraphFragmentSchema.parse(JSON.parse(clean));
   }
 
-  const completion = await callWithRetry(() =>
-    openai.chat.completions.create({
-      model: config.extractionModel,
-      messages: [
-        { role: "system", content: systemPrompt },
-        { role: "user", content: unstructuredText },
-      ],
-      temperature: 0.1,
-      max_tokens: 4096,
-      response_format: { type: "json_object", schema: jsonSchema } as any,
-      stream: true,
-    })
-  );
+  // buildParams returns `any`, so the SDK can't pick the streaming overload — cast to the async
+  // iterable of chunks ourselves.
+  const completion = (await callWithRetry(() =>
+    openai.chat.completions.create(buildParams(systemPrompt, jsonSchema, unstructuredText, true))
+  )) as unknown as AsyncIterable<any>;
 
   let fullJsonBuffer = "";
   for await (const chunk of completion) {

@@ -16,7 +16,7 @@ import "dotenv/config";
 import http from "node:http";
 import { initSchema, closeDriver } from "./db.js";
 import { Scheduler } from "./scheduler.js";
-import { drainOnce, recoverInFlight } from "./ingest.js";
+import { drainOnce, drainBrainBatchOnce, recoverInFlight } from "./ingest.js";
 import { brainDrainOnce } from "./brain-drain.js";
 import { recoverBrainTasks } from "./rag/brain-queue.js";
 import { runAllHealers } from "./healers/index.js";
@@ -46,6 +46,12 @@ async function main(): Promise<void> {
 
   scheduler.startLoop("ingest", config.ingestIntervalMs, async () => {
     const items = await drainOnce();
+    return { items };
+  });
+
+  // Daily batch-brain: extracts important messages in same-day batches (one call per batch).
+  scheduler.startLoop("ingest-brain", config.dailyBatchIntervalMs, async () => {
+    const items = await drainBrainBatchOnce();
     return { items };
   });
 

@@ -23,32 +23,42 @@ import { createLogger } from "../logger.js";
 const log = createLogger("healer:timeline");
 
 interface Candidate {
-  source: string;
-  sourceLabel: string;
-  type: string;
-  oldTarget: string;
-  oldTargetLabel: string;
-  oldDesc: string | null;
-  oldDate: string | null;
-  newTarget: string;
-  newTargetLabel: string;
-  newDesc: string | null;
-  newDate: string | null;
+  // The OLDER edge to retire if the judge confirms supersession.
+  retireSource: string;
+  retireType: string;
+  retireTarget: string;
   newValidFrom: string;
+  // Judge framing: a fixed "subject" with an older vs newer related entity.
+  pattern: "target" | "source";
+  subjectLabel: string; // the entity that stays fixed across the change
+  type: string;
+  olderLabel: string; // the older related entity (whose edge we'd retire)
+  olderDesc: string | null;
+  olderDate: string | null;
+  newerLabel: string; // the newer related entity that may supersede it
+  newerDesc: string | null;
+  newerDate: string | null;
 }
 
 function coexistKey(c: Candidate): string {
   return createHash("sha256")
     .update(
-      `${c.source}|${c.type}|${c.oldTarget}|${c.oldDate}|${c.newTarget}|${c.newDate}|${c.oldDesc}|${c.newDesc}`
+      `${c.pattern}|${c.retireSource}|${c.type}|${c.retireTarget}|${c.olderDate}|${c.newerLabel}|${c.newerDate}|${c.olderDesc}|${c.newerDesc}`
     )
     .digest("hex");
 }
 
-/** Detect superseded-but-still-open candidate pairs (read only — takes no lock). */
+/**
+ * Detect superseded-but-still-open candidate pairs (read only — takes no lock). TWO shapes:
+ *   - 'target': same SOURCE asserts the same type to two different targets (the original pattern —
+ *     "routing now uses Protocol B instead of Protocol A").
+ *   - 'source': two different SOURCES assert the same type to the same TARGET (ownership transfer —
+ *     "Anna owns the car", later "Ben owns the car"). The older source's edge is the retire target.
+ * Both are only CANDIDATES; judgeSupersession confirms SUPERSEDES vs COEXISTS before any retirement.
+ */
 async function detect(): Promise<Candidate[]> {
   return withSession(async (session) => {
-    const res = await session.run(
+    const targetRes = await session.run(
       `
       MATCH (src:LatticeNode)-[r1:CONNECTION]->(dest:LatticeNode),
             (src)-[r2:CONNECTION]->(other:LatticeNode)
@@ -56,27 +66,47 @@ async function detect(): Promise<Candidate[]> {
         AND r1.valid_to = $inf AND r2.valid_to = $inf
         AND r1.doc_ts < r2.doc_ts
         AND dest.id <> other.id
-      RETURN src.id AS source, src.label AS sourceLabel, r1.type AS type,
-             dest.id AS oldTarget, dest.label AS oldTargetLabel, r1.description AS oldDesc, r1.document_date AS oldDate,
-             other.id AS newTarget, other.label AS newTargetLabel, r2.description AS newDesc, r2.document_date AS newDate,
+      RETURN src.id AS retireSource, src.label AS subjectLabel, r1.type AS type,
+             dest.id AS retireTarget, dest.label AS olderLabel, r1.description AS olderDesc, r1.document_date AS olderDate,
+             other.label AS newerLabel, r2.description AS newerDesc, r2.document_date AS newerDate,
              r2.valid_from AS newValidFrom
       `,
       { inf: config.validToInfinity }
     );
-    return res.records.map((r) => ({
-      source: r.get("source"),
-      sourceLabel: r.get("sourceLabel"),
-      type: r.get("type"),
-      oldTarget: r.get("oldTarget"),
-      oldTargetLabel: r.get("oldTargetLabel"),
-      oldDesc: r.get("oldDesc") ?? null,
-      oldDate: r.get("oldDate") ?? null,
-      newTarget: r.get("newTarget"),
-      newTargetLabel: r.get("newTargetLabel"),
-      newDesc: r.get("newDesc") ?? null,
-      newDate: r.get("newDate") ?? null,
+
+    const sourceRes = await session.run(
+      `
+      MATCH (src1:LatticeNode)-[r1:CONNECTION]->(dest:LatticeNode),
+            (src2:LatticeNode)-[r2:CONNECTION]->(dest)
+      WHERE r1.type = r2.type
+        AND r1.valid_to = $inf AND r2.valid_to = $inf
+        AND r1.doc_ts < r2.doc_ts
+        AND src1.id <> src2.id
+      RETURN src1.id AS retireSource, dest.label AS subjectLabel, r1.type AS type,
+             dest.id AS retireTarget, src1.label AS olderLabel, r1.description AS olderDesc, r1.document_date AS olderDate,
+             src2.label AS newerLabel, r2.description AS newerDesc, r2.document_date AS newerDate,
+             r2.valid_from AS newValidFrom
+      `,
+      { inf: config.validToInfinity }
+    );
+
+    const map = (pattern: "target" | "source") => (r: any): Candidate => ({
+      retireSource: r.get("retireSource"),
+      retireType: r.get("type"),
+      retireTarget: r.get("retireTarget"),
       newValidFrom: r.get("newValidFrom"),
-    }));
+      pattern,
+      subjectLabel: r.get("subjectLabel"),
+      type: r.get("type"),
+      olderLabel: r.get("olderLabel"),
+      olderDesc: r.get("olderDesc") ?? null,
+      olderDate: r.get("olderDate") ?? null,
+      newerLabel: r.get("newerLabel"),
+      newerDesc: r.get("newerDesc") ?? null,
+      newerDate: r.get("newerDate") ?? null,
+    });
+
+    return [...targetRes.records.map(map("target")), ...sourceRes.records.map(map("source"))];
   });
 }
 
@@ -104,9 +134,9 @@ async function retire(c: Candidate): Promise<boolean> {
            SET r.valid_to = $newValidFrom
            RETURN count(r) AS n`,
           {
-            source: c.source,
-            target: c.oldTarget,
-            type: c.type,
+            source: c.retireSource,
+            target: c.retireTarget,
+            type: c.retireType,
             inf: config.validToInfinity,
             newValidFrom: c.newValidFrom,
           }
@@ -114,21 +144,23 @@ async function retire(c: Candidate): Promise<boolean> {
         if (Number(res.records[0]?.get("n") ?? 0) === 0) return false;
 
         const before: TimelineBefore = {
-          source: c.source,
-          target: c.oldTarget,
-          type: c.type,
-          document_date: c.oldDate ?? "",
+          source: c.retireSource,
+          target: c.retireTarget,
+          type: c.retireType,
+          document_date: c.olderDate ?? "",
           prevValidTo: config.validToInfinity,
         };
-        await recordHeal(tx, "timeline", `${c.source}-[${c.type}]->${c.oldTarget}`, before, {
+        await recordHeal(tx, "timeline", `${c.retireSource}-[${c.retireType}]->${c.retireTarget}`, before, {
           newValidTo: c.newValidFrom,
-          newerTarget: c.newTarget,
+          pattern: c.pattern,
+          supersededBy: c.newerLabel,
         });
         log.info("retired superseded edge (LLM-confirmed)", {
-          source: c.source,
-          type: c.type,
-          oldTarget: c.oldTarget,
-          newerTarget: c.newTarget,
+          pattern: c.pattern,
+          source: c.retireSource,
+          type: c.retireType,
+          target: c.retireTarget,
+          supersededBy: c.newerLabel,
         });
         return true;
       })
@@ -147,7 +179,7 @@ export async function runTimelineHealer(): Promise<number> {
   let healed = 0;
 
   for (const c of candidates) {
-    const edgeKey = `${c.source}|${c.type}|${c.oldTarget}`;
+    const edgeKey = `${c.retireSource}|${c.retireType}|${c.retireTarget}`;
     if (retiredKeys.has(edgeKey)) continue;
 
     const memo = coexistKey(c);
@@ -164,14 +196,14 @@ export async function runTimelineHealer(): Promise<number> {
     let supersedes: boolean;
     try {
       supersedes = await judgeSupersession({
-        sourceLabel: c.sourceLabel,
+        sourceLabel: c.subjectLabel,
         type: c.type,
-        olderTargetLabel: c.oldTargetLabel,
-        olderDesc: c.oldDesc,
-        olderDate: c.oldDate,
-        newerTargetLabel: c.newTargetLabel,
-        newerDesc: c.newDesc,
-        newerDate: c.newDate,
+        olderTargetLabel: c.olderLabel,
+        olderDesc: c.olderDesc,
+        olderDate: c.olderDate,
+        newerTargetLabel: c.newerLabel,
+        newerDesc: c.newerDesc,
+        newerDate: c.newerDate,
       });
     } catch (err) {
       // LLM unreachable -> fail safe: do NOT retire, and do NOT memo (retry next cycle).

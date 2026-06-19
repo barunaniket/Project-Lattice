@@ -37,6 +37,28 @@ export function heuristic(text: string): boolean {
   return hasFactKeyword(text) || text.trim().length >= config.importanceMinChars * 4;
 }
 
+/**
+ * Hybrid gate: decide with the cheap heuristic, and only spend an LLM call on the genuinely
+ * BORDERLINE middle — a medium-length message with no obvious keyword (could be a fact phrased
+ * without our keywords). Short-no-keyword -> skip (chatter); keyword present -> important; both
+ * decided with ZERO LLM cost. This is what cuts the per-message LLM calls in the daily path.
+ */
+async function hybridImportant(text: string): Promise<boolean> {
+  const t = text.trim();
+  if (hasFactKeyword(t)) return true; // clear signal — no LLM needed
+  const len = t.length;
+  // Clearly chatter (short, no keyword) or clearly substantial (long) -> heuristic decides.
+  if (len < config.importanceMinChars) return false;
+  if (len >= config.importanceMinChars * 4) return true;
+  // Borderline middle: ask the judge (cheap on its own lane), fail toward NO.
+  try {
+    return await judgeImportance(t);
+  } catch (err) {
+    log.warn("importance judge failed; using heuristic", { err: (err as Error).message });
+    return heuristic(t);
+  }
+}
+
 /** Decide whether `text` is worth brain extraction. Never throws. */
 export async function isImportant(text: string): Promise<boolean> {
   switch (config.importanceMode) {
@@ -46,6 +68,8 @@ export async function isImportant(text: string): Promise<boolean> {
       return true;
     case "heuristic":
       return heuristic(text);
+    case "hybrid":
+      return hybridImportant(text);
     case "llm":
     default:
       try {
