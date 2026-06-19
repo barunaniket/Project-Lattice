@@ -19,6 +19,7 @@ import { Scheduler } from "./scheduler.js";
 import { drainOnce, recoverInFlight } from "./ingest.js";
 import { runAllHealers } from "./healers/index.js";
 import { startHealthServer } from "./health.js";
+import { ensureCollection } from "./rag/vectorstore.js";
 import { config } from "./config.js";
 import { createLogger } from "./logger.js";
 
@@ -34,6 +35,7 @@ async function main(): Promise<void> {
   });
 
   await initSchema();
+  await ensureCollection(); // RAG vector store (no-op/disabled if Qdrant is down)
   await recoverInFlight(); // re-queue anything stuck 'processing' from a previous crash
 
   const scheduler = new Scheduler();

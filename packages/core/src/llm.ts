@@ -64,16 +64,18 @@ function withTimeout<T>(p: Promise<T>, ms: number, label: string): Promise<T> {
   });
 }
 
-/** Embed a single string into a dense vector. */
-export async function embed(text: string): Promise<number[]> {
+/**
+ * Embed a single string into a dense vector. NVIDIA NeMo Retriever embedders are ASYMMETRIC:
+ * documents must be embedded as "passage" and search queries as "query", or relevance collapses.
+ * Defaults to "passage" (documents/labels); the retriever passes "query" for the search side.
+ */
+export async function embed(text: string, inputType: "passage" | "query" = "passage"): Promise<number[]> {
   const res = await withRetry("embed", () =>
     openai.embeddings.create({
       model: config.embeddingModel,
       input: text,
-      // NVIDIA NeMo Retriever embedders require an input_type ("query" | "passage").
-      // Stored node labels are treated as passages.
       // @ts-expect-error - NVIDIA-specific extension not in the base OpenAI types.
-      input_type: "passage",
+      input_type: inputType,
     })
   );
   return res.data[0].embedding as number[];
@@ -174,6 +176,34 @@ export async function judgeSupersession(ctx: SupersessionContext): Promise<boole
   );
   const decision = res.choices[0]?.message?.content?.trim().toUpperCase() ?? "";
   return decision.includes("SUPERSEDES") && !decision.includes("COEXIST");
+}
+
+/**
+ * Cheap YES/NO gate: does this text contain a durable fact worth adding to the brain? Runs on the
+ * judge lane (free on Ollama). Returns false on anything but a clear YES (fail toward not-studying).
+ */
+export async function judgeImportance(text: string): Promise<boolean> {
+  const snippet = text.length > 1500 ? text.slice(0, 1500) : text;
+  const res = await withRetry("judgeImportance", () =>
+    judgeClient.chat.completions.create({
+      model: config.judgeModel,
+      messages: [
+        {
+          role: "system",
+          content:
+            "You are a memory gatekeeper for a company knowledge graph. Decide if a message " +
+            "contains a DURABLE fact worth remembering long-term: a decision, ownership, a policy, " +
+            "a system relationship, a deadline, or an access/config change. Casual chatter, " +
+            "greetings, jokes, and acknowledgements are NOT durable. Respond with EXACTLY 'YES' or 'NO'.",
+        },
+        { role: "user", content: snippet },
+      ],
+      temperature: 0.1,
+      stream: false,
+    })
+  );
+  const decision = res.choices[0]?.message?.content?.trim().toUpperCase() ?? "";
+  return decision.includes("YES") && !decision.includes("NO");
 }
 
 export interface RedundancyContext {

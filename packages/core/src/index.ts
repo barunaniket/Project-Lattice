@@ -32,6 +32,13 @@ export {
   recoverInFlight,
 } from "./ingest.js";
 
+export { chunkText } from "./rag/chunk.js";
+export { ensureCollection, indexChunks, search, setChunkEntities, isReady } from "./rag/vectorstore.js";
+export { isImportant } from "./rag/importance.js";
+export { summarizeForExtraction } from "./rag/summarize.js";
+export { retrieve } from "./rag/retrieve.js";
+export type { RetrievalResult } from "./rag/retrieve.js";
+
 export { recordHeal, revertHeal } from "./heal-audit.js";
 export { runTimelineHealer } from "./healers/timeline.js";
 export { runDedupHealer } from "./healers/dedup.js";
@@ -41,7 +48,6 @@ export { runAllHealers } from "./healers/index.js";
 
 export {
   streamAndExtractGraph,
-  chunkUnstructuredText,
   GraphFragmentSchema,
   NodeSchema,
   EdgeSchema,

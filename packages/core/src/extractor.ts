@@ -48,27 +48,6 @@ export const openai = new OpenAI({
   baseURL: config.nvidiaBaseUrl,
 });
 
-/**
- * Splits massive unstructured text dumps into smaller, semantically distinct chunks.
- */
-export function chunkUnstructuredText(text: string, maxParagraphs: number = 2): string[] {
-  const lines = text.split(/\n+/).map((line) => line.trim()).filter(Boolean);
-  const chunks: string[] = [];
-  let currentChunk: string[] = [];
-
-  for (const line of lines) {
-    currentChunk.push(line);
-    if (currentChunk.length >= maxParagraphs) {
-      chunks.push(currentChunk.join("\n"));
-      currentChunk = [];
-    }
-  }
-  if (currentChunk.length > 0) {
-    chunks.push(currentChunk.join("\n"));
-  }
-  return chunks;
-}
-
 function buildSystemPrompt(entityReferenceList: string): string {
   return `You are the strict structural parsing engine for Project Lattice.
 Convert the raw input text completely into a valid JSON object matching the requested schema.

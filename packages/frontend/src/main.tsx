@@ -111,6 +111,37 @@ function Stat({ label, value, color }: { label: string; value: React.ReactNode; 
   );
 }
 
+const HEAL_KIND_COLOR: Record<string, string> = {
+  timeline: '#f59e0b',
+  dedup: '#a78bfa',
+  redundancy: '#10b981',
+  integrity: '#06b6d4',
+};
+
+/** Floating panel that lists recent self-heal events so healing is visible as it happens. */
+function HealFeed({ heals }: { heals: GraphHeal[] }) {
+  return (
+    <div style={{ position: 'absolute', bottom: 16, left: 16, width: 360, maxHeight: '45%', zIndex: 5, background: 'rgba(17,24,39,0.95)', border: '1px solid #1f2937', borderRadius: 10, display: 'flex', flexDirection: 'column', boxShadow: '0 8px 24px rgba(0,0,0,0.5)' }}>
+      <div style={{ padding: '10px 14px', borderBottom: '1px solid #1f2937', fontSize: 13, fontWeight: 600, color: '#e2e8f0' }}>
+        🩹 Self-Heal Activity <span style={{ color: '#a78bfa' }}>({heals.length})</span>
+      </div>
+      <div style={{ overflowY: 'auto', padding: '6px 0' }}>
+        {heals.length === 0 ? (
+          <div style={{ padding: '12px 14px', fontSize: 12, color: '#64748b' }}>No heals yet — the graph is clean, or the loop hasn't run.</div>
+        ) : (
+          heals.map((h) => (
+            <div key={h.id} style={{ padding: '6px 14px', fontSize: 11, borderBottom: '1px solid #0f172a', display: 'flex', gap: 8, alignItems: 'baseline' }}>
+              <span style={{ color: HEAL_KIND_COLOR[h.kind] || '#94a3b8', fontWeight: 700, minWidth: 70 }}>{h.kind}</span>
+              <span style={{ color: '#cbd5e1', flex: 1, wordBreak: 'break-all' }}>{h.targetRef}</span>
+              {h.reverted && <span style={{ color: '#ef4444', fontWeight: 600 }}>reverted</span>}
+            </div>
+          ))
+        )}
+      </div>
+    </div>
+  );
+}
+
 function LatticeCanvas() {
   const positionFor = usePositioner();
   const [view, setView] = useState<GraphView>(EMPTY);
@@ -184,7 +215,8 @@ function LatticeCanvas() {
           show merged / retired
         </label>
       </div>
-      <div style={{ flex: 1 }}>
+      <div style={{ flex: 1, position: 'relative' }}>
+        {(connected || view.nodes.length > 0) && <HealFeed heals={view.heals} />}
         {!connected && view.nodes.length === 0 ? (
           <div style={{ display: 'flex', height: '100%', alignItems: 'center', justifyContent: 'center', color: '#64748b', flexDirection: 'column', gap: 8 }}>
             <div style={{ fontSize: 16 }}>Waiting for the Lattice daemon…</div>

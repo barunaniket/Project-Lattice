@@ -87,6 +87,24 @@ export const config = {
   // --- Health server ---
   healthPort: envInt("LATTICE_HEALTH_PORT", 8088),
 
+  // --- RAG (Qdrant vector store for full-text recall) ---
+  qdrantUrl: envStr("LATTICE_QDRANT_URL", "http://localhost:6333"),
+  qdrantApiKey: envStr("LATTICE_QDRANT_API_KEY", ""),
+  qdrantCollection: envStr("LATTICE_QDRANT_COLLECTION", "lattice_chunks"),
+  embeddingDim: envInt("LATTICE_EMBEDDING_DIM", 1024), // nv-embedqa-e5-v5 = 1024
+  chunkChars: envInt("LATTICE_CHUNK_CHARS", 2400),
+  chunkOverlap: envInt("LATTICE_CHUNK_OVERLAP", 300),
+  retrieveTopK: envInt("LATTICE_RETRIEVE_TOPK", 6),
+  // Minimum cosine score for a passage to count as relevant (drops junk on weak matches).
+  retrieveMinScore: envFloat("LATTICE_RETRIEVE_MIN_SCORE", 0.4),
+  // How the brain decides what to deeply study: 'llm' (judge gate), 'heuristic' (length/keywords),
+  // 'all' (study everything), or 'off' (RAG only, no auto brain extraction).
+  importanceMode: envStr("LATTICE_IMPORTANCE_MODE", "llm"),
+  // Heuristic gate: docs shorter than this (chars) with no keyword hit are treated as chatter.
+  importanceMinChars: envInt("LATTICE_IMPORTANCE_MIN_CHARS", 80),
+  // Summarize docs longer than this (chars) before brain extraction (high-signal, cheaper).
+  summarizeOverChars: envInt("LATTICE_SUMMARIZE_OVER_CHARS", 6000),
+
   // --- Sentinels ---
   // Open-ended validity marker for currently-active edges.
   validToInfinity: "Infinity",

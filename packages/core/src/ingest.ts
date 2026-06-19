@@ -16,6 +16,10 @@ import { withSession } from "./db.js";
 import { graphMutationLock } from "./lock.js";
 import { streamAndExtractGraph } from "./extractor.js";
 import { getExistingSystemEntities, reconcileAndCommitGraph } from "./database.js";
+import { chunkText } from "./rag/chunk.js";
+import { indexChunks, setChunkEntities } from "./rag/vectorstore.js";
+import { isImportant } from "./rag/importance.js";
+import { summarizeForExtraction } from "./rag/summarize.js";
 import { config } from "./config.js";
 import { createLogger } from "./logger.js";
 
@@ -125,18 +129,36 @@ async function markFailureOrRetry(id: string, attempts: number, err: Error): Pro
   }
 }
 
-/** Process a single claimed document: extract -> reconcile (under lock) -> mark done. */
+/**
+ * Process a claimed document through the hybrid pipeline:
+ *   1. RAG (always)      — chunk + embed + index into Qdrant (cheap, lossless, searchable).
+ *   2. Brain (selective) — only if `isImportant`: summarize long docs, extract entities, reconcile.
+ *   3. Link             — tag the doc's chunks with the extracted entity ids (the RAG↔brain bridge).
+ */
 async function processDoc(doc: { id: string; text: string; documentDate: string; attempts: number }): Promise<void> {
   try {
-    const existing = await getExistingSystemEntities();
-    const fragment = await streamAndExtractGraph(doc.text, existing);
-    // Provenance: the document's own date wins over the LLM's guess.
-    fragment.document_date = doc.documentDate;
+    // 1. RAG: always make it searchable.
+    const chunks = chunkText(doc.text);
+    const indexed = await indexChunks(
+      chunks.map((c) => ({ docId: doc.id, chunkIndex: c.index, text: c.text, documentDate: doc.documentDate }))
+    );
 
-    // Serialize the commit against healing.
-    await graphMutationLock.runExclusive(() => reconcileAndCommitGraph(fragment, doc.id));
+    // 2. Brain: study only durable content.
+    if (await isImportant(doc.text)) {
+      const existing = await getExistingSystemEntities();
+      const studyText = await summarizeForExtraction(doc.text);
+      const fragment = await streamAndExtractGraph(studyText, existing);
+      fragment.document_date = doc.documentDate; // provenance: the doc's date wins
+
+      await graphMutationLock.runExclusive(() => reconcileAndCommitGraph(fragment, doc.id));
+
+      // 3. Bridge: link the searchable chunks to the entities the brain learned.
+      await setChunkEntities(doc.id, chunks.length, fragment.nodes.map((n) => n.id));
+      log.info("document ingested (brain + rag)", { id: doc.id, chunks: indexed, entities: fragment.nodes.length });
+    } else {
+      log.info("document ingested (rag only)", { id: doc.id, chunks: indexed });
+    }
     await markDone(doc.id);
-    log.info("document ingested", { id: doc.id });
   } catch (err) {
     await markFailureOrRetry(doc.id, doc.attempts, err as Error);
   }

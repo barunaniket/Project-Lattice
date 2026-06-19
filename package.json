@@ -23,6 +23,7 @@
   },
   "dependencies": {
     "@google/genai": "^2.8.0",
+    "@qdrant/js-client-rest": "^1.18.0",
     "bullmq": "^5.79.0",
     "ioredis": "^5.11.1"
   }
