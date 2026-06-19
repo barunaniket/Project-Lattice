@@ -50,7 +50,18 @@ export const openai = new OpenAI({
 
 function buildSystemPrompt(entityReferenceList: string): string {
   return `You are the strict structural parsing engine for Project Lattice.
-Convert the raw input text completely into a valid JSON object matching the requested schema.
+Extract the DURABLE FACTS from the input into a valid JSON object matching the requested schema.
+
+CRITICAL: EXTRACT ONLY DURABLE FACTS — IGNORE FILLER.
+- Extract named entities (people, systems, processes, policies, conditions, actions) and their
+  durable relationships: decisions, ownership, dependencies, policies, system links, supersessions.
+- IGNORE narration, ambiance, pleasantries, greetings, small talk, and filler. Do NOT create nodes
+  for generic background phrases.
+  · BAD (do NOT extract): "Staff gathered for the weekly wellness huddle", "great week everyone",
+    "the weather was pleasant", "the team enjoyed lunch", "committed to compassionate care".
+  · GOOD (extract): "Dr. Chen owns the EHR rollout", "ICU adopted Protocol B replacing Protocol A".
+- If a sentence states no durable fact about a named entity, produce NO nodes or edges for it.
+- The input may contain surrounding context/filler around a key fact — extract the fact, skip the rest.
 
 CRITICAL: ATOMIC NODES ONLY.
 - Every node represents exactly ONE entity or concept, named by a SHORT noun phrase (1-4 words).

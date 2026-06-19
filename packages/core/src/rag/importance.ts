@@ -24,12 +24,17 @@ const KEYWORDS = [
   "depends on", "deploy", "config", "credential", "access", "permission", "sla", "deadline",
 ];
 
-export function heuristic(text: string): boolean {
+/** True if the text mentions any durable-fact keyword. */
+export function hasFactKeyword(text: string): boolean {
   const t = text.toLowerCase();
+  return KEYWORDS.some((k) => t.includes(k));
+}
+
+export function heuristic(text: string): boolean {
   if (text.trim().length < config.importanceMinChars) {
-    return KEYWORDS.some((k) => t.includes(k)); // short but mentions something durable
+    return hasFactKeyword(text); // short but mentions something durable
   }
-  return KEYWORDS.some((k) => t.includes(k)) || text.trim().length >= config.importanceMinChars * 4;
+  return hasFactKeyword(text) || text.trim().length >= config.importanceMinChars * 4;
 }
 
 /** Decide whether `text` is worth brain extraction. Never throws. */

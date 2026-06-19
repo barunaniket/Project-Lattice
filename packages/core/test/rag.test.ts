@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { chunkText } from "../src/rag/chunk.js";
-import { heuristic } from "../src/rag/importance.js";
+import { heuristic, hasFactKeyword } from "../src/rag/importance.js";
+import { flagFactChunks } from "../src/rag/flag.js";
 
 describe("chunkText", () => {
   it("returns a single chunk for short text", () => {
@@ -29,6 +30,38 @@ describe("chunkText", () => {
     const joined = chunkText(text, 300, 50).map((c) => c.text).join(" ");
     expect(joined).toContain("word0");
     expect(joined).toContain("word199");
+  });
+
+  it("never starts a chunk mid-word (overlap is word-aligned)", () => {
+    // Distinct tokens; a mid-word start would yield a fragment that fails /^w\d+$/.
+    const text = Array.from({ length: 300 }, (_, i) => `w${i}`).join(" ");
+    const chunks = chunkText(text, 220, 60);
+    expect(chunks.length).toBeGreaterThan(1);
+    for (const c of chunks) {
+      const firstToken = c.text.split(/\s+/)[0];
+      expect(firstToken).toMatch(/^w\d+$/); // whole token, not a fragment like "12" or "1"
+    }
+  });
+});
+
+describe("flagFactChunks", () => {
+  it("flags keyword-bearing chunks and skips short chatter (no LLM needed)", async () => {
+    const chunks = [
+      { index: 0, text: "The team decided to migrate the billing service to a new provider." }, // keyword 'decided'
+      { index: 1, text: "lol 😂" }, // short chatter -> skipped
+      { index: 2, text: "Priya is the owner of the auth system going forward." }, // keyword 'owner'
+    ];
+    const flagged = await flagFactChunks(chunks);
+    expect(flagged).toContain(0);
+    expect(flagged).toContain(2);
+    expect(flagged).not.toContain(1);
+  });
+});
+
+describe("hasFactKeyword", () => {
+  it("detects durable-fact keywords", () => {
+    expect(hasFactKeyword("we decided X")).toBe(true);
+    expect(hasFactKeyword("good morning")).toBe(false);
   });
 });
 

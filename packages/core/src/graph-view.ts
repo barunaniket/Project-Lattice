@@ -7,6 +7,7 @@
  */
 
 import { withSession } from "./db.js";
+import { brainQueueCounts } from "./rag/brain-queue.js";
 import { config } from "./config.js";
 
 export interface GraphViewNode {
@@ -40,6 +41,7 @@ export interface GraphView {
   edges: GraphViewEdge[];
   heals: GraphViewHeal[];
   ingest: { pending: number; processing: number; done: number; failed: number };
+  brainQueue: { pending: number; processing: number; done: number; failed: number };
   generatedAt: number;
 }
 
@@ -100,6 +102,7 @@ export async function getGraphView(healLimit = 25): Promise<GraphView> {
       if (status in ingest) ingest[status] = Number(rec.get("n") ?? 0);
     }
 
-    return { nodes, edges, heals, ingest, generatedAt: Date.now() };
+    const brainQueue = await brainQueueCounts();
+    return { nodes, edges, heals, ingest, brainQueue, generatedAt: Date.now() };
   });
 }

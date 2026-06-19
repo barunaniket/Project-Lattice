@@ -49,7 +49,14 @@ export function chunkText(
     if (piece.length > 0) chunks.push({ index: index++, text: piece });
     if (end >= clean.length) break;
     // advance from the actual end, keeping `overlap` characters of context
-    start = Math.max(end - overlap, start + step);
+    let next = Math.max(end - overlap, start + step);
+    // Re-align to a word boundary so the overlap never begins mid-word (avoids garbage tokens
+    // like "hen" from a split "Chen"). Skip forward to the next whitespace if we landed inside one.
+    if (next > 0 && next < clean.length && /\S/.test(clean[next - 1]) && /\S/.test(clean[next])) {
+      const ws = clean.indexOf(" ", next);
+      if (ws !== -1 && ws < end + chunkChars) next = ws + 1;
+    }
+    start = next;
   }
   return chunks;
 }

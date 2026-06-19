@@ -14,6 +14,7 @@ export type { Heartbeat } from "./scheduler.js";
 
 export {
   embed,
+  embedBatch,
   cosineSimilarity,
   judgeDuplicate,
   withRetry,
@@ -33,11 +34,22 @@ export {
 } from "./ingest.js";
 
 export { chunkText } from "./rag/chunk.js";
-export { ensureCollection, indexChunks, search, setChunkEntities, isReady } from "./rag/vectorstore.js";
-export { isImportant } from "./rag/importance.js";
+export { ensureCollection, indexChunks, search, setChunkEntities, tagChunkEntities, getChunk, getNeighbors, isReady } from "./rag/vectorstore.js";
+export { isImportant, heuristic, hasFactKeyword } from "./rag/importance.js";
 export { summarizeForExtraction } from "./rag/summarize.js";
 export { retrieve } from "./rag/retrieve.js";
 export type { RetrievalResult } from "./rag/retrieve.js";
+export { flagFactChunks } from "./rag/flag.js";
+export { backfillDoc, backfillDocs } from "./ingest-bulk.js";
+export type { BulkDoc, BulkResult } from "./ingest-bulk.js";
+export { brainDrainOnce } from "./brain-drain.js";
+export {
+  enqueueBrainTask,
+  claimNextBrainTask,
+  markBrainTaskDone,
+  recoverBrainTasks,
+  brainQueueCounts,
+} from "./rag/brain-queue.js";
 
 export { recordHeal, revertHeal } from "./heal-audit.js";
 export { runTimelineHealer } from "./healers/timeline.js";

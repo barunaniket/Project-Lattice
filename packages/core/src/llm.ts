@@ -18,11 +18,35 @@ const log = createLogger("llm");
 
 // Separate client for the judge lane (dedup/supersession/redundancy). Points at config.judgeBaseUrl
 // so these high-volume calls can run on a local/cheap endpoint (e.g. Ollama) instead of the
-// rate-limited extraction provider. Embeddings stay on the main `openai` client.
+// rate-limited extraction provider.
 const judgeClient = new OpenAI({
   baseURL: config.judgeBaseUrl,
   apiKey: config.judgeApiKey || process.env.NVIDIA_API_KEY || "not-needed",
 });
+
+// Per-provider embedding defaults so LATTICE_EMBEDDING_PROVIDER alone is enough; explicit
+// LATTICE_EMBEDDING_* env vars override these.
+const EMBED_PRESETS: Record<string, { baseUrl: string; model: string; key: () => string }> = {
+  nvidia: { baseUrl: "https://integrate.api.nvidia.com/v1", model: "nvidia/nv-embedqa-e5-v5", key: () => process.env.NVIDIA_API_KEY || "" },
+  mistral: { baseUrl: "https://api.mistral.ai/v1", model: "mistral-embed-2312", key: () => process.env.MISTRAL_API_KEY || "" },
+  ollama: { baseUrl: "http://localhost:11434/v1", model: "bge-m3", key: () => "ollama" },
+};
+const embedPreset = EMBED_PRESETS[config.embeddingProvider] ?? EMBED_PRESETS.nvidia;
+const embeddingBaseUrl = config.embeddingBaseUrl || embedPreset.baseUrl;
+const embeddingModel = config.embeddingModel || embedPreset.model;
+
+// Separate embedding client so embeddings can run on a different provider (Mistral/Ollama/NVIDIA)
+// from extraction.
+const embedClient = new OpenAI({
+  baseURL: embeddingBaseUrl,
+  apiKey: config.embeddingApiKey || embedPreset.key() || "not-needed",
+});
+
+// Only NVIDIA's NeMo Retriever embedders are asymmetric (need an input_type). Mistral/Ollama are
+// symmetric, and sending input_type to them errors — so we attach it only for the nvidia provider.
+function embedExtras(inputType: "passage" | "query"): Record<string, unknown> {
+  return config.embeddingProvider === "nvidia" ? { input_type: inputType } : {};
+}
 
 /**
  * Run an async op with bounded retries, exponential backoff, and a hard per-attempt timeout.
@@ -68,17 +92,42 @@ function withTimeout<T>(p: Promise<T>, ms: number, label: string): Promise<T> {
  * Embed a single string into a dense vector. NVIDIA NeMo Retriever embedders are ASYMMETRIC:
  * documents must be embedded as "passage" and search queries as "query", or relevance collapses.
  * Defaults to "passage" (documents/labels); the retriever passes "query" for the search side.
+ * Symmetric providers (Mistral/Ollama) ignore the input_type.
  */
 export async function embed(text: string, inputType: "passage" | "query" = "passage"): Promise<number[]> {
   const res = await withRetry("embed", () =>
-    openai.embeddings.create({
-      model: config.embeddingModel,
+    embedClient.embeddings.create({
+      model: embeddingModel,
       input: text,
-      // @ts-expect-error - NVIDIA-specific extension not in the base OpenAI types.
-      input_type: inputType,
-    })
+      encoding_format: "float", // force float arrays (the SDK's base64 default mis-decodes on Mistral)
+      ...embedExtras(inputType),
+    } as any)
   );
   return res.data[0].embedding as number[];
+}
+
+/**
+ * Embed many strings, batched to `config.embeddingBatchSize` per request. This is what makes
+ * bulk ingestion efficient on rate-limited providers (e.g. Mistral's 1 req/s + huge token quota):
+ * one request embeds dozens of chunks. Returns vectors in input order.
+ */
+export async function embedBatch(texts: string[], inputType: "passage" | "query" = "passage"): Promise<number[][]> {
+  const out: number[][] = [];
+  for (let i = 0; i < texts.length; i += config.embeddingBatchSize) {
+    const batch = texts.slice(i, i + config.embeddingBatchSize);
+    const res = await withRetry("embedBatch", () =>
+      embedClient.embeddings.create({
+        model: embeddingModel,
+        input: batch,
+        encoding_format: "float",
+        ...embedExtras(inputType),
+      } as any)
+    );
+    // The API preserves order and echoes an `index`; sort defensively before collecting.
+    const sorted = [...res.data].sort((a, b) => (a.index ?? 0) - (b.index ?? 0));
+    for (const d of sorted) out.push(d.embedding as number[]);
+  }
+  return out;
 }
 
 /** Cosine similarity between two equal-length vectors. Returns 0 for degenerate input. */
@@ -195,6 +244,35 @@ export async function judgeImportance(text: string): Promise<boolean> {
             "contains a DURABLE fact worth remembering long-term: a decision, ownership, a policy, " +
             "a system relationship, a deadline, or an access/config change. Casual chatter, " +
             "greetings, jokes, and acknowledgements are NOT durable. Respond with EXACTLY 'YES' or 'NO'.",
+        },
+        { role: "user", content: snippet },
+      ],
+      temperature: 0.1,
+      stream: false,
+    })
+  );
+  const decision = res.choices[0]?.message?.content?.trim().toUpperCase() ?? "";
+  return decision.includes("YES") && !decision.includes("NO");
+}
+
+/**
+ * Cheap per-chunk flag for the bulk path: does THIS chunk contain a durable fact worth extracting
+ * into the brain? Runs on the (free) judge lane. Returns false on anything but a clear YES.
+ * Distinct from judgeImportance (whole-doc) — this is fired only on borderline chunks.
+ */
+export async function judgeChunkHasFact(text: string): Promise<boolean> {
+  const snippet = text.length > 1200 ? text.slice(0, 1200) : text;
+  const res = await withRetry("judgeChunkHasFact", () =>
+    judgeClient.chat.completions.create({
+      model: config.judgeModel,
+      messages: [
+        {
+          role: "system",
+          content:
+            "You scan a document chunk for a knowledge graph. Answer YES if it states a DURABLE " +
+            "fact — a named entity's decision, ownership, policy, dependency, deadline, or system " +
+            "relationship. Answer NO for boilerplate, narration, pleasantries, or vague text. " +
+            "Respond with EXACTLY 'YES' or 'NO'.",
         },
         { role: "user", content: snippet },
       ],

@@ -31,17 +31,20 @@ interface GraphEdge {
   description: string | null; documentDate: string | null; validTo: string | null; active: boolean;
 }
 interface GraphHeal { id: string; kind: string; ts: number; targetRef: string; reverted: boolean; }
+interface Queue { pending: number; processing: number; done: number; failed: number; }
 interface GraphView {
   nodes: GraphNode[];
   edges: GraphEdge[];
   heals: GraphHeal[];
-  ingest: { pending: number; processing: number; done: number; failed: number };
+  ingest: Queue;
+  brainQueue?: Queue;
   generatedAt: number;
 }
 
 const EMPTY: GraphView = {
   nodes: [], edges: [], heals: [],
-  ingest: { pending: 0, processing: 0, done: 0, failed: 0 }, generatedAt: 0,
+  ingest: { pending: 0, processing: 0, done: 0, failed: 0 },
+  brainQueue: { pending: 0, processing: 0, done: 0, failed: 0 }, generatedAt: 0,
 };
 
 /** Stable grid position per node id: first time a node appears it claims the next slot. */
@@ -208,6 +211,9 @@ function LatticeCanvas() {
         <Stat label="Edges" value={counts.activeEdges} color="#94a3b8" />
         <Stat label="Retired" value={counts.retiredEdges} color="#64748b" />
         <Stat label="Queue" value={`${view.ingest.pending}p / ${view.ingest.processing}r / ${view.ingest.done}d / ${view.ingest.failed}f`} />
+        {view.brainQueue && (
+          <Stat label="Brain Q" value={`${view.brainQueue.pending}p / ${view.brainQueue.processing}r / ${view.brainQueue.done}d`} color="#a78bfa" />
+        )}
         <Stat label="Heals" value={view.heals.length} color="#a78bfa" />
         {lastHeal && <Stat label="Last" value={`${lastHeal.kind}${lastHeal.reverted ? ' (reverted)' : ''}`} color="#a78bfa" />}
         <label style={{ marginLeft: 'auto', fontSize: 12, color: '#94a3b8', cursor: 'pointer' }}>

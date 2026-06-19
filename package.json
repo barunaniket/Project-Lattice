@@ -9,6 +9,7 @@
     "daemon": "tsx --env-file=.env packages/core/src/daemon.ts",
     "demo": "tsx --env-file=.env packages/core/src/demo.ts",
     "ingest": "tsx --env-file=.env packages/core/src/cli-ingest.ts",
+    "backfill": "tsx --env-file=.env packages/core/src/cli-backfill.ts",
     "dev:frontend": "vite packages/frontend",
     "test": "vitest run",
     "test:watch": "vitest",

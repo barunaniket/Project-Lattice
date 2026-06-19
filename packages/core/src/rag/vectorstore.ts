@@ -8,7 +8,7 @@
 
 import { createHash } from "node:crypto";
 import { QdrantClient } from "@qdrant/js-client-rest";
-import { embed } from "../llm.js";
+import { embed, embedBatch } from "../llm.js";
 import { config } from "../config.js";
 import { createLogger } from "../logger.js";
 
@@ -30,6 +30,7 @@ export interface ChunkRecord {
   channel?: string;
   documentDate?: string;
   entityIds?: string[];
+  brainPass?: boolean; // flagged as fact-bearing -> queued for brain extraction
 }
 
 export interface SearchHit {
@@ -72,33 +73,84 @@ export function isReady(): boolean {
   return ready;
 }
 
-/** Embed + upsert chunks. No-op (returns 0) if Qdrant is unavailable. */
+/** Batch-embed + upsert chunks. No-op (returns 0) if Qdrant is unavailable. */
 export async function indexChunks(records: ChunkRecord[]): Promise<number> {
   if (!ready || records.length === 0) return 0;
   try {
-    const points = [];
-    for (const r of records) {
-      const vector = await embed(r.text);
-      points.push({
-        id: chunkPointId(r.docId, r.chunkIndex),
-        vector,
-        payload: {
-          text: r.text,
-          doc_id: r.docId,
-          chunk_index: r.chunkIndex,
-          source: r.source ?? null,
-          author: r.author ?? null,
-          channel: r.channel ?? null,
-          document_date: r.documentDate ?? null,
-          entity_ids: r.entityIds ?? [],
-        },
-      });
-    }
+    const vectors = await embedBatch(records.map((r) => r.text), "passage");
+    const points = records.map((r, i) => ({
+      id: chunkPointId(r.docId, r.chunkIndex),
+      vector: vectors[i],
+      payload: {
+        text: r.text,
+        doc_id: r.docId,
+        chunk_index: r.chunkIndex,
+        source: r.source ?? null,
+        author: r.author ?? null,
+        channel: r.channel ?? null,
+        document_date: r.documentDate ?? null,
+        entity_ids: r.entityIds ?? [],
+        brain_pass: r.brainPass ?? false,
+      },
+    }));
     await client.upsert(config.qdrantCollection, { wait: true, points });
     return points.length;
   } catch (err) {
     log.warn("indexChunks failed", { err: (err as Error).message });
     return 0;
+  }
+}
+
+/** Fetch a single chunk's text + metadata by (doc, index). Null if missing/unavailable. */
+export async function getChunk(docId: string, chunkIndex: number): Promise<{ text: string; entityIds: string[] } | null> {
+  if (!ready) return null;
+  try {
+    const res = await client.retrieve(config.qdrantCollection, {
+      ids: [chunkPointId(docId, chunkIndex)],
+      with_payload: true,
+    });
+    const p = res[0]?.payload as Record<string, unknown> | undefined;
+    if (!p) return null;
+    return { text: (p.text as string) ?? "", entityIds: (p.entity_ids as string[]) ?? [] };
+  } catch (err) {
+    log.warn("getChunk failed", { docId, chunkIndex, err: (err as Error).message });
+    return null;
+  }
+}
+
+/**
+ * Return the text of a flagged chunk together with its `window` neighbours on each side, in order.
+ * Gives the brain extractor enough context that a fact split across a boundary isn't lost.
+ */
+export async function getNeighbors(docId: string, chunkIndex: number, window = config.flagNeighborWindow): Promise<string> {
+  if (!ready) return "";
+  const ids: string[] = [];
+  for (let i = chunkIndex - window; i <= chunkIndex + window; i++) {
+    if (i >= 0) ids.push(chunkPointId(docId, i));
+  }
+  try {
+    const res = await client.retrieve(config.qdrantCollection, { ids, with_payload: true });
+    // Order by chunk_index so neighbours read in sequence.
+    return res
+      .map((p) => p.payload as Record<string, unknown>)
+      .filter(Boolean)
+      .sort((a, b) => ((a.chunk_index as number) ?? 0) - ((b.chunk_index as number) ?? 0))
+      .map((p) => (p.text as string) ?? "")
+      .join("\n");
+  } catch (err) {
+    log.warn("getNeighbors failed", { docId, chunkIndex, err: (err as Error).message });
+    return "";
+  }
+}
+
+/** Attach entity IDs to specific chunk indices of a document (used by the async brain pass). */
+export async function tagChunkEntities(docId: string, indices: number[], entityIds: string[]): Promise<void> {
+  if (!ready || indices.length === 0) return;
+  try {
+    const ids = indices.filter((i) => i >= 0).map((i) => chunkPointId(docId, i));
+    await client.setPayload(config.qdrantCollection, { payload: { entity_ids: entityIds }, points: ids, wait: true });
+  } catch (err) {
+    log.warn("tagChunkEntities failed", { docId, err: (err as Error).message });
   }
 }
 

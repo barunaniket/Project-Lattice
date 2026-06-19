@@ -17,6 +17,8 @@ import http from "node:http";
 import { initSchema, closeDriver } from "./db.js";
 import { Scheduler } from "./scheduler.js";
 import { drainOnce, recoverInFlight } from "./ingest.js";
+import { brainDrainOnce } from "./brain-drain.js";
+import { recoverBrainTasks } from "./rag/brain-queue.js";
 import { runAllHealers } from "./healers/index.js";
 import { startHealthServer } from "./health.js";
 import { ensureCollection } from "./rag/vectorstore.js";
@@ -37,6 +39,7 @@ async function main(): Promise<void> {
   await initSchema();
   await ensureCollection(); // RAG vector store (no-op/disabled if Qdrant is down)
   await recoverInFlight(); // re-queue anything stuck 'processing' from a previous crash
+  await recoverBrainTasks(); // re-queue async brain tasks stuck from a previous crash
 
   const scheduler = new Scheduler();
   const healthServer = startHealthServer(scheduler);
@@ -49,6 +52,12 @@ async function main(): Promise<void> {
   scheduler.startLoop("heal", config.healIntervalMs, async () => {
     const summary = await runAllHealers();
     return { items: summary.total };
+  });
+
+  // Async brain pass: extract facts from chunks flagged by the bulk backfill path.
+  scheduler.startLoop("brain", config.brainDrainIntervalMs, async () => {
+    const items = await brainDrainOnce();
+    return { items };
   });
 
   registerShutdown(scheduler, healthServer);

@@ -45,7 +45,15 @@ export const config = {
   judgeBaseUrl: envStr("LATTICE_JUDGE_BASE_URL", "https://integrate.api.nvidia.com/v1"),
   judgeApiKey: envStr("LATTICE_JUDGE_API_KEY", ""),
   summaryModel: envStr("LATTICE_SUMMARY_MODEL", "meta/llama-3.1-8b-instruct"),
-  embeddingModel: envStr("LATTICE_EMBEDDING_MODEL", "nvidia/nv-embedqa-e5-v5"),
+  // Embedding provider lane (separate from extraction). 'nvidia' is asymmetric (query/passage
+  // input_type); 'mistral'/'ollama' are symmetric. base URL / model / key default per provider
+  // (see EMBED_PRESETS in llm.ts) when these are left blank — so `LATTICE_EMBEDDING_PROVIDER=mistral`
+  // alone is enough (key picked up from MISTRAL_API_KEY).
+  embeddingProvider: envStr("LATTICE_EMBEDDING_PROVIDER", "nvidia"),
+  embeddingModel: envStr("LATTICE_EMBEDDING_MODEL", ""),
+  embeddingBaseUrl: envStr("LATTICE_EMBEDDING_BASE_URL", ""),
+  embeddingApiKey: envStr("LATTICE_EMBEDDING_API_KEY", ""),
+  embeddingBatchSize: envInt("LATTICE_EMBEDDING_BATCH_SIZE", 64),
 
   // --- LLM resilience ---
   llmMaxRetries: envInt("LATTICE_LLM_MAX_RETRIES", 4),
@@ -86,6 +94,13 @@ export const config = {
 
   // --- Health server ---
   healthPort: envInt("LATTICE_HEALTH_PORT", 8088),
+
+  // --- Bulk backfill + async brain pass ---
+  brainDrainIntervalMs: envInt("LATTICE_BRAIN_DRAIN_INTERVAL_MS", 5_000),
+  // Adjacent chunks fed to the extractor alongside a flagged chunk (avoids losing facts that
+  // straddle a chunk boundary).
+  flagNeighborWindow: envInt("LATTICE_FLAG_NEIGHBOR_WINDOW", 1),
+  maxBrainAttempts: envInt("LATTICE_MAX_BRAIN_ATTEMPTS", 3),
 
   // --- RAG (Qdrant vector store for full-text recall) ---
   qdrantUrl: envStr("LATTICE_QDRANT_URL", "http://localhost:6333"),
