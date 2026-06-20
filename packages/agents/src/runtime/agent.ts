@@ -3,6 +3,8 @@
  * Keep agents stateless where possible — the brain is the state.
  */
 
+import type { AgentRunMemory } from "@lattice/core";
+
 export interface AgentContext {
   /** What the agent should produce, in natural language. */
   request: string;
@@ -14,6 +16,8 @@ export interface AgentContext {
   to?: string[];
   /** Attachment file paths (used by outbound agents like email). */
   attachments?: string[];
+  /** Relevant past runs of this agent, injected by the withMemory() wrapper (do not set by hand). */
+  recall?: AgentRunMemory[];
 }
 
 export interface AgentResult {

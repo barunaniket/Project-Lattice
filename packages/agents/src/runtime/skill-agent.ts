@@ -12,7 +12,8 @@ import { retrieve } from "@lattice/core";
 import { Agent, AgentContext, AgentResult } from "./agent.js";
 import { complete } from "./llm.js";
 import { ScriptBuilder } from "./script-builder.js";
-import { loadSkill, formatKnowledge } from "./knowledge.js";
+import { loadSkill, formatKnowledge, formatRecall } from "./knowledge.js";
+import { withMemory } from "./agent-memory.js";
 
 export interface SkillAgentOptions {
   name: string;
@@ -35,7 +36,7 @@ function stripCodeFences(s: string): string {
 
 export function createSkillAgent(opts: SkillAgentOptions): Agent {
   const maxAttempts = opts.maxAttempts ?? 3;
-  return {
+  return withMemory({
     name: opts.name,
     description: opts.description,
 
@@ -48,8 +49,10 @@ export function createSkillAgent(opts: SkillAgentOptions): Agent {
         "Use ONLY facts present in the provided brain knowledge; do not invent data. " +
         "Output ONLY the code — no explanation, no prose.\n\n=== SKILL ===\n" +
         skill;
+      const recall = formatRecall(ctx.recall);
       const user =
-        `REQUEST:\n${ctx.request}\n\n=== KNOWLEDGE FROM THE COMPANY BRAIN ===\n${formatKnowledge(knowledge)}`;
+        `REQUEST:\n${ctx.request}\n\n=== KNOWLEDGE FROM THE COMPANY BRAIN ===\n${formatKnowledge(knowledge)}` +
+        (recall ? `\n\n${recall}` : "");
 
       const outPath = resolve(ctx.outPath ?? opts.defaultOut);
 
@@ -90,5 +93,5 @@ export function createSkillAgent(opts: SkillAgentOptions): Agent {
       }
       return { ok: false, message: `build failed after ${maxAttempts} attempts. Last error: ${lastErr}` };
     },
-  };
+  });
 }

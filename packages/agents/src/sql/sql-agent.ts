@@ -10,7 +10,8 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Agent, AgentContext, AgentResult } from "../runtime/agent.js";
 import { complete } from "../runtime/llm.js";
-import { loadSkill } from "../runtime/knowledge.js";
+import { loadSkill, formatRecall } from "../runtime/knowledge.js";
+import { withMemory } from "../runtime/agent-memory.js";
 import { DbConnector, QueryResult, schemaToPrompt } from "./db-connector.js";
 import { guardSelect } from "./sql-guard.js";
 
@@ -58,7 +59,7 @@ export function createSqlAgent(connector: DbConnector, opts: SqlAgentOptions = {
   const maxRows = opts.maxRows ?? 200;
   const maxAttempts = opts.maxAttempts ?? 3;
 
-  return {
+  return withMemory({
     name: "sql",
     description: "Answers business questions by querying a database in plain language (read-only).",
 
@@ -72,7 +73,12 @@ export function createSqlAgent(connector: DbConnector, opts: SqlAgentOptions = {
         "Output ONLY the SQL — no prose, no fences, no semicolon.\n\n" +
         `=== SQL SKILL ===\n${skill}\n\n=== SCHEMA (${connector.dialect}) ===\n${schemaToPrompt(schema)}`;
 
-      let sql = stripFences(await complete(system, `QUESTION:\n${ctx.request}`, { temperature: 0, maxTokens: 1024 }));
+      // Recall the SQL this agent wrote for similar past questions — a few-shot hint for THIS dialect/
+      // schema (query shapes only; results are never reused since the data moves).
+      const recall = formatRecall(ctx.recall);
+      const question = `QUESTION:\n${ctx.request}` + (recall ? `\n\n${recall}` : "");
+
+      let sql = stripFences(await complete(system, question, { temperature: 0, maxTokens: 1024 }));
       let lastErr = "";
       let result: QueryResult | undefined;
 
@@ -99,7 +105,7 @@ export function createSqlAgent(connector: DbConnector, opts: SqlAgentOptions = {
         sql = stripFences(fix);
       }
 
-      if (!result) return { ok: false, message: `Could not produce a working query. Last error: ${lastErr}`, data: { sql } };
+      if (!result) return { ok: false, message: `Could not produce a working query. Last error: ${lastErr}`, data: { sql, detail: sql } };
 
       // Deterministic, always-correct answer derived straight from the rows (the safe fallback).
       const summary = summarizeResult(result);
@@ -128,8 +134,8 @@ export function createSqlAgent(connector: DbConnector, opts: SqlAgentOptions = {
       return {
         ok: true,
         message: gloss || summary,
-        data: { sql, rowCount: result.rowCount, columns: result.columns, sampleRows: result.rows.slice(0, 10), resultSummary: summary },
+        data: { sql, detail: sql, rowCount: result.rowCount, columns: result.columns, sampleRows: result.rows.slice(0, 10), resultSummary: summary },
       };
     },
-  };
+  });
 }

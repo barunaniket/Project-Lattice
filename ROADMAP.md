@@ -160,6 +160,88 @@ backstops everything. **Touches:** new `sql/sql-judge.ts` (+ a SQL parser dep), 
 
 ---
 
+## Agent memory — the missing tier (episodic + procedural)
+
+**The gap in one line:** the brain has excellent memory *about the world* (the self-healing graph), but
+**zero memory about itself**. The agents (PDF/DOCX/XLSX/PPTX/email/SQL) are stateless one-shots — they
+forget everything the moment they finish, so they're "first-day-forever" and never get better at their
+own work. This is the half of memory an *intelligence layer* (automation, multi-step flows) actually
+depends on.
+
+### The decision: build it NATIVE on the graph, do NOT bolt on a file-based memory
+We evaluated the OpenClaw memory model (Markdown `MEMORY.md` + daily notes + a "dreaming" consolidation
+pass). Verdict: it targets the right gap, but **~70% of its machinery is a file reimplementation of
+things Lattice already does better** — its "dreaming" ≈ our **healers**, its source/owner trust ≈ our
+**provenance**, its hybrid notes search ≈ **Qdrant**, its promotion gates ≈ our **judge discipline**.
+Adopting it literally would split memory across a self-healing graph *and* a pile of Markdown files that
+share none of that machinery — violating the **"one brain, not silos"** principle. So: **agent memory is
+a subgraph in Memgraph, flowing through the same atomic / judged / audited / reversible discipline as
+every other fact.**
+
+### Injection safety (why this doesn't reopen the door we closed)
+Agents are deliberately **read-only** today to deny the classic prompt-injection / SQL-injection
+persistence channel. Letting agents *write* memory reintroduces that risk — a malicious instruction
+could get saved and re-read later. **Resolution (reuses the external-adapter quarantine pattern):** an
+agent-written memory enters as the **lowest-authority source class** — it is *evidence*, never a trusted
+fact. It is quarantined and only earns confidence by passing the existing **judge → confirm → audit**
+pipeline. This preserves the safety property (nothing an agent emits is ever *trusted* unverified) while
+still letting agents learn. Agents stay read-only against the *world* graph; they may only *propose*
+low-authority memories.
+
+### Proposed schema (a small subgraph, not a new store)
+- **`:AgentRun {id, agent, request, status, started, finished, source_authority(lowest)}`** — one node
+  per agent invocation. The raw episodic record ("the diary").
+- **`(:AgentRun)-[:PRODUCED]->(:Artifact {kind, path, ok})`** — what the run made (the PDF, the SQL
+  result), for "have I done this before?" recall.
+- **`:Lesson {text, scope, confidence, source_authority}`** — a *distilled* durable takeaway ("the
+  finance team wants dates as DD-MM-YYYY"). Created only when the healer/judge promotes a pattern seen
+  across runs. This is the **procedural** layer.
+- **Action-boundary fields on `:Lesson`** (the one genuinely new idea worth stealing from OpenClaw —
+  for *behavioral* memory, not knowledge): `safe_to_act_when`, `expires_at`, `avoid`. Captures **when it
+  is safe to act on a memory**, not just that it's true (e.g. "don't touch the API from this thread
+  until the migration lands"). Critical for an automation agent.
+
+### How it works (the loop)
+1. **Write (cheap, always):** every agent run drops an `:AgentRun` episodic record at **lowest
+   authority** — pure evidence, never injected as a trusted instruction.
+2. **Distill (judged, periodic):** the **same healer/judge machinery** (not a parallel "dreaming"
+   subsystem) samples recent runs, and when it finds a durable, repeated pattern, *proposes* a
+   `:Lesson`. A judge confirms; on error → fail safe (no lesson). Promotion writes a `:HealEvent` and is
+   reversible — identical discipline to the rest of the graph. This is **ROADMAP #1 (learn-from-reverts)
+   generalized from healing to agent behavior.**
+3. **Recall (read-only):** before an agent runs, it retrieves relevant `:Lesson`s (high-authority,
+   distilled) and recent `:AgentRun`s for the same task — so it starts informed, not from zero.
+
+### Also borrowed from OpenClaw (concepts, not code)
+- **Curated-vs-working split** — `:AgentRun` (raw, working) vs `:Lesson` (distilled, durable). Same idea
+  as their daily-notes → `MEMORY.md`, but graph-native and judge-gated.
+- **Commitments / reminders** — short-lived inferred follow-ups ("check back after the deploy") map onto
+  the existing **`Scheduler`**, not a new mechanism. Good fit for multi-step flows.
+
+### Improves
+Agents that learn from their own work (stop repeating mistakes, reuse prior results, respect
+action boundaries) — **without** fragmenting the brain and **without** reopening the injection door.
+
+### Touches
+New `:AgentRun`/`:Artifact`/`:Lesson` labels in `database.ts`; a thin write helper the agent runtime
+calls on finish (`packages/agents/src/runtime/`); a recall helper alongside the existing knowledge
+retrieval; a new distillation detector under `healers/` reusing the judge lane; `provenance.ts` (an
+`agent` / lowest-authority source class); `graph-view.ts` (surface the agent subgraph in the frontend).
+
+### Explicitly deferred / out of scope
+- Letting agents write to the **world** graph directly (they only ever *propose* low-authority memory).
+- Cross-agent / multi-tenant memory isolation (needs the permissions work, not built yet).
+- A conversational "memory flush before compaction" (that's for chat agents; our agents are task agents).
+
+### Build order
+1. `:AgentRun` episodic write (lowest authority) + recall of recent same-task runs. *(Cheap, immediate
+   value: "have I done this before?")*
+2. `:Lesson` distillation via the healer/judge lane + recall into agent prompts. *(The procedural loop.)*
+3. Action-boundary fields on `:Lesson` (`safe_to_act_when` / `expires_at` / `avoid`).
+4. Commitments via the `Scheduler` for timed follow-ups.
+
+---
+
 ## Also queued (from earlier discussion, not in this doc's scope)
 - RAG **neighbor-expansion retrieval** ("search small, read big") so smaller chunks never return a
   severed fact — pairs with the `chunkChars=800` change already landed.

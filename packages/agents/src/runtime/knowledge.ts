@@ -1,7 +1,7 @@
 /** Shared knowledge helpers used by all agents: load a skill, and format brain retrieval for prompts. */
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import type { RetrievalResult } from "@lattice/core";
+import type { RetrievalResult, AgentRunMemory } from "@lattice/core";
 
 /** Load a skill's instructions from `<skillDir>/skill.md`. */
 export function loadSkill(skillDir: string): string {
@@ -24,4 +24,31 @@ export function formatKnowledge(k: RetrievalResult): string {
     `BRAIN ENTITIES:\n${entities || "(none)"}`,
     `BRAIN RELATIONSHIPS:\n${rels || "(none)"}`,
   ].join("\n\n");
+}
+
+/**
+ * Render this agent's relevant past runs (its own episodic memory) into prompt context: successes to
+ * lean on, and an explicit "avoid" list of past failures so the agent doesn't repeat them. Returns ""
+ * when there's nothing worth showing, so callers can splice it in unconditionally.
+ */
+export function formatRecall(recall: AgentRunMemory[] | undefined): string {
+  if (!recall?.length) return "";
+  const wins = recall.filter((r) => r.status === "ok");
+  const fails = recall.filter((r) => r.status === "failed");
+  const winLines = wins
+    .map(
+      (r) =>
+        `- "${r.request}"${r.detail ? `\n    → ${r.detail}` : ""}${r.attempts && r.attempts > 1 ? ` (took ${r.attempts} attempts)` : ""}`
+    )
+    .join("\n");
+  const failLines = fails
+    .map((r) => `- "${r.request}" → ${(r.error ?? "failed").split("\n")[0]}`)
+    .join("\n");
+  return [
+    "=== YOUR PAST RUNS ON SIMILAR TASKS (your own memory) ===",
+    wins.length ? `Previously handled successfully:\n${winLines}` : "",
+    fails.length ? `AVOID repeating these past failures:\n${failLines}` : "",
+  ]
+    .filter(Boolean)
+    .join("\n\n");
 }

@@ -22,7 +22,7 @@ const jsToTs = {
 export default defineConfig({
   plugins: [jsToTs],
   test: {
-    include: ["packages/core/test/**/*.test.ts"],
+    include: ["packages/core/test/**/*.test.ts", "packages/agents/test/**/*.test.ts"],
     testTimeout: 30_000,
     // Dummy key so the NVIDIA-pointed OpenAI client can be constructed at import time.
     // Pure-logic tests never make network calls; DB tests are gated on LATTICE_RUN_DB_TESTS.

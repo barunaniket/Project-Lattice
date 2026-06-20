@@ -39,6 +39,13 @@ export { isImportant, heuristic, hasFactKeyword } from "./rag/importance.js";
 export { summarizeForExtraction } from "./rag/summarize.js";
 export { retrieve } from "./rag/retrieve.js";
 export type { RetrievalResult } from "./rag/retrieve.js";
+export {
+  ensureAgentMemory,
+  resetAgentMemory,
+  recordAgentRun,
+  recallAgentRuns,
+} from "./agent-memory-store.js";
+export type { AgentRunInput, AgentRunMemory } from "./agent-memory-store.js";
 export { flagFactChunks } from "./rag/flag.js";
 export { backfillDoc, backfillDocs } from "./ingest-bulk.js";
 export type { BulkDoc, BulkResult } from "./ingest-bulk.js";

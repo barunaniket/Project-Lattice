@@ -4,13 +4,15 @@
  *   npm run reset
  *
  * DESTRUCTIVE — deletes EVERY node/edge in the configured Memgraph (LatticeNode, IngestDoc,
- * BrainTask, HealEvent, and all healer memos) and drops+recreates the Qdrant chunk collection.
+ * BrainTask, HealEvent, and all healer memos) and drops+recreates the Qdrant chunk collection AND
+ * the separate agent-memory collection.
  * Intended for the prototype workflow: reset → `npm run daemon` → feed → watch it rebuild + heal
  * in the frontend. It clears whatever DB `LATTICE_BOLT_URL` / `LATTICE_QDRANT_URL` point at.
  */
 
 import { initSchema, withSession, closeDriver } from "./db.js";
 import { resetCollection } from "./rag/vectorstore.js";
+import { resetAgentMemory } from "./agent-memory-store.js";
 import { config } from "./config.js";
 import { createLogger } from "./logger.js";
 
@@ -29,8 +31,9 @@ async function main(): Promise<void> {
   await initSchema(); // re-assert constraints/indexes (DETACH DELETE leaves them, this is belt-and-braces)
 
   await resetCollection();
+  await resetAgentMemory();
 
-  log.info("reset complete — graph empty, collection recreated", { nodesDeleted: deleted });
+  log.info("reset complete — graph empty, collections recreated", { nodesDeleted: deleted });
   await closeDriver();
   process.exit(0);
 }

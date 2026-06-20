@@ -9,7 +9,8 @@ import { fileURLToPath } from "node:url";
 import { retrieve } from "@lattice/core";
 import { Agent, AgentContext, AgentResult } from "../runtime/agent.js";
 import { complete } from "../runtime/llm.js";
-import { loadSkill, formatKnowledge } from "../runtime/knowledge.js";
+import { loadSkill, formatKnowledge, formatRecall } from "../runtime/knowledge.js";
+import { withMemory } from "../runtime/agent-memory.js";
 import { EmailTransport, draftOnlyTransport } from "./email-transport.js";
 
 const SKILL_DIR = join(dirname(fileURLToPath(import.meta.url)), "skill");
@@ -24,7 +25,7 @@ function parseSubjectBody(raw: string): { subject: string; body: string } {
 }
 
 export function createEmailAgent(transport: EmailTransport = draftOnlyTransport): Agent {
-  return {
+  return withMemory({
     name: "email",
     description: "Drafts an email (subject, body, attachments) from a request + the company brain's knowledge, for you to review and send.",
 
@@ -40,7 +41,10 @@ export function createEmailAgent(transport: EmailTransport = draftOnlyTransport)
       const attachNote = ctx.attachments?.length
         ? `\n\nATTACHMENTS (already attached to the email — reference them naturally in the body): ${ctx.attachments.map((p) => basename(p)).join(", ")}`
         : "";
-      const user = `REQUEST:\n${ctx.request}${attachNote}\n\n=== KNOWLEDGE FROM THE COMPANY BRAIN ===\n${formatKnowledge(knowledge)}`;
+      const recall = formatRecall(ctx.recall);
+      const user =
+        `REQUEST:\n${ctx.request}${attachNote}\n\n=== KNOWLEDGE FROM THE COMPANY BRAIN ===\n${formatKnowledge(knowledge)}` +
+        (recall ? `\n\n${recall}` : "");
 
       const raw = await complete(system, user, { temperature: 0.3, maxTokens: 2048 });
       const { subject, body } = parseSubjectBody(raw);
@@ -70,5 +74,5 @@ export function createEmailAgent(transport: EmailTransport = draftOnlyTransport)
         },
       };
     },
-  };
+  });
 }

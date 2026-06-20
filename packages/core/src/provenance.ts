@@ -10,10 +10,10 @@
 
 import { config } from "./config.js";
 
-export type SourceClass = "doc" | "structured" | "comms" | "external";
+export type SourceClass = "doc" | "structured" | "comms" | "external" | "agent";
 
 export interface Provenance {
-  /** doc | structured | comms | external */
+  /** doc | structured | comms | external | agent */
   sourceClass: SourceClass;
   /** trust weight 0..1 (default per class, see config.sourceAuthorityDefaults) */
   sourceAuthority: number;

@@ -130,6 +130,8 @@ export const config = {
   qdrantUrl: envStr("LATTICE_QDRANT_URL", "http://localhost:6333"),
   qdrantApiKey: envStr("LATTICE_QDRANT_API_KEY", ""),
   qdrantCollection: envStr("LATTICE_QDRANT_COLLECTION", "lattice_chunks"),
+  // Agents' own episodic memory lives in a SEPARATE collection (isolated from the world RAG + brain).
+  agentMemoryCollection: envStr("LATTICE_AGENT_MEMORY_COLLECTION", "lattice_agent_memory"),
   embeddingDim: envInt("LATTICE_EMBEDDING_DIM", 1024), // nv-embedqa-e5-v5 = 1024
   // Smaller chunks keep a buried single-sentence fact from being averaged away inside a large,
   // filler-heavy chunk (the benchmark's needle failed at 2400 because one vector summarized ~2400
@@ -158,6 +160,9 @@ export const config = {
     doc: envFloat("LATTICE_AUTHORITY_DOC", 0.8),
     comms: envFloat("LATTICE_AUTHORITY_COMMS", 0.4),
     external: envFloat("LATTICE_AUTHORITY_EXTERNAL", 0.2),
+    // Agent-proposed memory enters at the lowest tier (quarantined) — only the promoter+judge
+    // pipeline (deferred) can ever commit it to the brain, and best-source-wins keeps it below SOPs.
+    agent: envFloat("LATTICE_AUTHORITY_AGENT", 0.2),
   } as Record<string, number>,
 
   // --- Sentinels ---
