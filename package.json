@@ -15,6 +15,7 @@
     "agent:docx": "tsx --env-file=.env packages/agents/src/cli-docx.ts",
     "agent:xlsx": "tsx --env-file=.env packages/agents/src/cli-xlsx.ts",
     "agent:pptx": "tsx --env-file=.env packages/agents/src/cli-pptx.ts",
+    "agent:email": "tsx --env-file=.env packages/agents/src/cli-email.ts",
     "dev:frontend": "vite packages/frontend",
     "test": "vitest run",
     "test:watch": "vitest",
@@ -25,7 +26,8 @@
     "@types/node": "^25.9.3",
     "tsx": "^4.0.0",
     "typescript": "^5.0.0",
-    "vitest": "^2.1.0"
+    "vitest": "^2.1.0",
+    "@types/nodemailer": "^6.4.0"
   },
   "dependencies": {
     "@google/genai": "^2.8.0",

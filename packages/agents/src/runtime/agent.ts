@@ -10,6 +10,10 @@ export interface AgentContext {
   knowledgeQuery?: string;
   /** Where to write a produced artifact (if the agent makes one). Agent picks a default otherwise. */
   outPath?: string;
+  /** Recipients (used by outbound agents like email). */
+  to?: string[];
+  /** Attachment file paths (used by outbound agents like email). */
+  attachments?: string[];
 }
 
 export interface AgentResult {

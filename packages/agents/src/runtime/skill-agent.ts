@@ -6,12 +6,13 @@
  * A concrete agent (pdf, docx, …) is just `createSkillAgent({ skillDir, artifact, defaultOut, builder })`.
  */
 
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
-import { retrieve, type RetrievalResult } from "@lattice/core";
+import { writeFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { retrieve } from "@lattice/core";
 import { Agent, AgentContext, AgentResult } from "./agent.js";
 import { complete } from "./llm.js";
 import { ScriptBuilder } from "./script-builder.js";
+import { loadSkill, formatKnowledge } from "./knowledge.js";
 
 export interface SkillAgentOptions {
   name: string;
@@ -26,28 +27,6 @@ export interface SkillAgentOptions {
   builder: ScriptBuilder;
   /** Generation attempts including the initial one (default 3). */
   maxAttempts?: number;
-}
-
-function loadSkill(skillDir: string): string {
-  const file = join(skillDir, "skill.md");
-  if (!existsSync(file)) throw new Error(`skill not found at: ${file}`);
-  return readFileSync(file, "utf8");
-}
-
-/** Render the brain's retrieval result into prompt context, carrying provenance for citations. */
-function formatKnowledge(k: RetrievalResult): string {
-  const passages = k.passages
-    .map((p, i) => `[${i + 1}] (${p.sourceClass ?? "?"} · ${p.sourceRef ?? p.docId}) ${p.text}`)
-    .join("\n\n");
-  const entities = k.context.entities.map((e) => `- ${e.label} (${e.type})`).join("\n");
-  const rels = k.context.relationships
-    .map((r) => `- ${r.source} -[${r.type}]-> ${r.target}${r.active ? "" : " (retired)"}`)
-    .join("\n");
-  return [
-    `PASSAGES (RAG):\n${passages || "(none)"}`,
-    `BRAIN ENTITIES:\n${entities || "(none)"}`,
-    `BRAIN RELATIONSHIPS:\n${rels || "(none)"}`,
-  ].join("\n\n");
 }
 
 function stripCodeFences(s: string): string {

@@ -10,3 +10,7 @@ export { createPdfAgent } from "./pdf/pdf-agent.js";
 export { createDocxAgent } from "./docx/docx-agent.js";
 export { createXlsxAgent } from "./xlsx/xlsx-agent.js";
 export { createPptxAgent } from "./pptx/pptx-agent.js";
+export { createEmailAgent } from "./email/email-agent.js";
+export { draftOnlyTransport } from "./email/email-transport.js";
+export type { EmailTransport, EmailDraft, EmailDeliveryResult } from "./email/email-transport.js";
+export { loadSkill, formatKnowledge } from "./runtime/knowledge.js";
