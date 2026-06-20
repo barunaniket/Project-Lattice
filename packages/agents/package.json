@@ -1,0 +1,12 @@
+{
+  "name": "@lattice/agents",
+  "version": "1.0.0",
+  "main": "src/index.ts",
+  "type": "module",
+  "description": "Lattice intelligence layer — small, single-purpose agents that consume the brain (@lattice/core). One-way dependency: agents -> core, never the reverse.",
+  "dependencies": {
+    "@lattice/core": "1.0.0",
+    "openai": "^4.0.0",
+    "pdfkit": "^0.15.0"
+  }
+}

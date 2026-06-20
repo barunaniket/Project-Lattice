@@ -13,5 +13,10 @@
     "resolveJsonModule": true,
     "noEmit": true
   },
-  "include": ["packages/core/src/**/*.ts", "packages/core/test/**/*.ts", "packages/core/eval/**/*.ts"]
+  "include": [
+    "packages/core/src/**/*.ts",
+    "packages/core/test/**/*.ts",
+    "packages/core/eval/**/*.ts",
+    "packages/agents/src/**/*.ts"
+  ]
 }
