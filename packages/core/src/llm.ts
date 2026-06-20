@@ -178,6 +178,36 @@ export async function judgeDuplicate(labelA: string, labelB: string): Promise<bo
   return decision.includes("MATCH") && !decision.includes("DISTINCT");
 }
 
+/**
+ * General-purpose chat completion on the JUDGE lane (minimax/Ollama) — NOT the rate-limited NVIDIA
+ * extraction lane. Used for community summaries and query routing (reasoning tasks that shouldn't
+ * compete with extraction). Returns the trimmed text, or "" on any failure (callers fail safe).
+ */
+export async function chatComplete(
+  system: string,
+  user: string,
+  opts: { temperature?: number; maxTokens?: number } = {}
+): Promise<string> {
+  try {
+    const res = await withRetry("chatComplete", () =>
+      judgeClient.chat.completions.create({
+        model: config.judgeModel,
+        messages: [
+          { role: "system", content: system },
+          { role: "user", content: user },
+        ],
+        temperature: opts.temperature ?? 0.2,
+        max_tokens: opts.maxTokens ?? 512,
+        stream: false,
+      })
+    );
+    return res.choices[0]?.message?.content?.trim() ?? "";
+  } catch (err) {
+    log.warn("chatComplete failed", { err: (err as Error).message });
+    return "";
+  }
+}
+
 export interface SupersessionContext {
   sourceLabel: string;
   type: string;

@@ -82,6 +82,12 @@ export const config = {
   ingestIntervalMs: envInt("LATTICE_INGEST_INTERVAL_MS", 5_000),
   healIntervalMs: envInt("LATTICE_HEAL_INTERVAL_MS", 60_000),
   heartbeatStaleMs: envInt("LATTICE_HEARTBEAT_STALE_MS", 5 * 60_000),
+  // Global sensemaking: how often to recompute community summaries (low cadence — it's an LLM sweep).
+  communityIntervalMs: envInt("LATTICE_COMMUNITY_INTERVAL_MS", 60 * 60_000),
+  // Only summarize communities with at least this many members (singletons aren't a "theme").
+  communityMinSize: envInt("LATTICE_COMMUNITY_MIN_SIZE", 3),
+  // Max communities to summarize per sweep (cost guard).
+  communityBudgetPerSweep: envInt("LATTICE_COMMUNITY_BUDGET_PER_SWEEP", 25),
 
   // --- Ingestion durability ---
   maxIngestAttempts: envInt("LATTICE_MAX_INGEST_ATTEMPTS", 3),
@@ -132,6 +138,8 @@ export const config = {
   qdrantCollection: envStr("LATTICE_QDRANT_COLLECTION", "lattice_chunks"),
   // Agents' own episodic memory lives in a SEPARATE collection (isolated from the world RAG + brain).
   agentMemoryCollection: envStr("LATTICE_AGENT_MEMORY_COLLECTION", "lattice_agent_memory"),
+  // Global sensemaking: community summaries live in their own collection (routed to for "global" queries).
+  communitiesCollection: envStr("LATTICE_COMMUNITIES_COLLECTION", "lattice_communities"),
   embeddingDim: envInt("LATTICE_EMBEDDING_DIM", 1024), // nv-embedqa-e5-v5 = 1024
   // Smaller chunks keep a buried single-sentence fact from being averaged away inside a large,
   // filler-heavy chunk (the benchmark's needle failed at 2400 because one vector summarized ~2400
@@ -142,6 +150,10 @@ export const config = {
   retrieveTopK: envInt("LATTICE_RETRIEVE_TOPK", 6),
   // Minimum cosine score for a passage to count as relevant (drops junk on weak matches).
   retrieveMinScore: envFloat("LATTICE_RETRIEVE_MIN_SCORE", 0.4),
+  // Multi-hop GraphRAG: how many hops out from the seed entities to assemble a connected subgraph
+  // (1 = the old behavior), and a hard cap on collected nodes so a hub can't explode the context.
+  retrieveHops: envInt("LATTICE_RETRIEVE_HOPS", 2),
+  retrieveMaxNodes: envInt("LATTICE_RETRIEVE_MAX_NODES", 60),
   // How the brain decides what to deeply study: 'hybrid' (heuristic first; LLM only on borderline —
   // the cheap default), 'llm' (judge gate on every doc), 'heuristic' (length/keywords, zero LLM),
   // 'all' (study everything), or 'off' (RAG only, no auto brain extraction).

@@ -1,0 +1,168 @@
+/**
+ * The answer layer — "ask the brain, get an answer."
+ *
+ * This is the missing half of the loop: the rest of the system stores, heals, and RETRIEVES; this turns
+ * retrieved knowledge into a written, CITED, CONFIDENCE-SCORED answer. It reuses everything already
+ * built — query routing (local/global), multi-hop retrieval, provenance, per-fact confidence, and
+ * community summaries — and synthesizes on the JUDGE lane (off the rate-limited extraction lane).
+ *
+ * Grounding is strict: the model may use only the supplied sources/facts, must cite them as [n], must
+ * never use facts marked retired, and must say so when the material doesn't answer the question.
+ */
+
+import { retrieve } from "./rag/retrieve.js";
+import { routeQuery, retrieveGlobal, type QueryMode } from "./sensemaking.js";
+import { chatComplete } from "./llm.js";
+import { confidenceLabel } from "./confidence.js";
+import { config } from "./config.js";
+
+export interface Citation {
+  n: number;
+  kind: "passage" | "community";
+  sourceClass?: string;
+  sourceRef?: string;
+  docId?: string;
+  confidence?: number;
+  snippet: string;
+}
+
+export interface Answer {
+  question: string;
+  mode: QueryMode;
+  answer: string;
+  confidence: number;
+  confidenceLabel: "high" | "medium" | "low";
+  citations: Citation[];
+  usedGraph: boolean;
+}
+
+/**
+ * Blend a set of evidence items into one 0..1 confidence: a relevance-weighted mean of each item's
+ * confidence (retrieval score is the weight, so more-relevant evidence counts more). Returns 0 when
+ * there's nothing with a confidence — which the caller treats as "not enough information".
+ */
+export function aggregateConfidence(items: Array<{ score?: number; confidence?: number | null }>): number {
+  const valid = items.filter((i) => i.confidence != null);
+  if (valid.length === 0) return 0;
+  let wsum = 0;
+  let csum = 0;
+  for (const it of valid) {
+    const w = it.score != null && it.score > 0 ? it.score : 1;
+    wsum += w;
+    csum += w * (it.confidence as number);
+  }
+  return wsum > 0 ? Math.min(1, csum / wsum) : 0;
+}
+
+function refusal(question: string, mode: QueryMode): Answer {
+  return {
+    question,
+    mode,
+    answer: "I don't have enough information in the company brain to answer that.",
+    confidence: 0,
+    confidenceLabel: "low",
+    citations: [],
+    usedGraph: false,
+  };
+}
+
+const SYSTEM_LOCAL =
+  "You are the company brain. Answer the QUESTION using ONLY the SOURCES and KNOWN FACTS provided. " +
+  "Cite the sources you use inline as [n]. Use only CURRENT facts — never use a fact marked retired. " +
+  "If the provided material does not answer the question, say you don't have that information. " +
+  "Be concise (2-4 sentences).";
+
+const SYSTEM_GLOBAL =
+  "You are the company brain. Answer this high-level QUESTION using ONLY the THEME SUMMARIES provided. " +
+  "Cite the themes you use inline as [n]. If they don't cover the question, say so. Be concise.";
+
+async function answerLocal(question: string, mode: QueryMode, k: number): Promise<Answer> {
+  const r = await retrieve(question, k);
+  if (r.passages.length === 0 && r.context.entities.length === 0) return refusal(question, mode);
+
+  const citations: Citation[] = r.passages.map((p, i) => ({
+    n: i + 1,
+    kind: "passage",
+    sourceClass: p.sourceClass,
+    sourceRef: p.sourceRef,
+    docId: p.docId,
+    confidence: p.confidence,
+    snippet: p.text.slice(0, 200),
+  }));
+
+  const sourcesBlock =
+    r.passages.map((p, i) => `[${i + 1}] (${p.sourceClass ?? "?"} · ${p.sourceRef ?? p.docId}) ${p.text}`).join("\n\n") ||
+    "(no passages)";
+  const factsBlock =
+    r.context.relationships
+      .map((rel) => `- ${rel.source} -[${rel.type}]-> ${rel.target}${rel.active ? "" : " (RETIRED — no longer true)"}`)
+      .join("\n") || "(no graph facts)";
+
+  const answer = await chatComplete(
+    SYSTEM_LOCAL,
+    `QUESTION: ${question}\n\nSOURCES:\n${sourcesBlock}\n\nKNOWN FACTS (knowledge graph):\n${factsBlock}`,
+    { temperature: 0.2, maxTokens: 400 }
+  );
+
+  // Confidence from the cited evidence (relevance-weighted); fall back to graph-entity confidence.
+  const evidence = r.passages.length
+    ? r.passages.map((p) => ({ score: p.score, confidence: p.confidence }))
+    : r.context.entities.map((e) => ({ confidence: e.confidence }));
+  const confidence = aggregateConfidence(evidence);
+
+  return {
+    question,
+    mode,
+    answer: answer || "(the brain could not generate an answer from the retrieved material)",
+    confidence,
+    confidenceLabel: confidenceLabel(confidence),
+    citations,
+    usedGraph: r.usedGraph,
+  };
+}
+
+async function answerGlobal(question: string, k: number): Promise<Answer> {
+  const comms = await retrieveGlobal(question, k);
+  if (comms.length === 0) return refusal(question, "global");
+
+  const citations: Citation[] = comms.map((c, i) => ({
+    n: i + 1,
+    kind: "community",
+    confidence: c.score,
+    snippet: c.summary.slice(0, 200),
+  }));
+  const block = comms.map((c, i) => `[${i + 1}] (theme, ${c.size} entities) ${c.summary}`).join("\n\n");
+
+  const answer = await chatComplete(SYSTEM_GLOBAL, `QUESTION: ${question}\n\nTHEME SUMMARIES:\n${block}`, {
+    temperature: 0.2,
+    maxTokens: 400,
+  });
+
+  // Community summaries are derived; use the retrieval score as a confidence proxy.
+  const confidence = aggregateConfidence(comms.map((c) => ({ score: c.score, confidence: c.score })));
+
+  return {
+    question,
+    mode: "global",
+    answer: answer || "(the brain could not generate an answer from the theme summaries)",
+    confidence,
+    confidenceLabel: confidenceLabel(confidence),
+    citations,
+    usedGraph: true,
+  };
+}
+
+/**
+ * Ask the brain a question and get a grounded, cited, confidence-scored answer. Routes the question
+ * (override with opts.mode) and synthesizes from the appropriate retrieval strategy.
+ */
+export async function answerQuestion(
+  question: string,
+  opts: { mode?: QueryMode; k?: number } = {}
+): Promise<Answer> {
+  const q = question.trim();
+  if (!q) return refusal(question, "local");
+  const k = opts.k ?? config.retrieveTopK;
+  const mode = opts.mode ?? (await routeQuery(q));
+  return mode === "global" ? answerGlobal(q, k) : answerLocal(q, mode, k);
+}

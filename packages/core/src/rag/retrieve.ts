@@ -1,11 +1,14 @@
 /**
  * Hybrid retrieval (GraphRAG): find the closest passages, then enrich with the brain's surrounding
- * context — the people/systems/decisions connected to whatever those passages mention. If the brain
- * has no context for them, gracefully return passages only.
+ * context — a bounded MULTI-HOP connected subgraph around whatever those passages mention, so the brain
+ * can answer relational questions ("which accounts are affected by the SOP Priya's team changed?") that
+ * a single-hop lookup can't. Every entity/edge carries a confidence score. Degrades gracefully: if the
+ * brain has no context, return passages only.
  */
 
 import { search, SearchHit } from "./vectorstore.js";
 import { withSession } from "../db.js";
+import { computeConfidence } from "../confidence.js";
 import { config } from "../config.js";
 import { createLogger } from "../logger.js";
 
@@ -15,6 +18,10 @@ export interface ContextEntity {
   id: string;
   type: string;
   label: string;
+  corroboration: number;
+  confidence: number;
+  /** Hop distance from the seed entities (0 = a seed, 1 = neighbour, …). */
+  hops: number;
 }
 export interface ContextEdge {
   source: string;
@@ -22,6 +29,8 @@ export interface ContextEdge {
   type: string;
   description: string | null;
   active: boolean;
+  corroboration: number;
+  confidence: number;
 }
 export interface RetrievalResult {
   passages: Array<{
@@ -33,67 +42,125 @@ export interface RetrievalResult {
     sourceClass?: string;
     sourceAuthority?: number;
     sourceRef?: string;
+    confidence?: number;
   }>;
   context: { entities: ContextEntity[]; relationships: ContextEdge[] };
   usedGraph: boolean;
 }
 
-/** Pull a 1-hop active neighborhood around the given entity ids from the brain. */
-async function graphContext(entityIds: string[]): Promise<{ entities: ContextEntity[]; relationships: ContextEdge[] }> {
-  if (entityIds.length === 0) return { entities: [], relationships: [] };
+/**
+ * Bounded BFS out from the seed entities, then the induced subgraph among everything collected.
+ * Runs one Cypher per hop (neighbours of the current frontier), dedups, and stops at `maxNodes` — so a
+ * highly-connected hub can never blow up the context window.
+ */
+async function graphContextMultiHop(
+  seedIds: string[],
+  hops: number,
+  maxNodes: number
+): Promise<{ entities: ContextEntity[]; relationships: ContextEdge[] }> {
+  if (seedIds.length === 0) return { entities: [], relationships: [] };
+
   return withSession(async (session) => {
-    const res = await session.run(
-      `
-      MATCH (n:LatticeNode) WHERE n.id IN $ids AND coalesce(n.status,'active') = 'active'
-      OPTIONAL MATCH (n)-[r:CONNECTION]-(m:LatticeNode)
-      WHERE coalesce(m.status,'active') = 'active'
-      RETURN n.id AS nId, n.type AS nType, n.label AS nLabel,
-             m.id AS mId, m.type AS mType, m.label AS mLabel,
-             startNode(r).id AS rSrc, endNode(r).id AS rDst, r.type AS rType,
-             r.description AS rDesc, r.valid_to AS rValidTo
-      `,
-      { ids: entityIds }
-    );
+    // hopOf: id -> shortest hop distance from a seed.
+    const hopOf = new Map<string, number>();
+    for (const id of seedIds) hopOf.set(id, 0);
+    let frontier = [...new Set(seedIds)];
 
-    const entities = new Map<string, ContextEntity>();
-    const relationships: ContextEdge[] = [];
-    const seenEdge = new Set<string>();
-
-    for (const rec of res.records) {
-      const nId = rec.get("nId");
-      if (nId) entities.set(nId, { id: nId, type: rec.get("nType"), label: rec.get("nLabel") });
-      const mId = rec.get("mId");
-      if (mId) entities.set(mId, { id: mId, type: rec.get("mType"), label: rec.get("mLabel") });
-
-      const rType = rec.get("rType");
-      if (rType) {
-        const src = rec.get("rSrc");
-        const dst = rec.get("rDst");
-        const key = `${src}|${rType}|${dst}`;
-        if (!seenEdge.has(key)) {
-          seenEdge.add(key);
-          relationships.push({
-            source: src,
-            target: dst,
-            type: rType,
-            description: rec.get("rDesc") ?? null,
-            active: rec.get("rValidTo") === config.validToInfinity,
-          });
+    for (let hop = 1; hop <= hops && hopOf.size < maxNodes; hop++) {
+      const res = await session.run(
+        `
+        MATCH (n:LatticeNode)-[r:CONNECTION]-(m:LatticeNode)
+        WHERE n.id IN $frontier AND coalesce(m.status,'active') = 'active'
+        RETURN DISTINCT m.id AS id
+        `,
+        { frontier }
+      );
+      const next: string[] = [];
+      for (const rec of res.records) {
+        const id = rec.get("id");
+        if (id && !hopOf.has(id)) {
+          if (hopOf.size >= maxNodes) break;
+          hopOf.set(id, hop);
+          next.push(id);
         }
       }
+      if (next.length === 0) break;
+      frontier = next;
     }
-    return { entities: [...entities.values()], relationships };
+
+    const ids = [...hopOf.keys()];
+
+    // Node details for everything collected (active only).
+    const nodesRes = await session.run(
+      `
+      MATCH (n:LatticeNode)
+      WHERE n.id IN $ids AND coalesce(n.status,'active') = 'active'
+      RETURN n.id AS id, n.type AS type, n.label AS label,
+             n.source_authority AS authority, coalesce(n.corroboration, 0) AS corroboration
+      `,
+      { ids }
+    );
+    const entities: ContextEntity[] = nodesRes.records.map((rec) => {
+      const authority = rec.get("authority") != null ? Number(rec.get("authority")) : null;
+      const corroboration = Number(rec.get("corroboration") ?? 0);
+      const id = rec.get("id");
+      return {
+        id,
+        type: rec.get("type"),
+        label: rec.get("label"),
+        corroboration,
+        confidence: computeConfidence({ sourceAuthority: authority, corroboration }),
+        hops: hopOf.get(id) ?? 0,
+      };
+    });
+
+    // Induced subgraph: edges whose BOTH endpoints are in the collected set.
+    const edgesRes = await session.run(
+      `
+      MATCH (a:LatticeNode)-[r:CONNECTION]->(b:LatticeNode)
+      WHERE a.id IN $ids AND b.id IN $ids
+      RETURN a.id AS source, b.id AS target, r.type AS type, r.description AS description,
+             r.valid_to AS validTo, r.source_authority AS authority,
+             coalesce(r.corroboration, 0) AS corroboration
+      `,
+      { ids }
+    );
+    const relationships: ContextEdge[] = [];
+    const seenEdge = new Set<string>();
+    for (const rec of edgesRes.records) {
+      const source = rec.get("source");
+      const target = rec.get("target");
+      const type = rec.get("type");
+      const key = `${source}|${type}|${target}`;
+      if (seenEdge.has(key)) continue;
+      seenEdge.add(key);
+      const authority = rec.get("authority") != null ? Number(rec.get("authority")) : null;
+      const corroboration = Number(rec.get("corroboration") ?? 0);
+      relationships.push({
+        source,
+        target,
+        type,
+        description: rec.get("description") ?? null,
+        active: rec.get("validTo") === config.validToInfinity,
+        corroboration,
+        confidence: computeConfidence({ sourceAuthority: authority, corroboration }),
+      });
+    }
+
+    return { entities, relationships };
   });
 }
 
-/** Retrieve passages for a question, enriched with brain context when available. */
+/** Retrieve passages for a question, enriched with a bounded multi-hop brain subgraph when available. */
 export async function retrieve(question: string, k = config.retrieveTopK): Promise<RetrievalResult> {
   const hits: SearchHit[] = await search(question, k);
 
   const entityIds = [...new Set(hits.flatMap((h) => h.entityIds))];
   let context = { entities: [] as ContextEntity[], relationships: [] as ContextEdge[] };
   try {
-    if (entityIds.length > 0) context = await graphContext(entityIds);
+    if (entityIds.length > 0) {
+      context = await graphContextMultiHop(entityIds, config.retrieveHops, config.retrieveMaxNodes);
+    }
   } catch (err) {
     log.warn("graph enrichment failed; returning passages only", { err: (err as Error).message });
   }
@@ -108,6 +175,7 @@ export async function retrieve(question: string, k = config.retrieveTopK): Promi
       sourceClass: h.sourceClass,
       sourceAuthority: h.sourceAuthority,
       sourceRef: h.sourceRef,
+      confidence: computeConfidence({ sourceAuthority: h.sourceAuthority }),
     })),
     context,
     usedGraph: context.entities.length > 0,

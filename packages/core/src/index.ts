@@ -39,6 +39,20 @@ export { isImportant, heuristic, hasFactKeyword } from "./rag/importance.js";
 export { summarizeForExtraction } from "./rag/summarize.js";
 export { retrieve } from "./rag/retrieve.js";
 export type { RetrievalResult } from "./rag/retrieve.js";
+export { computeConfidence, confidenceLabel } from "./confidence.js";
+export type { ConfidenceInput } from "./confidence.js";
+export {
+  detectCommunities,
+  runCommunitySummaries,
+  routeQuery,
+  retrieveGlobal,
+  ensureCommunities,
+  resetCommunities,
+  communityCount,
+} from "./sensemaking.js";
+export type { QueryMode, CommunitySummary } from "./sensemaking.js";
+export { answerQuestion, aggregateConfidence } from "./answer.js";
+export type { Answer, Citation } from "./answer.js";
 export {
   ensureAgentMemory,
   resetAgentMemory,

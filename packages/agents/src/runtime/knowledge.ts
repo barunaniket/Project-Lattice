@@ -10,14 +10,18 @@ export function loadSkill(skillDir: string): string {
   return readFileSync(file, "utf8");
 }
 
-/** Render the brain's retrieval result into prompt context, carrying provenance for citations. */
+const pct = (c: number | undefined): string => (c == null ? "" : ` ~${Math.round(c * 100)}%`);
+
+/** Render the brain's retrieval result into prompt context, carrying provenance + confidence. */
 export function formatKnowledge(k: RetrievalResult): string {
   const passages = k.passages
-    .map((p, i) => `[${i + 1}] (${p.sourceClass ?? "?"} · ${p.sourceRef ?? p.docId}) ${p.text}`)
+    .map((p, i) => `[${i + 1}] (${p.sourceClass ?? "?"} · ${p.sourceRef ?? p.docId}${pct(p.confidence)}) ${p.text}`)
     .join("\n\n");
-  const entities = k.context.entities.map((e) => `- ${e.label} (${e.type})`).join("\n");
+  const entities = k.context.entities
+    .map((e) => `- ${e.label} (${e.type}, conf${pct(e.confidence)}${e.corroboration > 1 ? `, ${e.corroboration} sources` : ""})`)
+    .join("\n");
   const rels = k.context.relationships
-    .map((r) => `- ${r.source} -[${r.type}]-> ${r.target}${r.active ? "" : " (retired)"}`)
+    .map((r) => `- ${r.source} -[${r.type}]-> ${r.target}${r.active ? "" : " (retired)"}${pct(r.confidence)}`)
     .join("\n");
   return [
     `PASSAGES (RAG):\n${passages || "(none)"}`,

@@ -14,6 +14,8 @@ import http from "node:http";
 import { Scheduler, Heartbeat } from "./scheduler.js";
 import { getGraphView } from "./graph-view.js";
 import { retrieve } from "./rag/retrieve.js";
+import { routeQuery, retrieveGlobal, runCommunitySummaries, communityCount, type QueryMode } from "./sensemaking.js";
+import { answerQuestion } from "./answer.js";
 import { config } from "./config.js";
 import { createLogger } from "./logger.js";
 
@@ -50,7 +52,10 @@ export function startHealthServer(scheduler: Scheduler): http.Server {
     const heartbeats = scheduler.getHeartbeats();
     const url = new URL(req.url ?? "/", `http://localhost:${config.healthPort}`);
 
-    // Hybrid retrieval: GET /query?q=...&k=6  -> { passages, context } (RAG + brain enrichment).
+    // Hybrid retrieval: GET /query?q=...&k=6&mode=auto|local|global
+    //   local/relational -> { mode, passages, context } (RAG + multi-hop brain enrichment)
+    //   global           -> { mode, communities }       (community summaries, the "themes" view)
+    //   auto (default)   -> the router picks the mode for the question.
     if (url.pathname === "/query") {
       const q = url.searchParams.get("q") ?? "";
       if (q.trim() === "") {
@@ -58,11 +63,50 @@ export function startHealthServer(scheduler: Scheduler): http.Server {
         return;
       }
       const k = Number(url.searchParams.get("k")) || config.retrieveTopK;
-      retrieve(q, k)
+      const requested = (url.searchParams.get("mode") ?? "auto").toLowerCase();
+      (async () => {
+        const mode: QueryMode = requested === "auto" ? await routeQuery(q) : (requested as QueryMode);
+        if (mode === "global") {
+          const communities = await retrieveGlobal(q, k);
+          return { mode, communities };
+        }
+        const result = await retrieve(q, k);
+        return { mode, ...result };
+      })()
         .then((result) => sendJson(res, 200, result))
         .catch((err) => {
           log.error("retrieve failed", { err });
           sendJson(res, 500, { error: "retrieve failed", message: (err as Error).message });
+        });
+      return;
+    }
+
+    // GET /ask?q=...&mode=auto|local|global  -> a grounded, cited, confidence-scored answer.
+    if (url.pathname === "/ask") {
+      const q = url.searchParams.get("q") ?? "";
+      if (q.trim() === "") {
+        sendJson(res, 400, { error: "missing query param ?q=" });
+        return;
+      }
+      const requested = (url.searchParams.get("mode") ?? "auto").toLowerCase();
+      const mode = requested === "auto" ? undefined : (requested as QueryMode);
+      const k = Number(url.searchParams.get("k")) || config.retrieveTopK;
+      answerQuestion(q, { mode, k })
+        .then((a) => sendJson(res, 200, a))
+        .catch((err) => {
+          log.error("answer failed", { err });
+          sendJson(res, 500, { error: "answer failed", message: (err as Error).message });
+        });
+      return;
+    }
+
+    // GET /communities -> trigger a fresh community-summary sweep and return the count (manual refresh).
+    if (url.pathname === "/communities") {
+      runCommunitySummaries()
+        .then((summarized) => communityCount().then((total) => sendJson(res, 200, { summarized, total })))
+        .catch((err) => {
+          log.error("community sweep failed", { err });
+          sendJson(res, 500, { error: "community sweep failed", message: (err as Error).message });
         });
       return;
     }
@@ -89,7 +133,10 @@ export function startHealthServer(scheduler: Scheduler): http.Server {
       return;
     }
 
-    sendJson(res, 404, { error: "not found", routes: ["/health", "/metrics", "/graph", "/query?q="] });
+    sendJson(res, 404, {
+      error: "not found",
+      routes: ["/health", "/metrics", "/graph", "/query?q=", "/ask?q=", "/communities"],
+    });
   });
 
   server.listen(config.healthPort, () => {

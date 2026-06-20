@@ -84,14 +84,19 @@ export async function reconcileAndCommitGraph(
         MERGE (n:LatticeNode { id: $id })
         ON CREATE SET n.type = $type, n.label = $label, n.status = 'active',
                       n.created_at = timestamp(), n.last_seen = timestamp(),
-                      n.source_class = $sourceClass, n.source_authority = $sourceAuthority, n.source_ref = $sourceRef
+                      n.source_class = $sourceClass, n.source_authority = $sourceAuthority, n.source_ref = $sourceRef,
+                      n.source_refs = CASE WHEN $sourceRef IS NULL THEN [] ELSE [$sourceRef] END,
+                      n.corroboration = CASE WHEN $sourceRef IS NULL THEN 0 ELSE 1 END
         ON MATCH SET n.last_seen = timestamp(), n.label = $label, n.type = $type,
+                     n.source_refs = CASE WHEN $sourceRef IS NOT NULL AND NOT $sourceRef IN coalesce(n.source_refs, [])
+                                          THEN coalesce(n.source_refs, []) + $sourceRef ELSE coalesce(n.source_refs, []) END,
                      n.source_class = CASE WHEN $sourceAuthority > coalesce(n.source_authority, -1.0)
                                            THEN $sourceClass ELSE n.source_class END,
                      n.source_ref = CASE WHEN $sourceAuthority > coalesce(n.source_authority, -1.0)
                                          THEN $sourceRef ELSE n.source_ref END,
                      n.source_authority = CASE WHEN $sourceAuthority > coalesce(n.source_authority, -1.0)
                                                THEN $sourceAuthority ELSE n.source_authority END
+        SET n.corroboration = size(coalesce(n.source_refs, []))
         RETURN n.embedding_label AS embeddingLabel
         `,
         { id: node.id, type: node.type, label: node.label, sourceClass, sourceAuthority, sourceRef }
@@ -129,9 +134,13 @@ export async function reconcileAndCommitGraph(
                         r.description = $description, r.last_source_doc = $sourceDoc,
                         r.document_date = $documentDate, r.doc_ts = $docTs,
                         r.valid_from = $documentDate, r.valid_to = $validToInfinity,
-                        r.source_class = $sourceClass, r.source_authority = $sourceAuthority, r.source_ref = $sourceRef
+                        r.source_class = $sourceClass, r.source_authority = $sourceAuthority, r.source_ref = $sourceRef,
+                        r.source_refs = CASE WHEN $sourceRef IS NULL THEN [] ELSE [$sourceRef] END,
+                        r.corroboration = CASE WHEN $sourceRef IS NULL THEN 0 ELSE 1 END
           ON MATCH SET r.updated_at = timestamp(), r.description = $description,
                        r.last_source_doc = $sourceDoc,
+                       r.source_refs = CASE WHEN $sourceRef IS NOT NULL AND NOT $sourceRef IN coalesce(r.source_refs, [])
+                                            THEN coalesce(r.source_refs, []) + $sourceRef ELSE coalesce(r.source_refs, []) END,
                        r.document_date = CASE WHEN $docTs > coalesce(r.doc_ts, 0)
                                               THEN $documentDate ELSE r.document_date END,
                        r.doc_ts = CASE WHEN $docTs > coalesce(r.doc_ts, 0)
@@ -142,6 +151,7 @@ export async function reconcileAndCommitGraph(
                                            THEN $sourceRef ELSE r.source_ref END,
                        r.source_authority = CASE WHEN $sourceAuthority > coalesce(r.source_authority, -1.0)
                                                  THEN $sourceAuthority ELSE r.source_authority END
+        SET r.corroboration = size(coalesce(r.source_refs, []))
         `,
         {
           source: edge.source,

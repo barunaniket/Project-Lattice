@@ -8,6 +8,8 @@
 
 import { withSession } from "./db.js";
 import { brainQueueCounts } from "./rag/brain-queue.js";
+import { computeConfidence } from "./confidence.js";
+import { communityCount } from "./sensemaking.js";
 import { config } from "./config.js";
 
 export interface GraphViewNode {
@@ -18,6 +20,8 @@ export interface GraphViewNode {
   mergedInto: string | null;
   sourceClass: string | null;
   sourceAuthority: number | null;
+  corroboration: number; // # of distinct sources that asserted this node
+  confidence: number; // 0..1 trust score (authority + corroboration)
 }
 
 export interface GraphViewEdge {
@@ -30,6 +34,8 @@ export interface GraphViewEdge {
   active: boolean; // valid_to === Infinity sentinel
   sourceClass: string | null;
   sourceAuthority: number | null;
+  corroboration: number;
+  confidence: number;
 }
 
 export interface GraphViewHeal {
@@ -46,6 +52,7 @@ export interface GraphView {
   heals: GraphViewHeal[];
   ingest: { pending: number; processing: number; done: number; failed: number };
   brainQueue: { pending: number; processing: number; done: number; failed: number };
+  communities: number;
   generatedAt: number;
 }
 
@@ -55,26 +62,36 @@ export async function getGraphView(healLimit = 25): Promise<GraphView> {
       MATCH (n:LatticeNode)
       RETURN n.id AS id, n.type AS type, n.label AS label,
              coalesce(n.status, 'active') AS status, n.merged_into AS mergedInto,
-             n.source_class AS sourceClass, n.source_authority AS sourceAuthority
+             n.source_class AS sourceClass, n.source_authority AS sourceAuthority,
+             coalesce(n.corroboration, 0) AS corroboration
     `);
-    const nodes: GraphViewNode[] = nodesRes.records.map((r) => ({
-      id: r.get("id"),
-      type: r.get("type"),
-      label: r.get("label"),
-      status: r.get("status"),
-      mergedInto: r.get("mergedInto") ?? null,
-      sourceClass: r.get("sourceClass") ?? null,
-      sourceAuthority: r.get("sourceAuthority") != null ? Number(r.get("sourceAuthority")) : null,
-    }));
+    const nodes: GraphViewNode[] = nodesRes.records.map((r) => {
+      const sourceAuthority = r.get("sourceAuthority") != null ? Number(r.get("sourceAuthority")) : null;
+      const corroboration = Number(r.get("corroboration") ?? 0);
+      return {
+        id: r.get("id"),
+        type: r.get("type"),
+        label: r.get("label"),
+        status: r.get("status"),
+        mergedInto: r.get("mergedInto") ?? null,
+        sourceClass: r.get("sourceClass") ?? null,
+        sourceAuthority,
+        corroboration,
+        confidence: computeConfidence({ sourceAuthority, corroboration }),
+      };
+    });
 
     const edgesRes = await session.run(`
       MATCH (a:LatticeNode)-[r:CONNECTION]->(b:LatticeNode)
       RETURN a.id AS source, b.id AS target, r.type AS type, r.description AS description,
              r.document_date AS documentDate, r.valid_to AS validTo,
-             r.source_class AS sourceClass, r.source_authority AS sourceAuthority
+             r.source_class AS sourceClass, r.source_authority AS sourceAuthority,
+             coalesce(r.corroboration, 0) AS corroboration
     `);
     const edges: GraphViewEdge[] = edgesRes.records.map((r) => {
       const validTo = r.get("validTo") ?? null;
+      const sourceAuthority = r.get("sourceAuthority") != null ? Number(r.get("sourceAuthority")) : null;
+      const corroboration = Number(r.get("corroboration") ?? 0);
       return {
         source: r.get("source"),
         target: r.get("target"),
@@ -84,7 +101,9 @@ export async function getGraphView(healLimit = 25): Promise<GraphView> {
         validTo,
         active: validTo === config.validToInfinity,
         sourceClass: r.get("sourceClass") ?? null,
-        sourceAuthority: r.get("sourceAuthority") != null ? Number(r.get("sourceAuthority")) : null,
+        sourceAuthority,
+        corroboration,
+        confidence: computeConfidence({ sourceAuthority, corroboration }),
       };
     });
 
@@ -113,6 +132,7 @@ export async function getGraphView(healLimit = 25): Promise<GraphView> {
     }
 
     const brainQueue = await brainQueueCounts();
-    return { nodes, edges, heals, ingest, brainQueue, generatedAt: Date.now() };
+    const communities = await communityCount();
+    return { nodes, edges, heals, ingest, brainQueue, communities, generatedAt: Date.now() };
   });
 }

@@ -22,6 +22,7 @@ import { recoverBrainTasks } from "./rag/brain-queue.js";
 import { runAllHealers } from "./healers/index.js";
 import { startHealthServer } from "./health.js";
 import { ensureCollection } from "./rag/vectorstore.js";
+import { runCommunitySummaries, ensureCommunities } from "./sensemaking.js";
 import { config } from "./config.js";
 import { createLogger } from "./logger.js";
 
@@ -38,6 +39,7 @@ async function main(): Promise<void> {
 
   await initSchema();
   await ensureCollection(); // RAG vector store (no-op/disabled if Qdrant is down)
+  await ensureCommunities(); // community-summaries collection for global sensemaking
   await recoverInFlight(); // re-queue anything stuck 'processing' from a previous crash
   await recoverBrainTasks(); // re-queue async brain tasks stuck from a previous crash
 
@@ -63,6 +65,12 @@ async function main(): Promise<void> {
   // Async brain pass: extract facts from chunks flagged by the bulk backfill path.
   scheduler.startLoop("brain", config.brainDrainIntervalMs, async () => {
     const items = await brainDrainOnce();
+    return { items };
+  });
+
+  // Global sensemaking: low-cadence community detection + summaries (judge lane, off the NVIDIA limit).
+  scheduler.startLoop("communities", config.communityIntervalMs, async () => {
+    const items = await runCommunitySummaries();
     return { items };
   });
 
