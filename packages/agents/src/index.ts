@@ -14,3 +14,8 @@ export { createEmailAgent } from "./email/email-agent.js";
 export { draftOnlyTransport } from "./email/email-transport.js";
 export type { EmailTransport, EmailDraft, EmailDeliveryResult } from "./email/email-transport.js";
 export { loadSkill, formatKnowledge } from "./runtime/knowledge.js";
+export { createSqlAgent } from "./sql/sql-agent.js";
+export type { SqlAgentOptions } from "./sql/sql-agent.js";
+export { SqliteConnector } from "./sql/sqlite-connector.js";
+export { seedSampleDb } from "./sql/seed-sample-db.js";
+export type { DbConnector, TableSchema, ColumnInfo, QueryResult } from "./sql/db-connector.js";

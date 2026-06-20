@@ -11,6 +11,7 @@
     "docx": "^9.0.0",
     "exceljs": "^4.4.0",
     "pptxgenjs": "^3.12.0",
-    "nodemailer": "^6.9.0"
+    "nodemailer": "^6.9.0",
+    "better-sqlite3": "^11.3.0"
   }
 }
