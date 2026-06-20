@@ -16,6 +16,7 @@ import { getGraphView } from "./graph-view.js";
 import { retrieve } from "./rag/retrieve.js";
 import { routeQuery, retrieveGlobal, runCommunitySummaries, communityCount, type QueryMode } from "./sensemaking.js";
 import { answerQuestion } from "./answer.js";
+import { runInsightsPass, listInsights, setInsightStatus, type InsightStatus } from "./insights/insights.js";
 import { config } from "./config.js";
 import { createLogger } from "./logger.js";
 
@@ -100,6 +101,36 @@ export function startHealthServer(scheduler: Scheduler): http.Server {
       return;
     }
 
+    // Insights advisor (read-only proposals).
+    //   GET /insights[?status=open|accepted|dismissed]   -> list
+    //   GET /insights/refresh                            -> run one advisor sweep now
+    //   GET /insights/act?key=...&status=accepted|dismissed -> record the human decision
+    if (url.pathname === "/insights") {
+      const status = url.searchParams.get("status") as InsightStatus | null;
+      listInsights(status ?? undefined)
+        .then((insights) => sendJson(res, 200, { insights }))
+        .catch((err) => sendJson(res, 500, { error: "insights failed", message: (err as Error).message }));
+      return;
+    }
+    if (url.pathname === "/insights/refresh") {
+      runInsightsPass()
+        .then((written) => sendJson(res, 200, { written }))
+        .catch((err) => sendJson(res, 500, { error: "insights refresh failed", message: (err as Error).message }));
+      return;
+    }
+    if (url.pathname === "/insights/act") {
+      const key = url.searchParams.get("key") ?? "";
+      const status = (url.searchParams.get("status") ?? "") as InsightStatus;
+      if (!key || !["open", "accepted", "dismissed"].includes(status)) {
+        sendJson(res, 400, { error: "need ?key=...&status=open|accepted|dismissed" });
+        return;
+      }
+      setInsightStatus(key, status)
+        .then((ok) => sendJson(res, ok ? 200 : 404, { ok, key, status }))
+        .catch((err) => sendJson(res, 500, { error: "insights act failed", message: (err as Error).message }));
+      return;
+    }
+
     // GET /communities -> trigger a fresh community-summary sweep and return the count (manual refresh).
     if (url.pathname === "/communities") {
       runCommunitySummaries()
@@ -135,7 +166,7 @@ export function startHealthServer(scheduler: Scheduler): http.Server {
 
     sendJson(res, 404, {
       error: "not found",
-      routes: ["/health", "/metrics", "/graph", "/query?q=", "/ask?q=", "/communities"],
+      routes: ["/health", "/metrics", "/graph", "/query?q=", "/ask?q=", "/communities", "/insights"],
     });
   });
 

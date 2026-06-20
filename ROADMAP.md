@@ -100,17 +100,10 @@ provenance metadata on every node/edge/chunk, not a partition.**
 Classes **1 and 3 already exist** (bulk backfill = docs, daily stream = comms). The two genuinely new
 adapters are **2 (structured)** and **4 (external)**.
 
-### Cross-cutting: add to provenance NOW (cheap early, painful to retrofit)
-Add to every node/edge/chunk:
-- **`source_class`** — `doc | structured | comms | external`.
-- **`source_authority`** — a trust weight.
-- **`source_ref`** — the specific origin (doc id / channel / CRM object / URL) for citations.
-
-These power three things we need anyway: **conflict resolution** (the healer trusts the SOP over a
-Slack guess), **citations** (trust = show the source's rank), and **permissions/retention** (which
-travel *with* the source).
-**Touches:** `database.ts` (commit), `extractor.ts` (carry through), `rag/vectorstore.ts` (chunk
-payload), `healers/` (authority-weighted conflict resolution in timeline/dedup judges).
+> ✅ **Shipped:** per-fact provenance (`source_class` / `source_authority` / `source_ref`) on every
+> node/edge/chunk, with **best-source-wins** on conflict, plus **corroboration + confidence scoring**.
+> Both existing paths are tagged (docs=bulk, comms=daily). Remaining below: the two new adapters and
+> authority-weighted *healing* (provenance is recorded, but the judges don't yet weigh it).
 
 ### Two non-obvious design calls
 - **Structured (2) must NOT go through the LLM extractor.** It is already structured — map schema →
@@ -123,12 +116,11 @@ payload), `healers/` (authority-weighted conflict resolution in timeline/dedup j
   authority, extra validation, never auto-promoted to a confident fact. **New:** `adapters/external.ts`
   with a quarantine/validation stage. (Ties to the security item in the production-hardening list.)
 
-### Build order
-1. Add `source_class` / `source_authority` / `source_ref` to provenance + tag the existing two paths
-   (docs=bulk, comms=daily). *(Foundational — do first.)*
-2. Authority-weighted conflict resolution in the healers (trust SOP > Slack on contradiction).
-3. **Structured adapter** (schema-map; federation for volatile fields).
-4. **External adapter** (fetch + quarantine + prompt-injection defense).
+### Build order (remaining)
+1. Authority-weighted conflict resolution in the healers (trust SOP > Slack on contradiction) — the
+   provenance is already recorded; this makes the *judges* weigh it.
+2. **Structured adapter** (schema-map; federation for volatile fields).
+3. **External adapter** (fetch + quarantine + prompt-injection defense).
 
 ---
 
@@ -234,14 +226,12 @@ retrieval; a new distillation detector under `healers/` reusing the judge lane; 
 - A conversational "memory flush before compaction" (that's for chat agents; our agents are task agents).
 
 ### Build order
-1. `:AgentRun` episodic write (lowest authority) + recall of recent same-task runs. *(Cheap, immediate
-   value: "have I done this before?")*
-2. `:Lesson` distillation via the healer/judge lane + recall into agent prompts. *(The procedural loop.)*
-3. Action-boundary fields on `:Lesson` (`safe_to_act_when` / `expires_at` / `avoid`).
+1. ✅ **Shipped:** episodic write (lowest authority) + semantic recall of similar past runs into agent
+   prompts, across all six agents (SQL also recalls its past queries). *Note: implemented as a separate
+   **Qdrant vector store** (`lattice_agent_memory`) rather than `:AgentRun` graph nodes — faster
+   semantic recall and physically isolated from the brain.*
+2. **Promotion pipeline** — the periodic *promoter → judge-with-reference → commit* path that lets a
+   genuinely brain-worthy agent memory graduate into the world graph at lowest authority (the deferred
+   design above). Replaces the `:Lesson` distillation step. *(The procedural loop.)*
+3. Action-boundary fields (`safe_to_act_when` / `expires_at` / `avoid`) on promoted memories.
 4. Commitments via the `Scheduler` for timed follow-ups.
-
----
-
-## Also queued (from earlier discussion, not in this doc's scope)
-- RAG **neighbor-expansion retrieval** ("search small, read big") so smaller chunks never return a
-  severed fact — pairs with the `chunkChars=800` change already landed.

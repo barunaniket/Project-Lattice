@@ -88,6 +88,14 @@ export const config = {
   communityMinSize: envInt("LATTICE_COMMUNITY_MIN_SIZE", 3),
   // Max communities to summarize per sweep (cost guard).
   communityBudgetPerSweep: envInt("LATTICE_COMMUNITY_BUDGET_PER_SWEEP", 25),
+  // Insights advisor: low-cadence daemon that detects decision-worthy situations (read-only) and
+  // reasons over them (+ optional external trends) into proposals. Stays on the NVIDIA lane (cheap
+  // because it only calls the LLM on a detected trigger + this per-sweep budget cap).
+  insightsModel: envStr("LATTICE_INSIGHTS_MODEL", ""), // "" -> falls back to extractionModel
+  insightsIntervalMs: envInt("LATTICE_INSIGHTS_INTERVAL_MS", 24 * 60 * 60_000),
+  insightsBudgetPerSweep: envInt("LATTICE_INSIGHTS_BUDGET_PER_SWEEP", 8),
+  insightsSpofThreshold: envInt("LATTICE_INSIGHTS_SPOF_THRESHOLD", 3),
+  insightsExternalEnabled: envBool("LATTICE_INSIGHTS_EXTERNAL", true),
 
   // --- Ingestion durability ---
   maxIngestAttempts: envInt("LATTICE_MAX_INGEST_ATTEMPTS", 3),

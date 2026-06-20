@@ -12,6 +12,7 @@
     "backfill": "tsx --env-file=.env packages/core/src/cli-backfill.ts",
     "reset": "tsx --env-file=.env packages/core/src/cli-reset.ts",
     "ask": "tsx --env-file=.env packages/core/src/cli-ask.ts",
+    "insights": "tsx --env-file=.env packages/core/src/cli-insights.ts",
     "agent:pdf": "tsx --env-file=.env packages/agents/src/cli-pdf.ts",
     "agent:docx": "tsx --env-file=.env packages/agents/src/cli-docx.ts",
     "agent:xlsx": "tsx --env-file=.env packages/agents/src/cli-xlsx.ts",

@@ -54,6 +54,14 @@ export type { QueryMode, CommunitySummary } from "./sensemaking.js";
 export { answerQuestion, aggregateConfidence } from "./answer.js";
 export type { Answer, Citation } from "./answer.js";
 export {
+  runInsightsPass,
+  listInsights,
+  setInsightStatus,
+  insightCount,
+  resetInsights,
+} from "./insights/insights.js";
+export type { Insight, InsightStatus } from "./insights/insights.js";
+export {
   ensureAgentMemory,
   resetAgentMemory,
   recordAgentRun,

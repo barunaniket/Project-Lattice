@@ -10,6 +10,7 @@ import { withSession } from "./db.js";
 import { brainQueueCounts } from "./rag/brain-queue.js";
 import { computeConfidence } from "./confidence.js";
 import { communityCount } from "./sensemaking.js";
+import { insightCount } from "./insights/insights.js";
 import { config } from "./config.js";
 
 export interface GraphViewNode {
@@ -53,6 +54,7 @@ export interface GraphView {
   ingest: { pending: number; processing: number; done: number; failed: number };
   brainQueue: { pending: number; processing: number; done: number; failed: number };
   communities: number;
+  insights: number;
   generatedAt: number;
 }
 
@@ -133,6 +135,7 @@ export async function getGraphView(healLimit = 25): Promise<GraphView> {
 
     const brainQueue = await brainQueueCounts();
     const communities = await communityCount();
-    return { nodes, edges, heals, ingest, brainQueue, communities, generatedAt: Date.now() };
+    const insights = await insightCount();
+    return { nodes, edges, heals, ingest, brainQueue, communities, insights, generatedAt: Date.now() };
   });
 }

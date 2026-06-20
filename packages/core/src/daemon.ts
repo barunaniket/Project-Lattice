@@ -23,6 +23,7 @@ import { runAllHealers } from "./healers/index.js";
 import { startHealthServer } from "./health.js";
 import { ensureCollection } from "./rag/vectorstore.js";
 import { runCommunitySummaries, ensureCommunities } from "./sensemaking.js";
+import { runInsightsPass } from "./insights/insights.js";
 import { config } from "./config.js";
 import { createLogger } from "./logger.js";
 
@@ -71,6 +72,12 @@ async function main(): Promise<void> {
   // Global sensemaking: low-cadence community detection + summaries (judge lane, off the NVIDIA limit).
   scheduler.startLoop("communities", config.communityIntervalMs, async () => {
     const items = await runCommunitySummaries();
+    return { items };
+  });
+
+  // Insights advisor: low-cadence, read-only — detects decision-worthy situations and proposes actions.
+  scheduler.startLoop("insights", config.insightsIntervalMs, async () => {
+    const items = await runInsightsPass();
     return { items };
   });
 

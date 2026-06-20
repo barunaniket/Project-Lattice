@@ -208,6 +208,38 @@ export async function chatComplete(
   }
 }
 
+/**
+ * Reasoning completion on the NVIDIA EXTRACTION lane (the `openai` client). Used by the insights
+ * advisor. Kept on this lane deliberately (user is cost-constrained — no extra provider); it's cheap
+ * because the advisor only calls it on a detected trigger + a per-sweep budget. Returns "" on failure.
+ */
+export async function reasonComplete(
+  system: string,
+  user: string,
+  opts: { temperature?: number; maxTokens?: number } = {}
+): Promise<string> {
+  try {
+    const res = await withRetry("reasonComplete", () =>
+      openai.chat.completions.create({
+        model: config.insightsModel || config.extractionModel,
+        messages: [
+          { role: "system", content: system },
+          { role: "user", content: user },
+        ],
+        temperature: opts.temperature ?? 0.3,
+        max_tokens: opts.maxTokens ?? 600,
+        stream: false,
+        // Disable kimi's chain-of-thought (same flag the extractor uses) unless explicitly enabled.
+        ...(config.extractionThinking ? {} : { chat_template_kwargs: { thinking: false } }),
+      } as unknown as Parameters<typeof openai.chat.completions.create>[0])
+    );
+    return (res as { choices: { message?: { content?: string } }[] }).choices[0]?.message?.content?.trim() ?? "";
+  } catch (err) {
+    log.warn("reasonComplete failed", { err: (err as Error).message });
+    return "";
+  }
+}
+
 export interface SupersessionContext {
   sourceLabel: string;
   type: string;

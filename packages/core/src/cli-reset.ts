@@ -14,6 +14,7 @@ import { initSchema, withSession, closeDriver } from "./db.js";
 import { resetCollection } from "./rag/vectorstore.js";
 import { resetAgentMemory } from "./agent-memory-store.js";
 import { resetCommunities } from "./sensemaking.js";
+import { resetInsights } from "./insights/insights.js";
 import { config } from "./config.js";
 import { createLogger } from "./logger.js";
 
@@ -34,6 +35,7 @@ async function main(): Promise<void> {
   await resetCollection();
   await resetAgentMemory();
   await resetCommunities();
+  await resetInsights();
 
   log.info("reset complete — graph empty, collections recreated", { nodesDeleted: deleted });
   await closeDriver();
