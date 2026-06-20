@@ -8,3 +8,5 @@ export { nodeScriptBuilder, createNodeScriptBuilder } from "./runtime/script-bui
 export type { ScriptBuilder, BuildRequest, NodeScriptBuilderOptions } from "./runtime/script-builder.js";
 export { createPdfAgent } from "./pdf/pdf-agent.js";
 export { createDocxAgent } from "./docx/docx-agent.js";
+export { createXlsxAgent } from "./xlsx/xlsx-agent.js";
+export { createPptxAgent } from "./pptx/pptx-agent.js";
