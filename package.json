@@ -12,6 +12,7 @@
     "backfill": "tsx --env-file=.env packages/core/src/cli-backfill.ts",
     "reset": "tsx --env-file=.env packages/core/src/cli-reset.ts",
     "agent:pdf": "tsx --env-file=.env packages/agents/src/cli-pdf.ts",
+    "agent:docx": "tsx --env-file=.env packages/agents/src/cli-docx.ts",
     "dev:frontend": "vite packages/frontend",
     "test": "vitest run",
     "test:watch": "vitest",
