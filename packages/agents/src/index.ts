@@ -17,5 +17,7 @@ export { loadSkill, formatKnowledge } from "./runtime/knowledge.js";
 export { createSqlAgent } from "./sql/sql-agent.js";
 export type { SqlAgentOptions } from "./sql/sql-agent.js";
 export { SqliteConnector } from "./sql/sqlite-connector.js";
-export { seedSampleDb } from "./sql/seed-sample-db.js";
+export { PostgresConnector } from "./sql/postgres-connector.js";
+export { seedSqlite, seedPostgres } from "./sql/seed-sample-db.js";
+export { sampleData } from "./sql/sample-data.js";
 export type { DbConnector, TableSchema, ColumnInfo, QueryResult } from "./sql/db-connector.js";

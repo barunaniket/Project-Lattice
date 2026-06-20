@@ -30,7 +30,8 @@
     "typescript": "^5.0.0",
     "vitest": "^2.1.0",
     "@types/nodemailer": "^6.4.0",
-    "@types/better-sqlite3": "^7.6.11"
+    "@types/better-sqlite3": "^7.6.11",
+    "@types/pg": "^8.11.10"
   },
   "dependencies": {
     "@google/genai": "^2.8.0",

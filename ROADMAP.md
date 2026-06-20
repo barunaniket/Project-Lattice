@@ -132,6 +132,34 @@ payload), `healers/` (authority-weighted conflict resolution in timeline/dedup j
 
 ---
 
+## SQL agent — query-safety hardening (defense in depth)
+
+The SQL agent queries **real business databases**, so a generated query is the riskiest moment. We
+already have two layers; add a third **verification pass on the SQL *before* it runs**.
+
+**Layers (existing → planned):**
+1. ✅ **Read-only connection** — the engine itself rejects writes (SQLite `readonly`; Postgres
+   `BEGIN TRANSACTION READ ONLY`). The hard backstop.
+2. ✅ **Regex guard** (`sql-guard.ts`) — single statement only, SELECT/CTE only, no write/DDL
+   keywords, enforced row LIMIT.
+3. ⬜ **Pre-execution verification** — after the LLM writes the query, check it before running:
+   - **Static first (cheap):** prefer a real **SQL parser/AST** over regex (regex misses comment
+     tricks, stacked statements, quoted keywords). Allowlist statement type; block `;`/comments/
+     multiple statements; optionally an allowlist of tables/columns the agent may touch.
+   - **Judge if needed (semantic):** for anything the static check can't settle, an LLM **judge**
+     inspects the query for *dangerous-but-read-only* intent the regex can't see — e.g. scraping a
+     PII/`salaries` table, resource-exhausting cross joins, or attempts to circumvent scope. Verdict
+     SAFE/UNSAFE; **fail safe** (reject → don't run → ask to rephrase), and on judge error → reject.
+   - Run the judge on its **own lane** (like the healer judge), not the extraction lane, so it never
+     competes for the 40 RPM.
+
+**Why both:** static parsing is cheap and catches *syntactic* bypass; the judge catches *semantic*
+risk (a perfectly valid SELECT that exfiltrates sensitive data). The read-only connection still
+backstops everything. **Touches:** new `sql/sql-judge.ts` (+ a SQL parser dep), wired into
+`sql-agent.ts` between generation and `runReadOnly`.
+
+---
+
 ## Also queued (from earlier discussion, not in this doc's scope)
 - RAG **neighbor-expansion retrieval** ("search small, read big") so smaller chunks never return a
   severed fact — pairs with the `chunkChars=800` change already landed.

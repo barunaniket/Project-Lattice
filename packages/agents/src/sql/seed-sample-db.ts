@@ -1,87 +1,71 @@
 /**
- * Seed a small sample business SQLite database for testing the SQL agent.
- * Tables: accounts, reps, deals. Deterministic data so answers are verifiable.
- *   npm run agent:sql:seed -- [path.sqlite]   (default agent-output/sample.sqlite)
+ * Seed the sample business database for testing the SQL agent — SQLite (default) or PostgreSQL.
+ *   npm run agent:sql:seed                          -> agent-output/sample.sqlite
+ *   npm run agent:sql:seed -- postgres://u:p@host/db -> seeds that Postgres database
  *
- * Planted facts to verify against: Q2-2024 closed_won deals = 8 (won+lost in Q2 = 11).
+ * Same data either way (from sample-data.ts), so the same questions give the same answers.
  */
 
 import Database from "better-sqlite3";
+import pg from "pg";
 import { existsSync, mkdirSync, rmSync } from "node:fs";
 import { dirname, resolve } from "node:path";
+import { sampleData } from "./sample-data.js";
 
-export function seedSampleDb(path: string): { deals: number } {
+const DDL_SQLITE = `
+  CREATE TABLE accounts (id INTEGER PRIMARY KEY, name TEXT, tier TEXT, industry TEXT);
+  CREATE TABLE reps     (id INTEGER PRIMARY KEY, name TEXT, team TEXT);
+  CREATE TABLE deals    (id INTEGER PRIMARY KEY, name TEXT, account_id INTEGER, rep_id INTEGER,
+                         amount INTEGER, stage TEXT, created_date TEXT, close_date TEXT);
+`;
+
+export function seedSqlite(path: string): { deals: number } {
   const out = resolve(path);
   mkdirSync(dirname(out), { recursive: true });
   if (existsSync(out)) rmSync(out);
   const db = new Database(out);
-
-  db.exec(`
-    CREATE TABLE accounts (id INTEGER PRIMARY KEY, name TEXT, tier TEXT, industry TEXT);
-    CREATE TABLE reps     (id INTEGER PRIMARY KEY, name TEXT, team TEXT);
-    CREATE TABLE deals    (id INTEGER PRIMARY KEY, name TEXT, account_id INTEGER, rep_id INTEGER,
-                           amount INTEGER, stage TEXT, created_date TEXT, close_date TEXT);
-  `);
-
-  const accounts: [number, string, string, string][] = [
-    [1, "Helix Logistics", "Enterprise", "Logistics"],
-    [2, "Meridian Biotech", "Mid-Market", "Healthcare"],
-    [3, "Northwind Robotics", "Enterprise", "Manufacturing"],
-    [4, "Cobalt Payments", "Enterprise", "Fintech"],
-    [5, "Vantage Freight", "Mid-Market", "Logistics"],
-    [6, "Solstice Analytics", "SMB", "Software"],
-  ];
-  const reps: [number, string, string][] = [
-    [1, "Arjun Okonkwo", "West"],
-    [2, "Mara Sato", "East"],
-    [3, "Felix Vidal", "West"],
-    [4, "Noor Haq", "Central"],
-    [5, "Diego Moreau", "East"],
-  ];
+  db.exec(DDL_SQLITE);
+  const { accounts, reps, deals } = sampleData();
   const insA = db.prepare("INSERT INTO accounts VALUES (?,?,?,?)");
-  accounts.forEach((a) => insA.run(...a));
+  accounts.forEach((a) => insA.run(a.id, a.name, a.tier, a.industry));
   const insR = db.prepare("INSERT INTO reps VALUES (?,?,?)");
-  reps.forEach((r) => insR.run(...r));
-
-  const insD = db.prepare(
-    "INSERT INTO deals (name,account_id,rep_id,amount,stage,created_date,close_date) VALUES (?,?,?,?,?,?,?)"
-  );
-  const qMonths: Record<string, string[]> = { Q1: ["01", "02", "03"], Q2: ["04", "05", "06"], Q3: ["07", "08", "09"], Q4: ["10", "11", "12"] };
-  const plan: Record<string, { won: number; lost: number }> = {
-    Q1: { won: 5, lost: 2 },
-    Q2: { won: 8, lost: 3 },
-    Q3: { won: 6, lost: 1 },
-    Q4: { won: 4, lost: 2 },
-  };
-
-  let n = 0;
-  let deals = 0;
-  for (const [q, mix] of Object.entries(plan)) {
-    const months = qMonths[q];
-    const add = (stage: string, count: number) => {
-      for (let i = 0; i < count; i++) {
-        n++;
-        deals++;
-        const month = months[i % 3];
-        const day = String(((i * 7) % 27) + 1).padStart(2, "0");
-        insD.run(`Deal ${q}-${n}`, (n % 6) + 1, (n % 5) + 1, 5000 + n * 1500, stage, `2024-${months[0]}-01`, `2024-${month}-${day}`);
-      }
-    };
-    add("closed_won", mix.won);
-    add("closed_lost", mix.lost);
-  }
-  // open (in-progress) deals have no close_date
-  for (let i = 0; i < 4; i++) {
-    n++;
-    deals++;
-    insD.run(`Open Deal ${n}`, (n % 6) + 1, (n % 5) + 1, 8000 + n * 1000, "open", "2024-05-01", null);
-  }
-
+  reps.forEach((r) => insR.run(r.id, r.name, r.team));
+  const insD = db.prepare("INSERT INTO deals (name,account_id,rep_id,amount,stage,created_date,close_date) VALUES (?,?,?,?,?,?,?)");
+  deals.forEach((d) => insD.run(d.name, d.account_id, d.rep_id, d.amount, d.stage, d.created_date, d.close_date));
   db.close();
-  return { deals };
+  return { deals: deals.length };
+}
+
+export async function seedPostgres(connectionString: string): Promise<{ deals: number }> {
+  const client = new pg.Client({ connectionString });
+  await client.connect();
+  try {
+    await client.query("DROP TABLE IF EXISTS deals; DROP TABLE IF EXISTS accounts; DROP TABLE IF EXISTS reps;");
+    await client.query(`
+      CREATE TABLE accounts (id INT PRIMARY KEY, name TEXT, tier TEXT, industry TEXT);
+      CREATE TABLE reps     (id INT PRIMARY KEY, name TEXT, team TEXT);
+      CREATE TABLE deals    (id SERIAL PRIMARY KEY, name TEXT, account_id INT, rep_id INT,
+                             amount INT, stage TEXT, created_date DATE, close_date DATE);
+    `);
+    const { accounts, reps, deals } = sampleData();
+    for (const a of accounts) await client.query("INSERT INTO accounts VALUES ($1,$2,$3,$4)", [a.id, a.name, a.tier, a.industry]);
+    for (const r of reps) await client.query("INSERT INTO reps VALUES ($1,$2,$3)", [r.id, r.name, r.team]);
+    for (const d of deals)
+      await client.query("INSERT INTO deals (name,account_id,rep_id,amount,stage,created_date,close_date) VALUES ($1,$2,$3,$4,$5,$6,$7)", [
+        d.name, d.account_id, d.rep_id, d.amount, d.stage, d.created_date, d.close_date,
+      ]);
+    return { deals: deals.length };
+  } finally {
+    await client.end();
+  }
 }
 
 // CLI
-const path = process.argv[2] || "agent-output/sample.sqlite";
-const r = seedSampleDb(path);
-console.error(`[seed] wrote ${path} — ${r.deals} deals + accounts + reps. (Q2-2024 closed_won = 8)`);
+const target = process.argv[2] || "agent-output/sample.sqlite";
+const isPg = /^postgres(ql)?:\/\//i.test(target);
+(isPg ? seedPostgres(target) : Promise.resolve(seedSqlite(target)))
+  .then((r) => console.error(`[seed] ${isPg ? "Postgres" : target} — ${r.deals} deals + accounts + reps. (Q2-2024 closed_won = 8)`))
+  .catch((e) => {
+    console.error("[seed] failed:", e instanceof Error ? e.message : e);
+    process.exit(1);
+  });
