@@ -24,7 +24,16 @@ export interface ContextEdge {
   active: boolean;
 }
 export interface RetrievalResult {
-  passages: Array<{ text: string; score: number; docId: string; source?: string; documentDate?: string }>;
+  passages: Array<{
+    text: string;
+    score: number;
+    docId: string;
+    source?: string;
+    documentDate?: string;
+    sourceClass?: string;
+    sourceAuthority?: number;
+    sourceRef?: string;
+  }>;
   context: { entities: ContextEntity[]; relationships: ContextEdge[] };
   usedGraph: boolean;
 }
@@ -96,6 +105,9 @@ export async function retrieve(question: string, k = config.retrieveTopK): Promi
       docId: h.docId,
       source: h.source,
       documentDate: h.documentDate,
+      sourceClass: h.sourceClass,
+      sourceAuthority: h.sourceAuthority,
+      sourceRef: h.sourceRef,
     })),
     context,
     usedGraph: context.entities.length > 0,

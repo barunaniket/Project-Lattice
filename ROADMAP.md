@@ -79,6 +79,59 @@ a `:ProposedPattern` review queue surfaced in `/metrics` or the frontend.
 2. **#4 (self-growing keywords)** — small, self-contained efficiency win.
 3. **#5 (daily pattern auditor)** — the biggest new capability; grows the detector checklist over time.
 
+---
+
+## Knowledge Sources & Ingestion Adapters
+
+**Principle: separate the *ingestion*, not the *storage*.** Four source classes each need different
+processing — but they feed **ONE unified graph + RAG store**, never four silos. The whole value of a
+brain is the **cross-source links** (a Slack decision → the SOP it outdates → the CRM account it
+affects). Siloing the classes destroys exactly those links. So: **one graph; `source_class` is
+provenance metadata on every node/edge/chunk, not a partition.**
+
+### The four adapters
+| Class | Extraction method | Velocity | Authority | Lifecycle | Maps to today |
+|---|---|---|---|---|---|
+| **1. Docs/wikis** (SOPs, handbooks) | LLM extract + chunk | low / high-signal | **high** (official) | versioned (v2 supersedes v1) | **bulk path** ✅ |
+| **2. Structured** (DB, sheets, CRM) | **schema-map, NOT LLM** | sync/poll | **highest** (system of record) | live/current | **new** |
+| **3. Comms** (Slack/Teams/Gmail/tickets) | LLM extract, batched | high / noisy | **low** (informal) | immutable events | **daily path** ✅ |
+| **4. External** (news, APIs, web) | fetch → filter → extract | streaming | **lowest** (unverified) | ephemeral | **new** |
+
+Classes **1 and 3 already exist** (bulk backfill = docs, daily stream = comms). The two genuinely new
+adapters are **2 (structured)** and **4 (external)**.
+
+### Cross-cutting: add to provenance NOW (cheap early, painful to retrofit)
+Add to every node/edge/chunk:
+- **`source_class`** — `doc | structured | comms | external`.
+- **`source_authority`** — a trust weight.
+- **`source_ref`** — the specific origin (doc id / channel / CRM object / URL) for citations.
+
+These power three things we need anyway: **conflict resolution** (the healer trusts the SOP over a
+Slack guess), **citations** (trust = show the source's rank), and **permissions/retention** (which
+travel *with* the source).
+**Touches:** `database.ts` (commit), `extractor.ts` (carry through), `rag/vectorstore.ts` (chunk
+payload), `healers/` (authority-weighted conflict resolution in timeline/dedup judges).
+
+### Two non-obvious design calls
+- **Structured (2) must NOT go through the LLM extractor.** It is already structured — map schema →
+  graph deterministically (field → edge type); running it through an LLM only adds hallucination risk
+  to clean data. For *volatile* fields (deal stage, inventory), prefer **federation over copying**:
+  the brain holds stable relationships, and queries the source **live** for changing values to avoid
+  sync/staleness. **New:** `adapters/structured.ts` (schema-map) + optional live-federation resolver.
+- **External (4) is the prompt-injection front door.** Untrusted web/news text flowing into the LLM
+  extractor can carry "ignore previous instructions" attacks. Needs **trust quarantine** — lowest
+  authority, extra validation, never auto-promoted to a confident fact. **New:** `adapters/external.ts`
+  with a quarantine/validation stage. (Ties to the security item in the production-hardening list.)
+
+### Build order
+1. Add `source_class` / `source_authority` / `source_ref` to provenance + tag the existing two paths
+   (docs=bulk, comms=daily). *(Foundational — do first.)*
+2. Authority-weighted conflict resolution in the healers (trust SOP > Slack on contradiction).
+3. **Structured adapter** (schema-map; federation for volatile fields).
+4. **External adapter** (fetch + quarantine + prompt-injection defense).
+
+---
+
 ## Also queued (from earlier discussion, not in this doc's scope)
 - RAG **neighbor-expansion retrieval** ("search small, read big") so smaller chunks never return a
   severed fact — pairs with the `chunkChars=800` change already landed.

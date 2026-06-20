@@ -16,6 +16,8 @@ export interface GraphViewNode {
   label: string;
   status: string; // 'active' | 'tombstoned'
   mergedInto: string | null;
+  sourceClass: string | null;
+  sourceAuthority: number | null;
 }
 
 export interface GraphViewEdge {
@@ -26,6 +28,8 @@ export interface GraphViewEdge {
   documentDate: string | null;
   validTo: string | null;
   active: boolean; // valid_to === Infinity sentinel
+  sourceClass: string | null;
+  sourceAuthority: number | null;
 }
 
 export interface GraphViewHeal {
@@ -50,7 +54,8 @@ export async function getGraphView(healLimit = 25): Promise<GraphView> {
     const nodesRes = await session.run(`
       MATCH (n:LatticeNode)
       RETURN n.id AS id, n.type AS type, n.label AS label,
-             coalesce(n.status, 'active') AS status, n.merged_into AS mergedInto
+             coalesce(n.status, 'active') AS status, n.merged_into AS mergedInto,
+             n.source_class AS sourceClass, n.source_authority AS sourceAuthority
     `);
     const nodes: GraphViewNode[] = nodesRes.records.map((r) => ({
       id: r.get("id"),
@@ -58,12 +63,15 @@ export async function getGraphView(healLimit = 25): Promise<GraphView> {
       label: r.get("label"),
       status: r.get("status"),
       mergedInto: r.get("mergedInto") ?? null,
+      sourceClass: r.get("sourceClass") ?? null,
+      sourceAuthority: r.get("sourceAuthority") != null ? Number(r.get("sourceAuthority")) : null,
     }));
 
     const edgesRes = await session.run(`
       MATCH (a:LatticeNode)-[r:CONNECTION]->(b:LatticeNode)
       RETURN a.id AS source, b.id AS target, r.type AS type, r.description AS description,
-             r.document_date AS documentDate, r.valid_to AS validTo
+             r.document_date AS documentDate, r.valid_to AS validTo,
+             r.source_class AS sourceClass, r.source_authority AS sourceAuthority
     `);
     const edges: GraphViewEdge[] = edgesRes.records.map((r) => {
       const validTo = r.get("validTo") ?? null;
@@ -75,6 +83,8 @@ export async function getGraphView(healLimit = 25): Promise<GraphView> {
         documentDate: r.get("documentDate") ?? null,
         validTo,
         active: validTo === config.validToInfinity,
+        sourceClass: r.get("sourceClass") ?? null,
+        sourceAuthority: r.get("sourceAuthority") != null ? Number(r.get("sourceAuthority")) : null,
       };
     });
 

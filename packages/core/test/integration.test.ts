@@ -4,6 +4,8 @@ import { runTimelineHealer } from "../src/healers/timeline.js";
 import { runIntegrityHealer } from "../src/healers/integrity.js";
 import { mergeNodes } from "../src/healers/dedup.js";
 import { revertHeal } from "../src/heal-audit.js";
+import { reconcileAndCommitGraph } from "../src/database.js";
+import { provenanceFor } from "../src/provenance.js";
 
 /**
  * DB-backed tests. Gated behind LATTICE_RUN_DB_TESTS=1 (needs a live throwaway Memgraph).
@@ -155,5 +157,55 @@ describe.skipIf(!runDb)("healers (integration)", () => {
       s.run(`MATCH (n:LatticeNode { id:'test_loop' })-[r:CONNECTION]->(n) RETURN count(r) AS n`)
     );
     expect(Number(restored.records[0].get("n"))).toBe(1);
+  });
+
+  it("provenance: best-source-wins on re-assert (both commit orderings) for nodes AND edges", async () => {
+    // A fragment asserting one node, plus an edge to a second node (so we test edge provenance too).
+    const frag = (id: string): any => ({
+      document_date: "2026-06-01",
+      nodes: [
+        { id, type: "System", label: id },
+        { id: `${id}_t`, type: "System", label: `${id}_t` },
+      ],
+      edges: [{ source: id, target: `${id}_t`, type: "DEPENDS_ON", description: "x" }],
+    });
+
+    // 1. comms (0.4) FIRST, then doc (0.8) -> must UPGRADE to doc/0.8.
+    await reconcileAndCommitGraph(frag("test_bsw_up"), provenanceFor("comms", "chan-1"));
+    await reconcileAndCommitGraph(frag("test_bsw_up"), provenanceFor("doc", "handbook"));
+    // 2. doc (0.8) FIRST, then comms (0.4) -> must NOT downgrade.
+    await reconcileAndCommitGraph(frag("test_bsw_keep"), provenanceFor("doc", "handbook"));
+    await reconcileAndCommitGraph(frag("test_bsw_keep"), provenanceFor("comms", "chan-1"));
+    // 3. comms only -> stays 0.4.
+    await reconcileAndCommitGraph(frag("test_bsw_comms"), provenanceFor("comms", "chan-1"));
+
+    const node = (id: string) =>
+      withSession((s) =>
+        s.run(`MATCH (n:LatticeNode { id: $id }) RETURN n.source_class AS sc, n.source_authority AS sa, n.source_ref AS ref`, { id })
+      );
+    const edge = (id: string) =>
+      withSession((s) =>
+        s.run(`MATCH (:LatticeNode { id: $id })-[r:CONNECTION]->() RETURN r.source_class AS sc, r.source_authority AS sa`, { id })
+      );
+
+    const up = (await node("test_bsw_up")).records[0];
+    const upEdge = (await edge("test_bsw_up")).records[0];
+    const keep = (await node("test_bsw_keep")).records[0];
+    const comms = (await node("test_bsw_comms")).records[0];
+
+    // comms-first then doc -> upgraded (node + edge), and source_ref switched to the doc's.
+    expect(up.get("sc")).toBe("doc");
+    expect(Number(up.get("sa"))).toBeCloseTo(0.8);
+    expect(up.get("ref")).toBe("handbook");
+    expect(upEdge.get("sc")).toBe("doc");
+    expect(Number(upEdge.get("sa"))).toBeCloseTo(0.8);
+
+    // doc-first then comms -> NOT downgraded.
+    expect(keep.get("sc")).toBe("doc");
+    expect(Number(keep.get("sa"))).toBeCloseTo(0.8);
+
+    // comms only -> stays 0.4.
+    expect(comms.get("sc")).toBe("comms");
+    expect(Number(comms.get("sa"))).toBeCloseTo(0.4);
   });
 });

@@ -31,6 +31,10 @@ export interface ChunkRecord {
   documentDate?: string;
   entityIds?: string[];
   brainPass?: boolean; // flagged as fact-bearing -> queued for brain extraction
+  // Knowledge-source provenance (doc | structured | comms | external) + trust weight + origin ref.
+  sourceClass?: string;
+  sourceAuthority?: number;
+  sourceRef?: string;
 }
 
 export interface SearchHit {
@@ -42,6 +46,9 @@ export interface SearchHit {
   entityIds: string[];
   source?: string;
   documentDate?: string;
+  sourceClass?: string;
+  sourceAuthority?: number;
+  sourceRef?: string;
 }
 
 /** Deterministic UUID per (doc, chunk) so re-ingesting a document overwrites rather than duplicates. */
@@ -103,6 +110,9 @@ export async function indexChunks(records: ChunkRecord[]): Promise<number> {
         document_date: r.documentDate ?? null,
         entity_ids: r.entityIds ?? [],
         brain_pass: r.brainPass ?? false,
+        source_class: r.sourceClass ?? null,
+        source_authority: r.sourceAuthority ?? null,
+        source_ref: r.sourceRef ?? null,
       },
     }));
     await client.upsert(config.qdrantCollection, { wait: true, points });
@@ -199,6 +209,9 @@ export async function search(query: string, k = config.retrieveTopK): Promise<Se
         entityIds: (payload.entity_ids as string[]) ?? [],
         source: (payload.source as string) ?? undefined,
         documentDate: (payload.document_date as string) ?? undefined,
+        sourceClass: (payload.source_class as string) ?? undefined,
+        sourceAuthority: (payload.source_authority as number) ?? undefined,
+        sourceRef: (payload.source_ref as string) ?? undefined,
       };
     });
   } catch (err) {

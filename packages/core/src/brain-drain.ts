@@ -17,6 +17,7 @@ import {
   markBrainTaskDone,
   markBrainTaskFailureOrRetry,
 } from "./rag/brain-queue.js";
+import { provenanceFor, SourceClass } from "./provenance.js";
 import { createLogger } from "./logger.js";
 
 const log = createLogger("brain-drain");
@@ -34,7 +35,8 @@ async function processBrainTask(task: BrainTask): Promise<void> {
     const fragment = await streamAndExtractGraph(text, existing);
     if (task.documentDate) fragment.document_date = task.documentDate;
 
-    await graphMutationLock.runExclusive(() => reconcileAndCommitGraph(fragment, task.docId));
+    const prov = provenanceFor((task.sourceClass as SourceClass) ?? "doc", task.sourceRef ?? task.docId, task.sourceAuthority ?? undefined);
+    await graphMutationLock.runExclusive(() => reconcileAndCommitGraph(fragment, prov));
     await tagChunkEntities(task.docId, [task.chunkIndex], fragment.nodes.map((n) => n.id));
 
     await markBrainTaskDone(task.id);

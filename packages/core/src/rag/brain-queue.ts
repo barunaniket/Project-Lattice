@@ -11,6 +11,7 @@
 import { createHash } from "node:crypto";
 import { withSession } from "../db.js";
 import { config } from "../config.js";
+import { Provenance } from "../provenance.js";
 import { createLogger } from "../logger.js";
 
 const log = createLogger("rag:brain-queue");
@@ -25,16 +26,34 @@ export interface BrainTask {
   chunkIndex: number;
   documentDate: string | null;
   attempts: number;
+  sourceClass: string | null;
+  sourceAuthority: number | null;
+  sourceRef: string | null;
 }
 
-/** Idempotently enqueue a chunk for brain extraction. */
-export async function enqueueBrainTask(docId: string, chunkIndex: number, documentDate?: string): Promise<void> {
+/** Idempotently enqueue a chunk for brain extraction (carrying its source provenance). */
+export async function enqueueBrainTask(
+  docId: string,
+  chunkIndex: number,
+  documentDate?: string,
+  provenance?: Provenance
+): Promise<void> {
   await withSession((s) =>
     s.run(
       `MERGE (t:BrainTask { id: $id })
        ON CREATE SET t.doc_id = $docId, t.chunk_index = $chunkIndex, t.document_date = $documentDate,
+                     t.source_class = $sourceClass, t.source_authority = $sourceAuthority, t.source_ref = $sourceRef,
                      t.status = 'pending', t.attempts = 0, t.created_at = $now, t.next_attempt_at = 0`,
-      { id: taskId(docId, chunkIndex), docId, chunkIndex, documentDate: documentDate ?? null, now: Date.now() }
+      {
+        id: taskId(docId, chunkIndex),
+        docId,
+        chunkIndex,
+        documentDate: documentDate ?? null,
+        sourceClass: provenance?.sourceClass ?? null,
+        sourceAuthority: provenance?.sourceAuthority ?? null,
+        sourceRef: provenance?.sourceRef ?? null,
+        now: Date.now(),
+      }
     )
   );
 }
@@ -49,7 +68,8 @@ export async function claimNextBrainTask(): Promise<BrainTask | null> {
        WITH t ORDER BY t.created_at ASC LIMIT 1
        SET t.status = 'processing', t.claimed_at = $now
        RETURN t.id AS id, t.doc_id AS docId, t.chunk_index AS chunkIndex,
-              t.document_date AS documentDate, t.attempts AS attempts`,
+              t.document_date AS documentDate, t.attempts AS attempts,
+              t.source_class AS sourceClass, t.source_authority AS sourceAuthority, t.source_ref AS sourceRef`,
       { now }
     );
     if (res.records.length === 0) return null;
@@ -60,6 +80,9 @@ export async function claimNextBrainTask(): Promise<BrainTask | null> {
       chunkIndex: Number(r.get("chunkIndex") ?? 0),
       documentDate: r.get("documentDate") ?? null,
       attempts: Number(r.get("attempts") ?? 0),
+      sourceClass: r.get("sourceClass") ?? null,
+      sourceAuthority: r.get("sourceAuthority") != null ? Number(r.get("sourceAuthority")) : null,
+      sourceRef: r.get("sourceRef") ?? null,
     };
   });
 }

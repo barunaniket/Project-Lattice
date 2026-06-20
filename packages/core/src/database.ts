@@ -3,6 +3,7 @@ import { withSession } from "./db.js";
 import { embed } from "./llm.js";
 import { openai } from "./extractor.js";
 import { config } from "./config.js";
+import { Provenance } from "./provenance.js";
 import { createLogger } from "./logger.js";
 
 const log = createLogger("database");
@@ -58,10 +59,15 @@ export async function getExistingSystemEntities(): Promise<
  */
 export async function reconcileAndCommitGraph(
   fragment: GraphFragment,
-  sourceDoc = "unknown"
+  provenance?: Provenance
 ): Promise<void> {
   const documentDate = fragment.document_date;
   const docTs = docTimestamp(documentDate);
+  // Provenance attached at commit (known from the ingesting path, never extracted by the LLM).
+  const sourceDoc = provenance?.sourceRef ?? "unknown";
+  const sourceClass = provenance?.sourceClass ?? null;
+  const sourceAuthority = provenance?.sourceAuthority ?? null;
+  const sourceRef = provenance?.sourceRef ?? null;
 
   await withSession(async (session) => {
     log.info("reconciling fragment", {
@@ -77,11 +83,18 @@ export async function reconcileAndCommitGraph(
         `
         MERGE (n:LatticeNode { id: $id })
         ON CREATE SET n.type = $type, n.label = $label, n.status = 'active',
-                      n.created_at = timestamp(), n.last_seen = timestamp()
-        ON MATCH SET n.last_seen = timestamp(), n.label = $label, n.type = $type
+                      n.created_at = timestamp(), n.last_seen = timestamp(),
+                      n.source_class = $sourceClass, n.source_authority = $sourceAuthority, n.source_ref = $sourceRef
+        ON MATCH SET n.last_seen = timestamp(), n.label = $label, n.type = $type,
+                     n.source_class = CASE WHEN $sourceAuthority > coalesce(n.source_authority, -1.0)
+                                           THEN $sourceClass ELSE n.source_class END,
+                     n.source_ref = CASE WHEN $sourceAuthority > coalesce(n.source_authority, -1.0)
+                                         THEN $sourceRef ELSE n.source_ref END,
+                     n.source_authority = CASE WHEN $sourceAuthority > coalesce(n.source_authority, -1.0)
+                                               THEN $sourceAuthority ELSE n.source_authority END
         RETURN n.embedding_label AS embeddingLabel
         `,
-        { id: node.id, type: node.type, label: node.label }
+        { id: node.id, type: node.type, label: node.label, sourceClass, sourceAuthority, sourceRef }
       );
 
       const currentEmbeddingLabel = res.records[0]?.get("embeddingLabel") ?? null;
@@ -115,13 +128,20 @@ export async function reconcileAndCommitGraph(
           ON CREATE SET r.created_at = timestamp(), r.updated_at = timestamp(),
                         r.description = $description, r.last_source_doc = $sourceDoc,
                         r.document_date = $documentDate, r.doc_ts = $docTs,
-                        r.valid_from = $documentDate, r.valid_to = $validToInfinity
+                        r.valid_from = $documentDate, r.valid_to = $validToInfinity,
+                        r.source_class = $sourceClass, r.source_authority = $sourceAuthority, r.source_ref = $sourceRef
           ON MATCH SET r.updated_at = timestamp(), r.description = $description,
                        r.last_source_doc = $sourceDoc,
                        r.document_date = CASE WHEN $docTs > coalesce(r.doc_ts, 0)
                                               THEN $documentDate ELSE r.document_date END,
                        r.doc_ts = CASE WHEN $docTs > coalesce(r.doc_ts, 0)
-                                       THEN $docTs ELSE r.doc_ts END
+                                       THEN $docTs ELSE r.doc_ts END,
+                       r.source_class = CASE WHEN $sourceAuthority > coalesce(r.source_authority, -1.0)
+                                             THEN $sourceClass ELSE r.source_class END,
+                       r.source_ref = CASE WHEN $sourceAuthority > coalesce(r.source_authority, -1.0)
+                                           THEN $sourceRef ELSE r.source_ref END,
+                       r.source_authority = CASE WHEN $sourceAuthority > coalesce(r.source_authority, -1.0)
+                                                 THEN $sourceAuthority ELSE r.source_authority END
         `,
         {
           source: edge.source,
@@ -132,6 +152,9 @@ export async function reconcileAndCommitGraph(
           documentDate,
           docTs,
           validToInfinity: config.validToInfinity,
+          sourceClass,
+          sourceAuthority,
+          sourceRef,
         }
       );
     }

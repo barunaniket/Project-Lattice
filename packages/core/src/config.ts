@@ -149,6 +149,17 @@ export const config = {
   // Summarize docs longer than this (chars) before brain extraction (high-signal, cheaper).
   summarizeOverChars: envInt("LATTICE_SUMMARIZE_OVER_CHARS", 6000),
 
+  // --- Knowledge-source provenance ---
+  // Default trust weight (0..1) per source class. Every node/edge/chunk records the class + authority
+  // of the source that asserted it; "best source wins" on conflict (an SOP outranks a Slack guess).
+  // Bulk path defaults to 'doc', daily path to 'comms'.
+  sourceAuthorityDefaults: {
+    structured: envFloat("LATTICE_AUTHORITY_STRUCTURED", 1.0),
+    doc: envFloat("LATTICE_AUTHORITY_DOC", 0.8),
+    comms: envFloat("LATTICE_AUTHORITY_COMMS", 0.4),
+    external: envFloat("LATTICE_AUTHORITY_EXTERNAL", 0.2),
+  } as Record<string, number>,
+
   // --- Sentinels ---
   // Open-ended validity marker for currently-active edges.
   validToInfinity: "Infinity",

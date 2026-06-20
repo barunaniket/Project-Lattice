@@ -19,6 +19,7 @@ import { getExistingSystemEntities, reconcileAndCommitGraph } from "./database.j
 import { chunkText } from "./rag/chunk.js";
 import { indexChunks, setChunkEntities } from "./rag/vectorstore.js";
 import { isImportant } from "./rag/importance.js";
+import { provenanceFor, Provenance, SourceClass } from "./provenance.js";
 import { config } from "./config.js";
 import { createLogger } from "./logger.js";
 
@@ -42,20 +43,35 @@ export interface EnqueueResult {
  * Durably enqueue a document for ingestion. Idempotent on content: enqueuing the same text
  * twice returns the existing id without creating a duplicate or disturbing its status.
  */
-export async function enqueueDocument(text: string, documentDate?: string): Promise<EnqueueResult> {
+export async function enqueueDocument(
+  text: string,
+  documentDate?: string,
+  provenance?: Provenance
+): Promise<EnqueueResult> {
   const id = docId(text);
   const now = Date.now();
+  // Daily stream defaults to 'comms' (informal, low authority) unless the caller specifies otherwise.
+  const prov = provenance ?? provenanceFor("comms", id);
   return withSession(async (session) => {
     const res = await session.run(
       `
       MERGE (d:IngestDoc { id: $id })
       ON CREATE SET d.text = $text, d.document_date = $documentDate, d.status = 'pending',
                     d.attempts = 0, d.created_at = $now, d.next_attempt_at = 0, d.error = null,
+                    d.source_class = $sourceClass, d.source_authority = $sourceAuthority, d.source_ref = $sourceRef,
                     d.was_created = true
       ON MATCH SET d.was_created = false
       RETURN d.was_created AS created
       `,
-      { id, text, documentDate: documentDate ?? todayIso(), now }
+      {
+        id,
+        text,
+        documentDate: documentDate ?? todayIso(),
+        now,
+        sourceClass: prov.sourceClass,
+        sourceAuthority: prov.sourceAuthority,
+        sourceRef: prov.sourceRef,
+      }
     );
     const created = res.records[0]?.get("created") === true;
     log.info(created ? "document enqueued" : "document already queued", { id, created });
@@ -68,7 +84,15 @@ export async function enqueueDocument(text: string, documentDate?: string): Prom
  * `processing` in the same query so a crashed run leaves a recoverable marker.
  * Returns null when nothing is ready.
  */
-async function claimNext(): Promise<{ id: string; text: string; documentDate: string; attempts: number } | null> {
+interface ClaimedDoc {
+  id: string;
+  text: string;
+  documentDate: string;
+  attempts: number;
+  prov: Provenance;
+}
+
+async function claimNext(): Promise<ClaimedDoc | null> {
   const now = Date.now();
   return withSession(async (session) => {
     const res = await session.run(
@@ -77,7 +101,8 @@ async function claimNext(): Promise<{ id: string; text: string; documentDate: st
       WHERE d.status = 'pending' AND coalesce(d.next_attempt_at, 0) <= $now
       WITH d ORDER BY d.created_at ASC LIMIT 1
       SET d.status = 'processing', d.claimed_at = $now
-      RETURN d.id AS id, d.text AS text, d.document_date AS documentDate, d.attempts AS attempts
+      RETURN d.id AS id, d.text AS text, d.document_date AS documentDate, d.attempts AS attempts,
+             d.source_class AS sourceClass, d.source_authority AS sourceAuthority, d.source_ref AS sourceRef
       `,
       { now }
     );
@@ -88,6 +113,11 @@ async function claimNext(): Promise<{ id: string; text: string; documentDate: st
       text: r.get("text"),
       documentDate: r.get("documentDate"),
       attempts: Number(r.get("attempts") ?? 0),
+      prov: provenanceFor(
+        (r.get("sourceClass") as SourceClass) ?? "comms",
+        r.get("sourceRef") ?? r.get("id"),
+        r.get("sourceAuthority") != null ? Number(r.get("sourceAuthority")) : undefined
+      ),
     };
   });
 }
@@ -134,11 +164,19 @@ async function markFailureOrRetry(id: string, attempts: number, err: Error): Pro
  * Important messages are parked as `ready_brain` for the batch-brain loop (STAGE C) to extract in
  * ONE call alongside other same-day messages — instead of one slow extraction call per message.
  */
-async function processIndex(doc: { id: string; text: string; documentDate: string; attempts: number }): Promise<void> {
+async function processIndex(doc: ClaimedDoc): Promise<void> {
   try {
     const chunks = chunkText(doc.text);
     const indexed = await indexChunks(
-      chunks.map((c) => ({ docId: doc.id, chunkIndex: c.index, text: c.text, documentDate: doc.documentDate }))
+      chunks.map((c) => ({
+        docId: doc.id,
+        chunkIndex: c.index,
+        text: c.text,
+        documentDate: doc.documentDate,
+        sourceClass: doc.prov.sourceClass,
+        sourceAuthority: doc.prov.sourceAuthority,
+        sourceRef: doc.prov.sourceRef ?? undefined,
+      }))
     );
 
     if (await isImportant(doc.text)) {
@@ -183,7 +221,7 @@ export async function drainOnce(maxPerTick = 10): Promise<number> {
 // extracts them in ONE call (hybrid flush: dailyBatchSize reached OR oldest waited too long).
 // ---------------------------------------------------------------------------
 
-interface BrainBatchDoc { id: string; text: string; documentDate: string; chunkCount: number; attempts: number }
+interface BrainBatchDoc { id: string; text: string; documentDate: string; chunkCount: number; attempts: number; prov: Provenance }
 
 /**
  * Decide whether a batch is ready and, if so, claim it. Picks the document_date of the OLDEST
@@ -219,7 +257,8 @@ async function claimBrainBatch(): Promise<BrainBatchDoc[]> {
        WITH d ORDER BY d.created_at ASC LIMIT ${limit}
        SET d.status = 'processing_brain', d.claimed_at = $now
        RETURN d.id AS id, d.text AS text, d.document_date AS documentDate,
-              d.chunk_count AS chunkCount, d.attempts AS attempts`,
+              d.chunk_count AS chunkCount, d.attempts AS attempts,
+              d.source_class AS sourceClass, d.source_authority AS sourceAuthority, d.source_ref AS sourceRef`,
       { date, now }
     );
     return res.records.map((r) => ({
@@ -228,6 +267,11 @@ async function claimBrainBatch(): Promise<BrainBatchDoc[]> {
       documentDate: r.get("documentDate"),
       chunkCount: Number(r.get("chunkCount") ?? 0),
       attempts: Number(r.get("attempts") ?? 0),
+      prov: provenanceFor(
+        (r.get("sourceClass") as SourceClass) ?? "comms",
+        r.get("sourceRef") ?? r.get("id"),
+        r.get("sourceAuthority") != null ? Number(r.get("sourceAuthority")) : undefined
+      ),
     }));
   });
 }
@@ -266,7 +310,8 @@ export async function drainBrainBatchOnce(): Promise<number> {
     const fragment = await streamAndExtractGraph(combined, existing);
     fragment.document_date = batch[0].documentDate; // whole batch shares one date
 
-    await graphMutationLock.runExclusive(() => reconcileAndCommitGraph(fragment, `batch_${batch[0].id}`));
+    // All daily-batch docs share one source class; attribute the batch's facts to its provenance.
+    await graphMutationLock.runExclusive(() => reconcileAndCommitGraph(fragment, batch[0].prov));
 
     // Bridge: link each message's chunks to the batch's entities (coarse — same-day related msgs).
     const entityIds = fragment.nodes.map((n) => n.id);

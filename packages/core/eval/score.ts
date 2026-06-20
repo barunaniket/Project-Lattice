@@ -20,6 +20,7 @@ import { dirname, join } from "node:path";
 import { withSession, initSchema, closeDriver } from "../src/db.js";
 import { streamAndExtractGraph, GraphFragment } from "../src/extractor.js";
 import { getExistingSystemEntities, reconcileAndCommitGraph } from "../src/database.js";
+import { provenanceFor } from "../src/provenance.js";
 import { runAllHealers } from "../src/healers/index.js";
 
 interface Entity { types: string[]; aliases: string[] }
@@ -92,7 +93,7 @@ async function main(): Promise<void> {
     const frag = await streamAndExtractGraph(doc.text, existing);
     frag.document_date = doc.date;
     fragments[doc.id] = frag;
-    await reconcileAndCommitGraph(frag, doc.id);
+    await reconcileAndCommitGraph(frag, provenanceFor("doc", doc.id));
   }
   process.stderr.write("\n[eval] running healers...\n");
   const heal = await runAllHealers();

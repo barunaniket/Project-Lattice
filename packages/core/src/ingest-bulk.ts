@@ -11,6 +11,7 @@ import { chunkText } from "./rag/chunk.js";
 import { indexChunks, ChunkRecord } from "./rag/vectorstore.js";
 import { flagFactChunks } from "./rag/flag.js";
 import { enqueueBrainTask } from "./rag/brain-queue.js";
+import { provenanceFor, SourceClass } from "./provenance.js";
 import { createLogger } from "./logger.js";
 
 const log = createLogger("ingest-bulk");
@@ -23,6 +24,10 @@ export interface BulkDoc {
   channel?: string;
   /** Optional stable id; defaults to a content hash (idempotent re-runs). */
   id?: string;
+  // Knowledge-source provenance. Bulk defaults to 'doc'; override per-doc (e.g. a chat export = 'comms').
+  sourceClass?: SourceClass;
+  sourceAuthority?: number;
+  sourceRef?: string;
 }
 
 export interface BulkResult {
@@ -42,6 +47,7 @@ export async function backfillDoc(doc: BulkDoc): Promise<BulkResult> {
   if (chunks.length === 0) return { docId, chunks: 0, flagged: 0 };
 
   const flaggedIdx = new Set(await flagFactChunks(chunks));
+  const prov = provenanceFor(doc.sourceClass ?? "doc", doc.sourceRef ?? doc.source ?? docId, doc.sourceAuthority);
 
   const records: ChunkRecord[] = chunks.map((c) => ({
     docId,
@@ -52,10 +58,13 @@ export async function backfillDoc(doc: BulkDoc): Promise<BulkResult> {
     channel: doc.channel,
     documentDate: doc.documentDate,
     brainPass: flaggedIdx.has(c.index),
+    sourceClass: prov.sourceClass,
+    sourceAuthority: prov.sourceAuthority,
+    sourceRef: prov.sourceRef ?? undefined,
   }));
 
   await indexChunks(records); // RAG: everything searchable now (batched embed)
-  for (const idx of flaggedIdx) await enqueueBrainTask(docId, idx, doc.documentDate);
+  for (const idx of flaggedIdx) await enqueueBrainTask(docId, idx, doc.documentDate, prov);
 
   log.info("backfilled document", { docId, chunks: chunks.length, flagged: flaggedIdx.size });
   return { docId, chunks: chunks.length, flagged: flaggedIdx.size };

@@ -8,20 +8,31 @@
 
 import { enqueueDocument } from "./ingest.js";
 import { initSchema, closeDriver } from "./db.js";
+import { provenanceFor, SourceClass } from "./provenance.js";
 import { createLogger } from "./logger.js";
 
 const log = createLogger("cli-ingest");
 
 async function main(): Promise<void> {
-  const [, , text, date] = process.argv;
+  const args = process.argv.slice(2);
+  const positional = args.filter((a) => !a.startsWith("--"));
+  const text = positional[0];
+  const date = positional[1];
+  // Daily ingest defaults to 'comms'; override: --source-class=doc --authority=0.8
+  const sourceClass = args.find((a) => a.startsWith("--source-class="))?.split("=")[1] as SourceClass | undefined;
+  const authorityArg = args.find((a) => a.startsWith("--authority="))?.split("=")[1];
+  const prov = sourceClass
+    ? provenanceFor(sourceClass, undefined, authorityArg ? Number(authorityArg) : undefined)
+    : undefined;
+
   if (!text || text.trim() === "") {
-    log.error('usage: npm run ingest -- "<document text>" [YYYY-MM-DD]');
+    log.error('usage: npm run ingest -- "<document text>" [YYYY-MM-DD] [--source-class=comms|doc|structured|external] [--authority=0.4]');
     process.exitCode = 1;
     return;
   }
   await initSchema();
-  const result = await enqueueDocument(text, date);
-  log.info("enqueued", { ...result, date: date ?? "(today)" });
+  const result = await enqueueDocument(text, date, prov);
+  log.info("enqueued", { ...result, date: date ?? "(today)", sourceClass: sourceClass ?? "comms (default)" });
   await closeDriver();
 }
 
