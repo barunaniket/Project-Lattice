@@ -14,6 +14,7 @@ import { loadSkill, formatRecall } from "../runtime/knowledge.js";
 import { withMemory } from "../runtime/agent-memory.js";
 import { DbConnector, QueryResult, schemaToPrompt } from "./db-connector.js";
 import { guardSelect } from "./sql-guard.js";
+import { verifySql } from "./sql-judge.js";
 
 const SKILL_DIR = join(dirname(fileURLToPath(import.meta.url)), "skill");
 
@@ -87,12 +88,18 @@ export function createSqlAgent(connector: DbConnector, opts: SqlAgentOptions = {
         if (!guard.ok) {
           lastErr = guard.reason ?? "rejected";
         } else {
-          try {
-            result = await connector.runReadOnly(guard.sql, maxRows);
-            sql = guard.sql;
-            break;
-          } catch (err) {
-            lastErr = err instanceof Error ? err.message : String(err);
+          // Layer 3: static + LLM-judge verification BEFORE the query ever runs (fail-safe).
+          const verdict = await verifySql(guard.sql, ctx.request);
+          if (!verdict.ok) {
+            lastErr = verdict.reason ?? "rejected by safety verification";
+          } else {
+            try {
+              result = await connector.runReadOnly(guard.sql, maxRows);
+              sql = guard.sql;
+              break;
+            } catch (err) {
+              lastErr = err instanceof Error ? err.message : String(err);
+            }
           }
         }
         if (attempt === maxAttempts) break;
