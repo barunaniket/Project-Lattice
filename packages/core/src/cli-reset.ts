@@ -16,6 +16,7 @@ import { resetAgentMemory } from "./agent-memory-store.js";
 import { resetCommunities } from "./sensemaking.js";
 import { resetInsights } from "./insights/insights.js";
 import { resetProposedPatterns } from "./healers/auditor.js";
+import { resetProcedures } from "./skills/procedure.js";
 import { config } from "./config.js";
 import { createLogger } from "./logger.js";
 
@@ -38,6 +39,7 @@ async function main(): Promise<void> {
   await resetCommunities();
   await resetInsights();
   await resetProposedPatterns();
+  await resetProcedures();
 
   log.info("reset complete — graph empty, collections recreated", { nodesDeleted: deleted });
   await closeDriver();

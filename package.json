@@ -13,6 +13,7 @@
     "reset": "tsx --env-file=.env packages/core/src/cli-reset.ts",
     "ask": "tsx --env-file=.env packages/core/src/cli-ask.ts",
     "insights": "tsx --env-file=.env packages/core/src/cli-insights.ts",
+    "howto": "tsx --env-file=.env packages/core/src/cli-howto.ts",
     "agent:pdf": "tsx --env-file=.env packages/agents/src/cli-pdf.ts",
     "agent:docx": "tsx --env-file=.env packages/agents/src/cli-docx.ts",
     "agent:xlsx": "tsx --env-file=.env packages/agents/src/cli-xlsx.ts",

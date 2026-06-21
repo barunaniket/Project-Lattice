@@ -70,6 +70,17 @@ export {
 } from "./agent-memory-store.js";
 export type { AgentRunInput, AgentRunMemory } from "./agent-memory-store.js";
 export { runAgentMemoryPromotion } from "./agent-promotion.js";
+export {
+  proposeProcedure,
+  listProcedures,
+  setProcedureStatus,
+  procedureCount,
+  resetProcedures,
+} from "./skills/procedure.js";
+export type { Procedure, ProcedureStatus } from "./skills/procedure.js";
+export { runSkillMining } from "./skills/mine.js";
+export { answerHowTo } from "./skills/howto.js";
+export type { HowToResult } from "./skills/howto.js";
 export { flagFactChunks } from "./rag/flag.js";
 export { backfillDoc, backfillDocs } from "./ingest-bulk.js";
 export type { BulkDoc, BulkResult } from "./ingest-bulk.js";

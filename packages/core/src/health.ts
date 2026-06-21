@@ -17,6 +17,9 @@ import { retrieve } from "./rag/retrieve.js";
 import { routeQuery, retrieveGlobal, runCommunitySummaries, communityCount, type QueryMode } from "./sensemaking.js";
 import { answerQuestion } from "./answer.js";
 import { runPatternAudit, listProposedPatterns, setProposedPatternStatus, type ProposedPatternStatus } from "./healers/auditor.js";
+import { listProcedures, setProcedureStatus, type ProcedureStatus } from "./skills/procedure.js";
+import { runSkillMining } from "./skills/mine.js";
+import { answerHowTo } from "./skills/howto.js";
 import { runInsightsPass, listInsights, setInsightStatus, type InsightStatus } from "./insights/insights.js";
 import { config } from "./config.js";
 import { createLogger } from "./logger.js";
@@ -129,6 +132,48 @@ export function startHealthServer(scheduler: Scheduler): http.Server {
       setInsightStatus(key, status)
         .then((ok) => sendJson(res, ok ? 200 : 404, { ok, key, status }))
         .catch((err) => sendJson(res, 500, { error: "insights act failed", message: (err as Error).message }));
+      return;
+    }
+
+    // Skills layer (MVP): procedures + execution.
+    //   GET /howto?q=...                       -> "how do I do X here?" (resolves a procedure vs the graph)
+    //   GET /procedures[?status=proposed]      -> list
+    //   GET /procedures/refresh                -> mine procedures from messages now
+    //   GET /procedures/act?name=...&status=confirmed|retired|proposed
+    if (url.pathname === "/howto") {
+      const q = url.searchParams.get("q") ?? "";
+      if (q.trim() === "") {
+        sendJson(res, 400, { error: "missing query param ?q=" });
+        return;
+      }
+      answerHowTo(q)
+        .then((r) => sendJson(res, 200, r))
+        .catch((err) => sendJson(res, 500, { error: "howto failed", message: (err as Error).message }));
+      return;
+    }
+    if (url.pathname === "/procedures") {
+      const status = url.searchParams.get("status") as ProcedureStatus | null;
+      listProcedures(status ?? undefined)
+        .then((procedures) => sendJson(res, 200, { procedures }))
+        .catch((err) => sendJson(res, 500, { error: "procedures failed", message: (err as Error).message }));
+      return;
+    }
+    if (url.pathname === "/procedures/refresh") {
+      runSkillMining()
+        .then((proposed) => sendJson(res, 200, { proposed }))
+        .catch((err) => sendJson(res, 500, { error: "skill mining failed", message: (err as Error).message }));
+      return;
+    }
+    if (url.pathname === "/procedures/act") {
+      const name = url.searchParams.get("name") ?? "";
+      const status = (url.searchParams.get("status") ?? "") as ProcedureStatus;
+      if (!name || !["proposed", "confirmed", "retired"].includes(status)) {
+        sendJson(res, 400, { error: "need ?name=...&status=proposed|confirmed|retired" });
+        return;
+      }
+      setProcedureStatus(name, status)
+        .then((ok) => sendJson(res, ok ? 200 : 404, { ok, name, status }))
+        .catch((err) => sendJson(res, 500, { error: "procedure act failed", message: (err as Error).message }));
       return;
     }
 

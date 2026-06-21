@@ -27,6 +27,7 @@ import { runInsightsPass } from "./insights/insights.js";
 import { refreshPromotedKeywords } from "./rag/learned-keywords.js";
 import { runPatternAudit } from "./healers/auditor.js";
 import { runAgentMemoryPromotion } from "./agent-promotion.js";
+import { runSkillMining } from "./skills/mine.js";
 import { config } from "./config.js";
 import { createLogger } from "./logger.js";
 
@@ -94,6 +95,12 @@ async function main(): Promise<void> {
   // Agent-memory promotion: opt-in sandbox->brain pipeline (no-op unless LATTICE_AGENT_PROMOTION=true).
   scheduler.startLoop("promotion", config.agentPromotionIntervalMs, async () => {
     const items = await runAgentMemoryPromotion();
+    return { items };
+  });
+
+  // Skills mining: low-cadence read-only sweep that proposes decision-rule procedures for human confirm.
+  scheduler.startLoop("skills", config.skillsMiningIntervalMs, async () => {
+    const items = await runSkillMining();
     return { items };
   });
 
