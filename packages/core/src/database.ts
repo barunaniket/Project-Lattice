@@ -9,9 +9,12 @@ import { createLogger } from "./logger.js";
 const log = createLogger("database");
 
 /** Convert an ISO `YYYY-MM-DD` (or any Date-parseable string) into a comparable epoch-ms int. */
-export function docTimestamp(documentDate: string): number {
-  const t = Date.parse(documentDate);
-  return Number.isFinite(t) ? t : Date.now();
+export function docTimestamp(documentDate?: string | null): number {
+  const t = documentDate ? Date.parse(documentDate) : NaN;
+  // Unknown/unparseable date -> 0 (treated as OLDEST), NOT now. An undated fact must never out-recency
+  // a dated one — e.g. an undated bulk doc must not override a dated comms message just by being
+  // ingested today. (Authority is handled separately by best-source-wins; recency != trust.)
+  return Number.isFinite(t) ? t : 0;
 }
 
 /**
@@ -61,7 +64,9 @@ export async function reconcileAndCommitGraph(
   fragment: GraphFragment,
   provenance?: Provenance
 ): Promise<void> {
-  const documentDate = fragment.document_date;
+  // Default to "" (never undefined): Memgraph rejects an undefined query param, and an undated doc must
+  // commit cleanly — docTimestamp("") -> 0 keeps it from out-recencing dated facts.
+  const documentDate = fragment.document_date ?? "";
   const docTs = docTimestamp(documentDate);
   // Provenance attached at commit (known from the ingesting path, never extracted by the LLM).
   const sourceDoc = provenance?.sourceRef ?? "unknown";

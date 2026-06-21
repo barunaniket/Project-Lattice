@@ -249,6 +249,13 @@ export interface SupersessionContext {
   newerTargetLabel: string;
   newerDesc: string | null;
   newerDate: string | null;
+  /** Source authority (0..1) of each edge — lets the judge favor the higher-trust source on a tie. */
+  olderAuthority?: number | null;
+  newerAuthority?: number | null;
+}
+
+function authorityNote(a?: number | null): string {
+  return a == null ? "" : `  [source trust ${Math.round(a * 100)}%]`;
 }
 
 /**
@@ -270,14 +277,17 @@ export async function judgeSupersession(ctx: SupersessionContext): Promise<boole
             "usually BOTH still true. Only answer SUPERSEDES when the newer relation genuinely " +
             "REPLACES/CONTRADICTS the older one — e.g. a reroute ('to X instead of Y'), a policy " +
             "override, or a changed owner — making the older relation no longer hold. If both can " +
-            "be true at once, answer COEXISTS. Respond with EXACTLY 'SUPERSEDES' or 'COEXISTS'.",
+            "be true at once, answer COEXISTS. When the evidence is genuinely ambiguous (unclear dates, " +
+            "similar wording), prefer the higher source-trust assertion — a high-trust source (an " +
+            "official doc) should outweigh a low-trust one (a chat guess). " +
+            "Respond with EXACTLY 'SUPERSEDES' or 'COEXISTS'.",
         },
         {
           role: "user",
           content:
             `Source: "${ctx.sourceLabel}"  (relation type: ${ctx.type})\n` +
-            `OLDER (${ctx.olderDate}): -> "${ctx.olderTargetLabel}"  // ${ctx.olderDesc ?? ""}\n` +
-            `NEWER (${ctx.newerDate}): -> "${ctx.newerTargetLabel}"  // ${ctx.newerDesc ?? ""}\n` +
+            `OLDER (${ctx.olderDate}): -> "${ctx.olderTargetLabel}"  // ${ctx.olderDesc ?? ""}${authorityNote(ctx.olderAuthority)}\n` +
+            `NEWER (${ctx.newerDate}): -> "${ctx.newerTargetLabel}"  // ${ctx.newerDesc ?? ""}${authorityNote(ctx.newerAuthority)}\n` +
             `Does the NEWER relation supersede the OLDER one?`,
         },
       ],

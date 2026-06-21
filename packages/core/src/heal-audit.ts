@@ -122,15 +122,31 @@ export async function revertHeal(id: string): Promise<boolean> {
             await revertIntegrity(tx, event.before as IntegrityBefore);
             break;
         }
-        await tx.run(`MATCH (e:HealEvent { id: $id }) SET e.reverted = true, e.reverted_at = $now`, {
-          id,
-          now: Date.now(),
-        });
+        // Mark reverted AND record a :RevertLesson keyed by the heal's target_ref — a human revert is
+        // the system admitting "I got this one wrong", so the healers must never re-apply it (#1).
+        await tx.run(
+          `MATCH (e:HealEvent { id: $id }) SET e.reverted = true, e.reverted_at = $now
+           WITH e WHERE e.target_ref IS NOT NULL
+           MERGE (rl:RevertLesson { target_ref: e.target_ref }) SET rl.kind = e.kind, rl.ts = $now`,
+          { id, now: Date.now() }
+        );
         log.info("heal reverted", { id, kind: event.kind });
         return true;
       })
     )
   );
+}
+
+/** target_refs of heals a human reverted — healers must NOT re-apply these (the correction loop). */
+export async function loadRevertedRefs(): Promise<Set<string>> {
+  try {
+    return await withSession(async (s) => {
+      const r = await s.run(`MATCH (rl:RevertLesson) RETURN rl.target_ref AS ref`);
+      return new Set(r.records.map((x) => x.get("ref") as string));
+    });
+  } catch {
+    return new Set();
+  }
 }
 
 /** Restore a tombstoned duplicate node and re-attach its original edges. */

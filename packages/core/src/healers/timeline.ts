@@ -17,7 +17,7 @@ import { withSession } from "../db.js";
 import { graphMutationLock } from "../lock.js";
 import { config } from "../config.js";
 import { judgeSupersession } from "../llm.js";
-import { recordHeal, TimelineBefore } from "../heal-audit.js";
+import { recordHeal, loadRevertedRefs, TimelineBefore } from "../heal-audit.js";
 import { createLogger } from "../logger.js";
 
 const log = createLogger("healer:timeline");
@@ -38,6 +38,8 @@ interface Candidate {
   newerLabel: string; // the newer related entity that may supersede it
   newerDesc: string | null;
   newerDate: string | null;
+  olderAuthority: number | null; // source authority of the older edge (for authority-weighted judging)
+  newerAuthority: number | null;
 }
 
 function coexistKey(c: Candidate): string {
@@ -69,6 +71,7 @@ async function detect(): Promise<Candidate[]> {
       RETURN src.id AS retireSource, src.label AS subjectLabel, r1.type AS type,
              dest.id AS retireTarget, dest.label AS olderLabel, r1.description AS olderDesc, r1.document_date AS olderDate,
              other.label AS newerLabel, r2.description AS newerDesc, r2.document_date AS newerDate,
+             r1.source_authority AS olderAuthority, r2.source_authority AS newerAuthority,
              r2.valid_from AS newValidFrom
       `,
       { inf: config.validToInfinity }
@@ -85,6 +88,7 @@ async function detect(): Promise<Candidate[]> {
       RETURN src1.id AS retireSource, dest.label AS subjectLabel, r1.type AS type,
              dest.id AS retireTarget, src1.label AS olderLabel, r1.description AS olderDesc, r1.document_date AS olderDate,
              src2.label AS newerLabel, r2.description AS newerDesc, r2.document_date AS newerDate,
+             r1.source_authority AS olderAuthority, r2.source_authority AS newerAuthority,
              r2.valid_from AS newValidFrom
       `,
       { inf: config.validToInfinity }
@@ -104,6 +108,8 @@ async function detect(): Promise<Candidate[]> {
       newerLabel: r.get("newerLabel"),
       newerDesc: r.get("newerDesc") ?? null,
       newerDate: r.get("newerDate") ?? null,
+      olderAuthority: r.get("olderAuthority") != null ? Number(r.get("olderAuthority")) : null,
+      newerAuthority: r.get("newerAuthority") != null ? Number(r.get("newerAuthority")) : null,
     });
 
     return [...targetRes.records.map(map("target")), ...sourceRes.records.map(map("source"))];
@@ -111,15 +117,20 @@ async function detect(): Promise<Candidate[]> {
 }
 
 async function loadCoexistMemo(): Promise<Set<string>> {
+  // Only memos newer than the TTL count as "settled"; expired ones drop out so the pair is re-judged.
+  const cutoff = Date.now() - config.coexistMemoTtlMs;
   return withSession(async (session) => {
-    const res = await session.run(`MATCH (p:CoexistPair) RETURN p.key AS key`);
+    const res = await session.run(`MATCH (p:CoexistPair) WHERE coalesce(p.created_at, 0) > $cutoff RETURN p.key AS key`, {
+      cutoff,
+    });
     return new Set(res.records.map((r) => r.get("key") as string));
   });
 }
 
 async function saveCoexistMemo(key: string): Promise<void> {
+  // Refresh created_at on every confirmation so a still-valid COEXISTS resets its TTL (vs ON CREATE only).
   await withSession((s) =>
-    s.run(`MERGE (p:CoexistPair { key: $key }) ON CREATE SET p.created_at = $now`, { key, now: Date.now() })
+    s.run(`MERGE (p:CoexistPair { key: $key }) SET p.created_at = $now`, { key, now: Date.now() })
   );
 }
 
@@ -174,6 +185,7 @@ export async function runTimelineHealer(): Promise<number> {
   if (candidates.length === 0) return 0;
 
   const coexistMemo = await loadCoexistMemo();
+  const revertedRefs = await loadRevertedRefs(); // pairs a human already un-did — never re-retire (#1)
   const retiredKeys = new Set<string>(); // (source|type|oldTarget) already retired this cycle
   let judgeCalls = 0;
   let healed = 0;
@@ -181,6 +193,8 @@ export async function runTimelineHealer(): Promise<number> {
   for (const c of candidates) {
     const edgeKey = `${c.retireSource}|${c.retireType}|${c.retireTarget}`;
     if (retiredKeys.has(edgeKey)) continue;
+    // The audit ref this retirement would produce — if a human reverted it before, leave it alone.
+    if (revertedRefs.has(`${c.retireSource}-[${c.retireType}]->${c.retireTarget}`)) continue;
 
     const memo = coexistKey(c);
     if (coexistMemo.has(memo)) continue;
@@ -204,6 +218,8 @@ export async function runTimelineHealer(): Promise<number> {
         newerTargetLabel: c.newerLabel,
         newerDesc: c.newerDesc,
         newerDate: c.newerDate,
+        olderAuthority: c.olderAuthority,
+        newerAuthority: c.newerAuthority,
       });
     } catch (err) {
       // LLM unreachable -> fail safe: do NOT retire, and do NOT memo (retry next cycle).

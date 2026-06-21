@@ -169,3 +169,48 @@ export async function recallAgentRuns(agent: string, request: string, k = 3): Pr
     return [];
   }
 }
+
+/** A stored agent run (for the promotion pipeline to scan). */
+export interface AgentMemoryPoint {
+  id: string;
+  agent: string;
+  request: string;
+  status: "ok" | "failed";
+  detail?: string;
+}
+
+/** Scroll recent agent-memory points that haven't been considered for promotion yet. */
+export async function scrollAgentMemory(limit = 10): Promise<AgentMemoryPoint[]> {
+  if (!(await ensureReady())) return [];
+  try {
+    const res = await client.scroll(config.agentMemoryCollection, {
+      limit,
+      with_payload: true,
+      with_vector: false,
+      filter: { must_not: [{ key: "promoted", match: { value: true } }] },
+    });
+    return (res.points ?? []).map((p) => {
+      const pl = (p.payload ?? {}) as Record<string, unknown>;
+      return {
+        id: String(p.id),
+        agent: (pl.agent as string) ?? "",
+        request: (pl.request as string) ?? "",
+        status: ((pl.status as string) === "failed" ? "failed" : "ok") as "ok" | "failed",
+        detail: (pl.detail as string) ?? undefined,
+      };
+    });
+  } catch (err) {
+    log.warn("scrollAgentMemory failed", { err: (err as Error).message });
+    return [];
+  }
+}
+
+/** Mark an agent-memory point as already considered for promotion (so it isn't re-processed). */
+export async function markAgentMemoryPromoted(id: string): Promise<void> {
+  if (!(await ensureReady())) return;
+  try {
+    await client.setPayload(config.agentMemoryCollection, { payload: { promoted: true }, points: [id], wait: true });
+  } catch (err) {
+    log.warn("markAgentMemoryPromoted failed", { id, err: (err as Error).message });
+  }
+}

@@ -17,6 +17,7 @@ export {
   embedBatch,
   cosineSimilarity,
   judgeDuplicate,
+  chatComplete,
   withRetry,
 } from "./llm.js";
 
@@ -68,6 +69,7 @@ export {
   recallAgentRuns,
 } from "./agent-memory-store.js";
 export type { AgentRunInput, AgentRunMemory } from "./agent-memory-store.js";
+export { runAgentMemoryPromotion } from "./agent-promotion.js";
 export { flagFactChunks } from "./rag/flag.js";
 export { backfillDoc, backfillDocs } from "./ingest-bulk.js";
 export type { BulkDoc, BulkResult } from "./ingest-bulk.js";
@@ -80,7 +82,17 @@ export {
   brainQueueCounts,
 } from "./rag/brain-queue.js";
 
-export { recordHeal, revertHeal } from "./heal-audit.js";
+export { recordHeal, revertHeal, loadRevertedRefs } from "./heal-audit.js";
+export {
+  runPatternAudit,
+  listProposedPatterns,
+  setProposedPatternStatus,
+  proposedPatternCount,
+  resetProposedPatterns,
+} from "./healers/auditor.js";
+export type { ProposedPattern, ProposedPatternStatus } from "./healers/auditor.js";
+export { recordAlias, loadAliases, formatAliasHint } from "./alias.js";
+export { mineSignalWords, recordImportanceSignal, refreshPromotedKeywords } from "./rag/learned-keywords.js";
 export { runTimelineHealer } from "./healers/timeline.js";
 export { runDedupHealer } from "./healers/dedup.js";
 export { runRedundancyHealer } from "./healers/redundancy.js";

@@ -16,6 +16,7 @@ import { getGraphView } from "./graph-view.js";
 import { retrieve } from "./rag/retrieve.js";
 import { routeQuery, retrieveGlobal, runCommunitySummaries, communityCount, type QueryMode } from "./sensemaking.js";
 import { answerQuestion } from "./answer.js";
+import { runPatternAudit, listProposedPatterns, setProposedPatternStatus, type ProposedPatternStatus } from "./healers/auditor.js";
 import { runInsightsPass, listInsights, setInsightStatus, type InsightStatus } from "./insights/insights.js";
 import { config } from "./config.js";
 import { createLogger } from "./logger.js";
@@ -128,6 +129,36 @@ export function startHealthServer(scheduler: Scheduler): http.Server {
       setInsightStatus(key, status)
         .then((ok) => sendJson(res, ok ? 200 : 404, { ok, key, status }))
         .catch((err) => sendJson(res, 500, { error: "insights act failed", message: (err as Error).message }));
+      return;
+    }
+
+    // Pattern auditor (read-only proposals for human review).
+    //   GET /proposed-patterns[?status=open]        -> list
+    //   GET /proposed-patterns/refresh              -> run one audit sweep now
+    //   GET /proposed-patterns/act?name=...&status=accepted|dismissed
+    if (url.pathname === "/proposed-patterns") {
+      const status = url.searchParams.get("status") as ProposedPatternStatus | null;
+      listProposedPatterns(status ?? undefined)
+        .then((patterns) => sendJson(res, 200, { patterns }))
+        .catch((err) => sendJson(res, 500, { error: "proposed-patterns failed", message: (err as Error).message }));
+      return;
+    }
+    if (url.pathname === "/proposed-patterns/refresh") {
+      runPatternAudit()
+        .then((proposed) => sendJson(res, 200, { proposed }))
+        .catch((err) => sendJson(res, 500, { error: "audit failed", message: (err as Error).message }));
+      return;
+    }
+    if (url.pathname === "/proposed-patterns/act") {
+      const name = url.searchParams.get("name") ?? "";
+      const status = (url.searchParams.get("status") ?? "") as ProposedPatternStatus;
+      if (!name || !["open", "accepted", "dismissed"].includes(status)) {
+        sendJson(res, 400, { error: "need ?name=...&status=open|accepted|dismissed" });
+        return;
+      }
+      setProposedPatternStatus(name, status)
+        .then((ok) => sendJson(res, ok ? 200 : 404, { ok, name, status }))
+        .catch((err) => sendJson(res, 500, { error: "audit act failed", message: (err as Error).message }));
       return;
     }
 

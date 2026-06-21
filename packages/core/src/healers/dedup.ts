@@ -20,6 +20,7 @@ import { graphMutationLock } from "../lock.js";
 import { embed, cosineSimilarity, judgeDuplicate } from "../llm.js";
 import { config } from "../config.js";
 import { recordHeal, DedupBefore, EdgeSnapshot } from "../heal-audit.js";
+import { recordAlias } from "../alias.js";
 import { createLogger } from "../logger.js";
 
 const log = createLogger("healer:dedup");
@@ -65,6 +66,36 @@ export function isAcronymPair(labelA: string, labelB: string): boolean {
     );
   };
   return check(labelA, labelB) || check(labelB, labelA);
+}
+
+// Generic words stripped before the containment check so "Billing System" ~ "Acme Billing System".
+const GENERIC_LABEL_WORDS = new Set([
+  "the", "a", "an", "of", "and", "service", "services", "system", "systems", "platform",
+  "module", "tool", "engine", "app", "application", "api", "pipeline", "team", "stack",
+]);
+
+/**
+ * Near-duplicate by NAME containment: do the smaller label's meaningful tokens (after dropping
+ * generic words like "Service"/"System") fully appear in the larger's? Catches descriptive
+ * prefix/suffix dupes ("Billing System" vs "Acme Billing System", "Recommendation Engine" vs
+ * "Recommendation Service") that sit just under the cosine threshold. This only WIDENS the candidate
+ * set — the LLM judge still decides MATCH/DISTINCT — so an over-inclusive hit (e.g. "Warehouse System"
+ * vs "Data Warehouse") just costs one judge call and gets memoized DISTINCT.
+ */
+export function isNearDuplicate(labelA: string, labelB: string): boolean {
+  const toks = (s: string) =>
+    new Set(
+      s
+        .toLowerCase()
+        .replace(/[^a-z0-9\s]/g, " ")
+        .split(/\s+/)
+        .filter((w) => w && !GENERIC_LABEL_WORDS.has(w))
+    );
+  const A = toks(labelA);
+  const B = toks(labelB);
+  if (A.size === 0 || B.size === 0) return false;
+  const [small, big] = A.size <= B.size ? [A, B] : [B, A];
+  return [...small].every((t) => big.has(t));
 }
 
 /**
@@ -160,9 +191,14 @@ export function buildCandidates(nodes: NodeRow[]): Candidate[] {
       const b = embedded[j];
       const sim = cosineSimilarity(a.embedding as number[], b.embedding as number[]);
       const threshold = a.type === b.type ? config.simThreshold : config.crossTypeSimThreshold;
-      // Acronym pairs are always candidates (ranked high) even if embeddings disagree.
+      // Acronym pairs ("CIS"/"Customer Identity Service") and name-containment near-dups ("Billing
+      // System"/"Acme Billing System") are always candidates (ranked high) even when embeddings
+      // disagree — the judge still decides MATCH/DISTINCT.
       const acronym = isAcronymPair(a.label, b.label);
-      if (sim >= threshold || acronym) candidates.push({ a, b, sim: acronym ? Math.max(sim, 0.99) : sim });
+      const near = isNearDuplicate(a.label, b.label);
+      if (sim >= threshold || acronym || near) {
+        candidates.push({ a, b, sim: acronym || near ? Math.max(sim, 0.98) : sim });
+      }
     }
   }
   candidates.sort((x, y) => y.sim - x.sim);
@@ -312,6 +348,8 @@ export async function runDedupHealer(): Promise<number> {
 
     const { survivor, duplicate } = chooseSurvivor(c.a, c.b);
     await mergeNodes(survivor, duplicate);
+    // Teach the extractor this alias so it stops creating the duplicate at the source (#2).
+    await recordAlias(duplicate.label, survivor.id, survivor.label);
     consumed.add(duplicate.id);
     merges += 1;
   }

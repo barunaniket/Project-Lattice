@@ -96,6 +96,19 @@ export const config = {
   insightsBudgetPerSweep: envInt("LATTICE_INSIGHTS_BUDGET_PER_SWEEP", 8),
   insightsSpofThreshold: envInt("LATTICE_INSIGHTS_SPOF_THRESHOLD", 3),
   insightsExternalEnabled: envBool("LATTICE_INSIGHTS_EXTERNAL", true),
+  // SQL agent: run the pre-execution LLM safety judge (on the judge lane). On when the judge lane is
+  // available; set false to rely only on the static guard + read-only connection if it isn't.
+  sqlJudgeEnabled: envBool("LATTICE_SQL_JUDGE", true),
+  // Daily pattern auditor: low-cadence LLM sweep that samples the graph for NEW kinds of inconsistency
+  // the fixed detector set misses, and proposes detector patterns into a review queue (#5).
+  auditIntervalMs: envInt("LATTICE_AUDIT_INTERVAL_MS", 24 * 60 * 60_000),
+  auditSampleSize: envInt("LATTICE_AUDIT_SAMPLE_SIZE", 60),
+  // Agent-memory promotion: periodically let a genuinely brain-worthy agent memory graduate into the
+  // world graph at LOWEST authority, via promoter -> judge-with-reference -> commit. Opt-in (off by
+  // default — today's agents mostly produce task outputs, not durable company facts).
+  agentPromotionEnabled: envBool("LATTICE_AGENT_PROMOTION", false),
+  agentPromotionIntervalMs: envInt("LATTICE_AGENT_PROMOTION_INTERVAL_MS", 60 * 60_000),
+  agentPromotionBatch: envInt("LATTICE_AGENT_PROMOTION_BATCH", 10),
 
   // --- Ingestion durability ---
   maxIngestAttempts: envInt("LATTICE_MAX_INGEST_ATTEMPTS", 3),
@@ -115,6 +128,10 @@ export const config = {
   // SUPERSEDES verdict, so multi-valued relations (a source legitimately related to many
   // targets) are never falsely retired.
   timelineBudgetPerCycle: envInt("LATTICE_TIMELINE_BUDGET_PER_CYCLE", 25),
+  // A COEXISTS verdict is memoized so the pair isn't re-judged every cycle — but not FOREVER, or an
+  // ambiguous owner stays stuck. After this TTL the memo expires and the pair is re-judged (and the
+  // memo's clock resets if it's still COEXISTS).
+  coexistMemoTtlMs: envInt("LATTICE_COEXIST_MEMO_TTL_MS", 7 * 24 * 60 * 60_000),
 
   // --- Redundancy healer ---
   // Max redundancy-judge LLM calls per cycle. Parallel different-type edges on the same pair
@@ -170,6 +187,9 @@ export const config = {
   importanceMode: envStr("LATTICE_IMPORTANCE_MODE", "hybrid"),
   // Heuristic gate: docs shorter than this (chars) with no keyword hit are treated as chatter.
   importanceMinChars: envInt("LATTICE_IMPORTANCE_MIN_CHARS", 80),
+  // Self-growing keywords: a mined signal word is promoted into the cheap keyword check after it has
+  // recurred this many times in LLM-confirmed-important borderline messages (fewer LLM calls over time).
+  keywordPromoteThreshold: envInt("LATTICE_KEYWORD_PROMOTE_THRESHOLD", 3),
   // Summarize docs longer than this (chars) before brain extraction (high-signal, cheaper).
   summarizeOverChars: envInt("LATTICE_SUMMARIZE_OVER_CHARS", 6000),
 

@@ -13,6 +13,7 @@
 
 import { judgeImportance } from "../llm.js";
 import { config } from "../config.js";
+import { learnedKeywords, recordImportanceSignal } from "./learned-keywords.js";
 import { createLogger } from "../logger.js";
 
 const log = createLogger("rag:importance");
@@ -24,10 +25,12 @@ const KEYWORDS = [
   "depends on", "deploy", "config", "credential", "access", "permission", "sla", "deadline",
 ];
 
-/** True if the text mentions any durable-fact keyword. */
+/** True if the text mentions any durable-fact keyword (static list OR a promoted learned keyword). */
 export function hasFactKeyword(text: string): boolean {
   const t = text.toLowerCase();
-  return KEYWORDS.some((k) => t.includes(k));
+  if (KEYWORDS.some((k) => t.includes(k))) return true;
+  for (const k of learnedKeywords()) if (t.includes(k)) return true;
+  return false;
 }
 
 export function heuristic(text: string): boolean {
@@ -52,7 +55,10 @@ async function hybridImportant(text: string): Promise<boolean> {
   if (len >= config.importanceMinChars * 4) return true;
   // Borderline middle: ask the judge (cheap on its own lane), fail toward NO.
   try {
-    return await judgeImportance(t);
+    const verdict = await judgeImportance(t);
+    // The judge said a no-keyword message is important -> mine the signal word(s) we missed (#4).
+    if (verdict) void recordImportanceSignal(t);
+    return verdict;
   } catch (err) {
     log.warn("importance judge failed; using heuristic", { err: (err as Error).message });
     return heuristic(t);

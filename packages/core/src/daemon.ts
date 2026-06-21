@@ -24,6 +24,9 @@ import { startHealthServer } from "./health.js";
 import { ensureCollection } from "./rag/vectorstore.js";
 import { runCommunitySummaries, ensureCommunities } from "./sensemaking.js";
 import { runInsightsPass } from "./insights/insights.js";
+import { refreshPromotedKeywords } from "./rag/learned-keywords.js";
+import { runPatternAudit } from "./healers/auditor.js";
+import { runAgentMemoryPromotion } from "./agent-promotion.js";
 import { config } from "./config.js";
 import { createLogger } from "./logger.js";
 
@@ -41,6 +44,7 @@ async function main(): Promise<void> {
   await initSchema();
   await ensureCollection(); // RAG vector store (no-op/disabled if Qdrant is down)
   await ensureCommunities(); // community-summaries collection for global sensemaking
+  await refreshPromotedKeywords(); // warm the self-grown importance-keyword cache
   await recoverInFlight(); // re-queue anything stuck 'processing' from a previous crash
   await recoverBrainTasks(); // re-queue async brain tasks stuck from a previous crash
 
@@ -78,6 +82,18 @@ async function main(): Promise<void> {
   // Insights advisor: low-cadence, read-only — detects decision-worthy situations and proposes actions.
   scheduler.startLoop("insights", config.insightsIntervalMs, async () => {
     const items = await runInsightsPass();
+    return { items };
+  });
+
+  // Pattern auditor: daily read-only LLM sweep that proposes NEW detector patterns for human review.
+  scheduler.startLoop("audit", config.auditIntervalMs, async () => {
+    const items = await runPatternAudit();
+    return { items };
+  });
+
+  // Agent-memory promotion: opt-in sandbox->brain pipeline (no-op unless LATTICE_AGENT_PROMOTION=true).
+  scheduler.startLoop("promotion", config.agentPromotionIntervalMs, async () => {
+    const items = await runAgentMemoryPromotion();
     return { items };
   });
 

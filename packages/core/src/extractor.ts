@@ -4,6 +4,7 @@ import { zodToJsonSchema } from "zod-to-json-schema";
 import "dotenv/config";
 import { config } from "./config.js";
 import { throttle, isRateLimit, sleep } from "./throttle.js";
+import { loadAliases, formatAliasHint } from "./alias.js";
 
 // 1. Strict schema rules to keep the JSON graphs organized
 export const ALLOWED_NODE_TYPES = z.enum(["Policy", "Condition", "Action", "Person", "System", "Process"]);
@@ -273,7 +274,9 @@ export async function streamAndExtractGraph(
   const entityReferenceList = existingEntities
     .map((e) => `- ID: "${e.id}" (Type: ${e.type}, Label: "${e.label}")`)
     .join("\n");
-  const systemPrompt = buildSystemPrompt(entityReferenceList);
+  // Inject the learned alias table (#2) so future extractions reuse canonical ids and create fewer dupes.
+  const aliasHint = formatAliasHint(await loadAliases());
+  const systemPrompt = buildSystemPrompt(entityReferenceList + aliasHint);
 
   const samples = Math.max(1, config.extractionSamples);
   if (samples === 1) {
