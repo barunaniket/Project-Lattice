@@ -11,20 +11,40 @@
  */
 
 import http from "node:http";
-import { Scheduler, Heartbeat } from "./scheduler.js";
-import { getGraphView } from "./graph-view.js";
-import { retrieve } from "./rag/retrieve.js";
-import { routeQuery, retrieveGlobal, runCommunitySummaries, communityCount, type QueryMode } from "./sensemaking.js";
-import { answerQuestion } from "./answer.js";
-import { runPatternAudit, listProposedPatterns, setProposedPatternStatus, type ProposedPatternStatus } from "./healers/auditor.js";
-import { listProcedures, setProcedureStatus, type ProcedureStatus } from "./skills/procedure.js";
-import { runSkillMining } from "./skills/mine.js";
-import { answerHowTo } from "./skills/howto.js";
-import { runInsightsPass, listInsights, setInsightStatus, type InsightStatus } from "./insights/insights.js";
-import { config } from "./config.js";
-import { createLogger } from "./logger.js";
+import {
+  Scheduler,
+  type Heartbeat,
+  getGraphView,
+  retrieve,
+  routeQuery,
+  retrieveGlobal,
+  runCommunitySummaries,
+  communityCount,
+  type QueryMode,
+  answerQuestion,
+  runPatternAudit,
+  listProposedPatterns,
+  setProposedPatternStatus,
+  type ProposedPatternStatus,
+  listProcedures,
+  setProcedureStatus,
+  type ProcedureStatus,
+  runSkillMining,
+  answerHowTo,
+  runInsightsPass,
+  listInsights,
+  setInsightStatus,
+  type InsightStatus,
+  config,
+  createLogger,
+} from "@lattice/core";
+import { importSlackExport } from "./connectors/slack/index.js";
+import type { ImportResult } from "./connectors/types.js";
 
 const log = createLogger("health");
+
+// Last connector import result, surfaced at /connectors for the admin console.
+let lastImport: ImportResult | null = null;
 
 function isFresh(hb: Heartbeat, now: number): boolean {
   const ref = hb.finishedAt ?? hb.startedAt;
@@ -42,7 +62,7 @@ function sendJson(res: http.ServerResponse, status: number, body: unknown): void
   res.end(JSON.stringify(body, null, 2));
 }
 
-export function startHealthServer(scheduler: Scheduler): http.Server {
+export function startApiServer(scheduler: Scheduler): http.Server {
   const server = http.createServer((req, res) => {
     if (req.method === "OPTIONS") {
       res.writeHead(204, {
@@ -132,6 +152,30 @@ export function startHealthServer(scheduler: Scheduler): http.Server {
       setInsightStatus(key, status)
         .then((ok) => sendJson(res, ok ? 200 : 404, { ok, key, status }))
         .catch((err) => sendJson(res, 500, { error: "insights act failed", message: (err as Error).message }));
+      return;
+    }
+
+    // Connectors (the brain's senses). Configured/triggered from the localhost admin console.
+    //   GET /connectors                              -> available connectors + last import
+    //   GET /connectors/slack/import?path=<dir>&channels=a,b&since=YYYY-MM-DD  -> ingest a Slack export
+    if (url.pathname === "/connectors") {
+      sendJson(res, 200, { connectors: [{ id: "slack", lastImport }] });
+      return;
+    }
+    if (url.pathname === "/connectors/slack/import") {
+      const path = url.searchParams.get("path") ?? "";
+      if (!path) {
+        sendJson(res, 400, { error: "need ?path=<slack export dir>" });
+        return;
+      }
+      const channels = url.searchParams.get("channels")?.split(",").map((c) => c.trim()).filter(Boolean);
+      const sinceDate = url.searchParams.get("since") ?? undefined;
+      importSlackExport(path, { channels, sinceDate })
+        .then((r) => {
+          lastImport = r;
+          sendJson(res, 200, r);
+        })
+        .catch((err) => sendJson(res, 500, { error: "slack import failed", message: (err as Error).message }));
       return;
     }
 

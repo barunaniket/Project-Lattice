@@ -93,6 +93,23 @@ Every node object MUST have exactly these three keys:
 3. "label": string (a short noun phrase naming ONE entity — NOT a sentence)
 Do NOT use the keys "name" or "description" inside a node object. You MUST use the key "label".
 
+CRITICAL EDGE TYPE SEMANTICS — pick the NARROWEST type that the text actually states; never infer a relationship that is not there:
+- RESPONSIBLE_FOR: a Person owns / is accountable for a System or Process.        (Person -> System|Process)
+- DEPENDS_ON:      a System or Process requires another to function.              (System|Process -> System|Process)
+- TRIGGERS:        an Action/Condition/Process CAUSES another action or event.    (Action|Condition|Process -> Action|Process)
+                   Use ONLY for causal "X causes/initiates Y". NEVER between two people.
+- HAS_RULE:        a Policy or System is governed by a Condition / rule.
+- OVERRIDES:       a Policy or Action supersedes another Policy or Action.
+- IS_SUBCOMPONENT_OF: a System/Process is a part of a larger System/Process.
+
+CRITICAL: OWNERSHIP TRANSFERS ARE NOT PERSON-TO-PERSON EDGES.
+When the text says one person hands off / transfers / takes over a system or process FROM another
+person (e.g. "Bianca takes over the Auth service from Sam", "handing Auth off to @Bianca",
+"Y now owns X"), do NOT create ANY edge between the two people. Emit ONLY the new ownership edge:
+  newOwner -[RESPONSIBLE_FOR]-> system
+The system retires the previous owner's edge on its own. A handoff is a change of owner on the THING —
+never a TRIGGERS, DEPENDS_ON, or any other link between the two people.
+
 CRITICAL EDGE VALIDATION RULES:
 Every edge object MUST have exactly these four keys:
 1. "source": string (the source node ID)

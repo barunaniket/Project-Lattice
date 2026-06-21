@@ -1,8 +1,9 @@
 /**
  * @lattice/core public API barrel.
  *
- * The 24x7 runtime entry point is `daemon.ts` (run via `npm run daemon`); the demo seeder
- * is `demo.ts`. This file just re-exports the library surface for programmatic use and tests.
+ * The 24x7 daemon loop-engine is `daemon.ts` (`startDaemon()`); the process entry point that hosts
+ * it behind the HTTP API is `@lattice/api` (`main.ts`, run via `npm run daemon`). This file just
+ * re-exports the library surface for programmatic use and tests.
  */
 
 export { config } from "./config.js";
@@ -11,6 +12,9 @@ export { getDriver, newSession, withSession, initSchema, closeDriver } from "./d
 export { Mutex, graphMutationLock } from "./lock.js";
 export { Scheduler } from "./scheduler.js";
 export type { Heartbeat } from "./scheduler.js";
+export { startDaemon } from "./daemon.js";
+export { provenanceFor, bestProvenance } from "./provenance.js";
+export type { Provenance, SourceClass } from "./provenance.js";
 
 export {
   embed,
@@ -40,6 +44,8 @@ export { isImportant, heuristic, hasFactKeyword } from "./rag/importance.js";
 export { summarizeForExtraction } from "./rag/summarize.js";
 export { retrieve } from "./rag/retrieve.js";
 export type { RetrievalResult } from "./rag/retrieve.js";
+export { getGraphView } from "./graph-view.js";
+export type { GraphView, GraphViewNode, GraphViewEdge } from "./graph-view.js";
 export { computeConfidence, confidenceLabel } from "./confidence.js";
 export type { ConfidenceInput } from "./confidence.js";
 export {

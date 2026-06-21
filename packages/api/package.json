@@ -1,0 +1,11 @@
+{
+  "name": "@lattice/api",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "main": "src/main.ts",
+  "description": "Lattice control-plane HTTP API + source connectors (depends on @lattice/core).",
+  "dependencies": {
+    "@lattice/core": "*"
+  }
+}

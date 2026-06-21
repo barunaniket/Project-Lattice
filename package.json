@@ -6,7 +6,7 @@
     "packages/*"
   ],
   "scripts": {
-    "daemon": "tsx --env-file=.env packages/core/src/daemon.ts",
+    "daemon": "tsx --env-file=.env packages/api/src/main.ts",
     "demo": "tsx --env-file=.env packages/core/src/demo.ts",
     "ingest": "tsx --env-file=.env packages/core/src/cli-ingest.ts",
     "backfill": "tsx --env-file=.env packages/core/src/cli-backfill.ts",
@@ -14,6 +14,7 @@
     "ask": "tsx --env-file=.env packages/core/src/cli-ask.ts",
     "insights": "tsx --env-file=.env packages/core/src/cli-insights.ts",
     "howto": "tsx --env-file=.env packages/core/src/cli-howto.ts",
+    "connect:slack": "tsx --env-file=.env packages/api/src/cli-connect-slack.ts",
     "agent:pdf": "tsx --env-file=.env packages/agents/src/cli-pdf.ts",
     "agent:docx": "tsx --env-file=.env packages/agents/src/cli-docx.ts",
     "agent:xlsx": "tsx --env-file=.env packages/agents/src/cli-xlsx.ts",

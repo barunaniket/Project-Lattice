@@ -17,6 +17,8 @@
     "packages/core/src/**/*.ts",
     "packages/core/test/**/*.ts",
     "packages/core/eval/**/*.ts",
-    "packages/agents/src/**/*.ts"
+    "packages/agents/src/**/*.ts",
+    "packages/api/src/**/*.ts",
+    "packages/api/test/**/*.ts"
   ]
 }
