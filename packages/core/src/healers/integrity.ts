@@ -31,8 +31,7 @@ async function detect(): Promise<Repair[]> {
 
     const dangling = await session.run(`
       MATCH (a:LatticeNode)-[r:CONNECTION]->(b:LatticeNode)
-      WHERE coalesce(a.status, 'active') = 'tombstoned'
-         OR coalesce(b.status, 'active') = 'tombstoned'
+      WHERE a.status = 'tombstoned' OR b.status = 'tombstoned'
       RETURN a.id AS from, b.id AS to, r.type AS type, properties(r) AS props
     `);
     for (const rec of dangling.records) {

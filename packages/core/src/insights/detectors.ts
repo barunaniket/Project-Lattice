@@ -37,7 +37,7 @@ async function detectSpof(): Promise<Situation[]> {
     const res = await s.run(
       `
       MATCH (p:LatticeNode)-[r:CONNECTION]->(t:LatticeNode)
-      WHERE coalesce(p.status,'active')='active' AND coalesce(t.status,'active')='active'
+      WHERE p.status='active' AND t.status='active'
         AND r.type IN ${OWNS} AND r.valid_to = $inf
       WITH p, collect(DISTINCT t) AS owned
       WHERE size(owned) >= $threshold
@@ -77,9 +77,9 @@ async function detectUnowned(): Promise<Situation[]> {
   return withSession(async (s) => {
     const res = await s.run(
       `
-      MATCH (sys:LatticeNode) WHERE sys.type='System' AND coalesce(sys.status,'active')='active'
+      MATCH (sys:LatticeNode) WHERE sys.type='System' AND sys.status='active'
       OPTIONAL MATCH (x:LatticeNode)-[r:CONNECTION]->(sys)
-        WHERE r.type IN ${OWNS} AND r.valid_to = $inf AND coalesce(x.status,'active')='active'
+        WHERE r.type IN ${OWNS} AND r.valid_to = $inf AND x.status='active'
       WITH sys, count(r) AS owners
       WHERE owners = 0
       RETURN sys.id AS sid, sys.label AS slabel
@@ -110,8 +110,7 @@ async function detectOwnershipConflict(): Promise<Situation[]> {
       MATCH (a:LatticeNode)-[r1:CONNECTION]->(sys:LatticeNode)<-[r2:CONNECTION]-(b:LatticeNode)
       WHERE r1.type='RESPONSIBLE_FOR' AND r2.type='RESPONSIBLE_FOR'
         AND r1.valid_to = $inf AND r2.valid_to = $inf AND a.id < b.id
-        AND coalesce(a.status,'active')='active' AND coalesce(b.status,'active')='active'
-        AND coalesce(sys.status,'active')='active'
+        AND a.status='active' AND b.status='active' AND sys.status='active'
       RETURN sys.id AS sid, sys.label AS slabel, a.id AS aid, a.label AS al, b.id AS bid, b.label AS bl
       `,
       { inf: config.validToInfinity }
@@ -139,7 +138,7 @@ async function detectTrendWatch(topN = 3): Promise<Situation[]> {
   return withSession(async (s) => {
     const res = await s.run(
       `
-      MATCH (sys:LatticeNode) WHERE sys.type='System' AND coalesce(sys.status,'active')='active'
+      MATCH (sys:LatticeNode) WHERE sys.type='System' AND sys.status='active'
       OPTIONAL MATCH (sys)-[r:CONNECTION]-(:LatticeNode) WHERE r.valid_to = $inf
       WITH sys, count(r) AS degree
       WHERE degree > 0

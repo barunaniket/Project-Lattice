@@ -235,3 +235,105 @@ retrieval; a new distillation detector under `healers/` reusing the judge lane; 
    design above). Replaces the `:Lesson` distillation step. *(The procedural loop.)*
 3. Action-boundary fields (`safe_to_act_when` / `expires_at` / `avoid`) on promoted memories.
 4. Commitments via the `Scheduler` for timed follow-ups.
+
+---
+
+## Brain efficiency & quality hardening *(from a code audit)*
+
+Findings from an audit of the write path, schema, read/heal/sensemaking, and LLM lanes. Two headline
+items were verified directly in code; the rest are credible scan findings to confirm at implementation.
+**Scale caveat:** several of these only bite as the graph grows — at prototype size they're cheap
+insurance, not urgent. Tackle the "matters now" ones first.
+
+### Efficiency / throughput
+1. **Per-lane throttle *(verified; matters now — this froze the soak)*.** `throttle.ts` is a SINGLE global
+   `throttleChain` shared by all three lanes (extraction/NVIDIA, judge/minimax, embedding/Mistral), so a
+   free judge or embedding call waits behind the rate-limited extraction lane and vice versa — the
+   "separate lanes" aren't actually parallel. **Fix:** split into per-lane throttle chains so healing +
+   retrieval + embeddings stay responsive even when extraction is saturated (extraction itself is still
+   capped at 40 RPM). *Effort: med · Impact: HIGH.*
+2. **Batch the commit *(med-high)*.** `database.ts reconcileAndCommitGraph` does one `session.run` per
+   node AND per edge (N+1 round-trips) plus a sequential `embed()` per changed label — all under
+   `graphMutationLock`, so a slow commit blocks healers. **Fix:** `UNWIND`-batch the node/edge MERGEs +
+   `embedBatch` the labels → shrink lock-hold from seconds to ~100s of ms.
+3. **Missing indexes + non-sargable status filters *(HIGH at scale, irrelevant now)*.** Schema indexes
+   only `:LatticeNode(id|type)`, `:IngestDoc(status)`, `:HealEvent(id)`. Missing `:LatticeNode(status)`
+   and `:BrainTask(status)`. **Nuance:** queries use `coalesce(n.status,'active')='active'`, which
+   **defeats any index** — so also rewrite to `WHERE n.status='active'` (status is always set on create).
+   Land before real data volume.
+4. **Per-poll full-graph load + recompute-everything loops *(low-med; pairs with the frontend)*.**
+   `/graph` re-scans all nodes+edges every poll (no cache); community + heal passes recompute over the
+   whole graph each cycle with no change-detection. **Fix:** short TTL cache on `/graph`; skip
+   community/heal work when nothing changed since the last run.
+5. **Multi-hop retrieval round-trips *(low; latency at scale)*.** `graphContextMultiHop` does ~4 sequential
+   Cypher round-trips (per-hop BFS + node details + induced edges). Could collapse to fewer queries.
+6. **429 backoff on failed brain batches *(low-med)*.** `failBrainBatch` re-queues immediately with no
+   `next_attempt_at`, so the loop can re-claim a failing batch every tick. Add exponential backoff.
+
+### Quality / correctness ("better")
+7. **Dedup misses near-duplicates *(low effort · medium win)*.** `Billing System` vs `Acme Billing System`
+   sit at the 0.86 threshold and don't merge (the gap the soak + the `conflict`/dedup behaviour exposed).
+   **Fix:** a cheap substring/prefix heuristic (after stop-word normalization) that force-pairs
+   containment cases for the judge, bypassing the borderline cosine.
+8. **Timeline ownership-transfer can stick in COEXIST forever *(medium)*.** Once `judgeSupersession`
+   returns COEXISTS, the `:CoexistPair` memo means the pair is never re-judged — so an ambiguous owner
+   (the Dev→Lena case the `conflict_ownership` insight detector surfaces) stays unresolved. **Fix:** a TTL
+   on the COEXIST memo, or re-judge when a new contradicting edge appears.
+
+### Suggested first bundle
+**#1 (per-lane throttle) + #7 (dedup near-dupes) + #8 (timeline COEXIST)** — fixes observed problems (the
+throughput freeze + correctness the brain already reports on itself), all low-to-medium effort. Hold #3
+(indexes) and #4 (caching) for when there's real volume / the frontend lands.
+
+---
+
+## Skills layer — executable company procedures *(the north star)*
+
+**The thesis:** everything so far makes the brain know **facts** (declarative: "Sam owns Billing").
+The missing primitive is **skills** — *executable, conditional procedures* that encode **how the company
+actually operates**: *"When a refund request > $10k comes in, loop in the account manager before
+approving."* That's not a document or a fact — it's a trigger → steps → thresholds → exceptions →
+escalation. This is the layer that turns a knowledge base into an **operating system for the company**:
+an agent that doesn't just *answer* "what's the refund policy?" but *acts* — "how do I get this done
+here?" — with the right thresholds and escalation paths baked in.
+
+### The core architectural call: skills sit ON TOP of the fact graph
+A skill does **not** replace the knowledge store — it **resolves against it at execution time.** "Loop in
+the account manager" is only executable because the brain can answer *who is the account manager for this
+account, right now*. So the fact-brain we built is the **live substrate** every procedure runs against;
+the skill is the logic, the graph is the current context. (This is why building the fact-brain first was
+the right order, not a detour.)
+
+### Why we're well-positioned (most of this is plumbing we already have)
+- **Freshness = the trust engine, already built.** A stale skill is *worse than nothing* — agents follow
+  it confidently when it's wrong. Our **self-healing + bitemporal + supersession** already retires a
+  procedure the moment a newer message contradicts it. The hardest stated requirement is largely solved.
+- **Provenance + confidence** → an agent knows when it's safe to *act* on a skill ("confirmed by the
+  support lead 2 weeks ago") vs *defer to a human* (low-confidence, single-source).
+- **Agents** are the **executors** (the "executable" half). **Insights / brain-asks-questions** is the
+  seed of **elicitation**.
+
+### The genuinely new + hard parts (NOT plumbing)
+1. **Procedural representation** — `:Procedure {trigger, steps, thresholds, exceptions, escalation}` as a
+   first-class type, with provenance + confidence + `last_confirmed`, linked into the graph so steps
+   reference real entities/owners.
+2. **Elicitation — the core problem (product *and* process, not just code).** The knowledge lives in
+   people's heads. The brain must be **active**: mine recurring decision patterns from chat ("every time
+   a >$10k refund came up, someone looped in the AM"), propose a candidate procedure, and **ask a human
+   to confirm** ("is this the rule?"). This is the insights/"brain-asks-questions" pattern aimed at
+   *procedures*. The moat is here.
+3. **Procedure mining from chat** — detecting *behavioral patterns*, not statements (different from fact
+   extraction).
+4. **Confident execution or defer** — an agent must hit the thresholds/escalations *and* know when its
+   confidence is too low to act alone.
+5. **Re-confirmation for freshness** — periodically ask "is this still how we do it?" so procedures don't
+   silently rot even when nothing contradicts them.
+
+### Sequencing
+After the **frontend cockpit** — elicitation and procedure-confirmation need a human surface to ask
+questions and confirm (the same UI that captures insight accept/dismiss). The frontend is the
+prerequisite that makes the skills layer's hard half (elicitation) possible.
+
+**Touches:** new `:Procedure` model in `database.ts`; a procedure-mining detector (chat patterns) reusing
+the judge lane; the elicitation/confirmation loop (insights + frontend); an executor path in the agents
+that resolves a procedure's steps against the live graph; freshness via the existing healers.

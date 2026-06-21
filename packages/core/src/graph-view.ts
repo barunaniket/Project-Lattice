@@ -58,8 +58,15 @@ export interface GraphView {
   generatedAt: number;
 }
 
+// Short-lived cache so frequent frontend polls don't re-scan the whole graph every time.
+let viewCache: { healLimit: number; view: GraphView; at: number } | null = null;
+
 export async function getGraphView(healLimit = 25): Promise<GraphView> {
-  return withSession(async (session) => {
+  const now = Date.now();
+  if (viewCache && viewCache.healLimit === healLimit && now - viewCache.at < config.graphCacheTtlMs) {
+    return viewCache.view;
+  }
+  const view = await withSession(async (session) => {
     const nodesRes = await session.run(`
       MATCH (n:LatticeNode)
       RETURN n.id AS id, n.type AS type, n.label AS label,
@@ -138,4 +145,6 @@ export async function getGraphView(healLimit = 25): Promise<GraphView> {
     const insights = await insightCount();
     return { nodes, edges, heals, ingest, brainQueue, communities, insights, generatedAt: Date.now() };
   });
+  viewCache = { healLimit, view, at: Date.now() };
+  return view;
 }

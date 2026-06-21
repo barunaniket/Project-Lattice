@@ -1,6 +1,6 @@
 import { GraphFragment } from "./extractor.js";
 import { withSession } from "./db.js";
-import { embed } from "./llm.js";
+import { embedBatch } from "./llm.js";
 import { openai } from "./extractor.js";
 import { config } from "./config.js";
 import { Provenance } from "./provenance.js";
@@ -26,7 +26,7 @@ export async function getExistingSystemEntities(): Promise<
     try {
       const result = await session.run(`
         MATCH (n:LatticeNode)
-        WHERE coalesce(n.status, 'active') = 'active'
+        WHERE n.status = 'active'
         RETURN n.id AS id, n.type AS type, n.label AS label
       `);
       return result.records.map((record) => ({
@@ -77,17 +77,18 @@ export async function reconcileAndCommitGraph(
       documentDate,
     });
 
-    // --- Nodes: idempotent upsert, then refresh embedding only if the label changed. ---
-    for (const node of fragment.nodes) {
+    // --- Nodes: ONE UNWIND upsert for the whole fragment, then batch-embed only changed labels. ---
+    if (fragment.nodes.length > 0) {
       const res = await session.run(
         `
-        MERGE (n:LatticeNode { id: $id })
-        ON CREATE SET n.type = $type, n.label = $label, n.status = 'active',
+        UNWIND $nodes AS row
+        MERGE (n:LatticeNode { id: row.id })
+        ON CREATE SET n.type = row.type, n.label = row.label, n.status = 'active',
                       n.created_at = timestamp(), n.last_seen = timestamp(),
                       n.source_class = $sourceClass, n.source_authority = $sourceAuthority, n.source_ref = $sourceRef,
                       n.source_refs = CASE WHEN $sourceRef IS NULL THEN [] ELSE [$sourceRef] END,
                       n.corroboration = CASE WHEN $sourceRef IS NULL THEN 0 ELSE 1 END
-        ON MATCH SET n.last_seen = timestamp(), n.label = $label, n.type = $type,
+        ON MATCH SET n.last_seen = timestamp(), n.label = row.label, n.type = row.type,
                      n.source_refs = CASE WHEN $sourceRef IS NOT NULL AND NOT $sourceRef IN coalesce(n.source_refs, [])
                                           THEN coalesce(n.source_refs, []) + $sourceRef ELSE coalesce(n.source_refs, []) END,
                      n.source_class = CASE WHEN $sourceAuthority > coalesce(n.source_authority, -1.0)
@@ -97,47 +98,57 @@ export async function reconcileAndCommitGraph(
                      n.source_authority = CASE WHEN $sourceAuthority > coalesce(n.source_authority, -1.0)
                                                THEN $sourceAuthority ELSE n.source_authority END
         SET n.corroboration = size(coalesce(n.source_refs, []))
-        RETURN n.embedding_label AS embeddingLabel
+        RETURN row.id AS id, row.label AS label, n.embedding_label AS embeddingLabel
         `,
-        { id: node.id, type: node.type, label: node.label, sourceClass, sourceAuthority, sourceRef }
+        {
+          nodes: fragment.nodes.map((n) => ({ id: n.id, type: n.type, label: n.label })),
+          sourceClass,
+          sourceAuthority,
+          sourceRef,
+        }
       );
 
-      const currentEmbeddingLabel = res.records[0]?.get("embeddingLabel") ?? null;
-      if (currentEmbeddingLabel !== node.label) {
+      // (Re)embed only nodes whose label changed or that are new — a single batched embed call.
+      const toEmbed = res.records
+        .filter((r) => (r.get("embeddingLabel") ?? null) !== r.get("label"))
+        .map((r) => ({ id: r.get("id") as string, label: r.get("label") as string }));
+      if (toEmbed.length > 0) {
         try {
-          const vector = await embed(node.label);
+          const vectors = await embedBatch(toEmbed.map((n) => n.label));
           await session.run(
-            `MATCH (n:LatticeNode { id: $id })
-             SET n.embedding = $embedding, n.embedding_label = $label`,
-            { id: node.id, embedding: vector, label: node.label }
+            `UNWIND $rows AS row
+             MATCH (n:LatticeNode { id: row.id })
+             SET n.embedding = row.vec, n.embedding_label = row.label`,
+            { rows: toEmbed.map((n, i) => ({ id: n.id, label: n.label, vec: vectors[i] })) }
           );
         } catch (err) {
-          // Non-fatal: dedup healer will lazily backfill missing embeddings later.
-          log.warn("embedding failed; node committed without vector", {
-            id: node.id,
+          // Non-fatal: the dedup healer lazily backfills missing embeddings later.
+          log.warn("batch embedding failed; nodes committed without vectors", {
+            count: toEmbed.length,
             err: (err as Error).message,
           });
         }
       }
     }
 
-    // --- Edges: temporal upsert keyed by (source, type, target). ---
-    for (const edge of fragment.edges) {
+    // --- Edges: ONE UNWIND temporal upsert keyed by (source, type, target). ---
+    if (fragment.edges.length > 0) {
       await session.run(
         `
-        MERGE (source:LatticeNode { id: $source })
+        UNWIND $edges AS row
+        MERGE (source:LatticeNode { id: row.source })
           ON CREATE SET source.status = 'active', source.created_at = timestamp()
-        MERGE (target:LatticeNode { id: $target })
+        MERGE (target:LatticeNode { id: row.target })
           ON CREATE SET target.status = 'active', target.created_at = timestamp()
-        MERGE (source)-[r:CONNECTION { type: $type }]->(target)
+        MERGE (source)-[r:CONNECTION { type: row.type }]->(target)
           ON CREATE SET r.created_at = timestamp(), r.updated_at = timestamp(),
-                        r.description = $description, r.last_source_doc = $sourceDoc,
+                        r.description = row.description, r.last_source_doc = $sourceDoc,
                         r.document_date = $documentDate, r.doc_ts = $docTs,
                         r.valid_from = $documentDate, r.valid_to = $validToInfinity,
                         r.source_class = $sourceClass, r.source_authority = $sourceAuthority, r.source_ref = $sourceRef,
                         r.source_refs = CASE WHEN $sourceRef IS NULL THEN [] ELSE [$sourceRef] END,
                         r.corroboration = CASE WHEN $sourceRef IS NULL THEN 0 ELSE 1 END
-          ON MATCH SET r.updated_at = timestamp(), r.description = $description,
+          ON MATCH SET r.updated_at = timestamp(), r.description = row.description,
                        r.last_source_doc = $sourceDoc,
                        r.source_refs = CASE WHEN $sourceRef IS NOT NULL AND NOT $sourceRef IN coalesce(r.source_refs, [])
                                             THEN coalesce(r.source_refs, []) + $sourceRef ELSE coalesce(r.source_refs, []) END,
@@ -154,10 +165,12 @@ export async function reconcileAndCommitGraph(
         SET r.corroboration = size(coalesce(r.source_refs, []))
         `,
         {
-          source: edge.source,
-          target: edge.target,
-          type: edge.type,
-          description: edge.description,
+          edges: fragment.edges.map((e) => ({
+            source: e.source,
+            target: e.target,
+            type: e.type,
+            description: e.description,
+          })),
           sourceDoc,
           documentDate,
           docTs,
@@ -188,7 +201,7 @@ export async function generateNodeMarkdownSummary(nodeId: string): Promise<strin
         `
         MATCH (target:LatticeNode { id: $id })
         OPTIONAL MATCH (target)-[r:CONNECTION]-(neighbor:LatticeNode)
-        WHERE coalesce(neighbor.status, 'active') = 'active'
+        WHERE neighbor.status = 'active'
         RETURN target, r, neighbor
         `,
         { id: nodeId }

@@ -70,7 +70,7 @@ async function graphContextMultiHop(
       const res = await session.run(
         `
         MATCH (n:LatticeNode)-[r:CONNECTION]-(m:LatticeNode)
-        WHERE n.id IN $frontier AND coalesce(m.status,'active') = 'active'
+        WHERE n.id IN $frontier AND m.status = 'active'
         RETURN DISTINCT m.id AS id
         `,
         { frontier }
@@ -94,7 +94,7 @@ async function graphContextMultiHop(
     const nodesRes = await session.run(
       `
       MATCH (n:LatticeNode)
-      WHERE n.id IN $ids AND coalesce(n.status,'active') = 'active'
+      WHERE n.id IN $ids AND n.status = 'active'
       RETURN n.id AS id, n.type AS type, n.label AS label,
              n.source_authority AS authority, coalesce(n.corroboration, 0) AS corroboration
       `,

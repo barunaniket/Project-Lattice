@@ -53,7 +53,10 @@ export async function initSchema(): Promise<void> {
       "CREATE CONSTRAINT ON (n:LatticeNode) ASSERT n.id IS UNIQUE",
       "CREATE INDEX ON :LatticeNode(id)",
       "CREATE INDEX ON :LatticeNode(type)",
+      // status is filtered constantly (active vs tombstoned); index it so those filters don't full-scan.
+      "CREATE INDEX ON :LatticeNode(status)",
       "CREATE INDEX ON :IngestDoc(status)",
+      "CREATE INDEX ON :BrainTask(status)",
       "CREATE INDEX ON :HealEvent(id)",
     ];
     for (const stmt of statements) {
@@ -63,6 +66,13 @@ export async function initSchema(): Promise<void> {
         // Constraint/index already present, or unsupported syntax on this build — log and continue.
         log.debug("initSchema statement skipped", { stmt, err: (err as Error).message });
       }
+    }
+    // Guarantee every node has a non-null status so index-eligible `n.status='active'` filters (which
+    // replaced `coalesce(n.status,'active')='active'`) stay correct even for any legacy/edge-created node.
+    try {
+      await session.run("MATCH (n:LatticeNode) WHERE n.status IS NULL SET n.status = 'active'");
+    } catch (err) {
+      log.debug("status backfill skipped", { err: (err as Error).message });
     }
   });
   log.info("schema initialized");

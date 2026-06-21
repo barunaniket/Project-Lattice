@@ -83,7 +83,7 @@ async function readActiveNodes(): Promise<NodeRow[]> {
   return withSession(async (session) => {
     const res = await session.run(`
       MATCH (n:LatticeNode)
-      WHERE coalesce(n.status, 'active') = 'active'
+      WHERE n.status = 'active'
       RETURN n.id AS id, n.type AS type, n.label AS label,
              n.embedding AS embedding, n.created_at AS createdAt
     `);

@@ -148,6 +148,8 @@ export const config = {
   agentMemoryCollection: envStr("LATTICE_AGENT_MEMORY_COLLECTION", "lattice_agent_memory"),
   // Global sensemaking: community summaries live in their own collection (routed to for "global" queries).
   communitiesCollection: envStr("LATTICE_COMMUNITIES_COLLECTION", "lattice_communities"),
+  // /graph is polled frequently by the frontend; cache the projection briefly to coalesce rapid polls.
+  graphCacheTtlMs: envInt("LATTICE_GRAPH_CACHE_TTL_MS", 1000),
   embeddingDim: envInt("LATTICE_EMBEDDING_DIM", 1024), // nv-embedqa-e5-v5 = 1024
   // Smaller chunks keep a buried single-sentence fact from being averaged away inside a large,
   // filler-heavy chunk (the benchmark's needle failed at 2400 because one vector summarized ~2400

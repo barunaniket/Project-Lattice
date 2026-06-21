@@ -71,6 +71,7 @@ export async function resetCommunities(): Promise<void> {
   } catch (err) {
     log.warn("clear :Community nodes skipped", { err: (err as Error).message });
   }
+  lastCommunitySignature = null; // force a fresh sweep after a reset
 }
 
 /** Detect communities over active LatticeNodes (MAGE Louvain). Returns communityId -> member node ids. */
@@ -80,7 +81,7 @@ export async function detectCommunities(): Promise<Map<number, string[]>> {
       `
       CALL community_detection.get() YIELD node, community_id
       WITH node, community_id
-      WHERE 'LatticeNode' IN labels(node) AND coalesce(node.status,'active') = 'active'
+      WHERE 'LatticeNode' IN labels(node) AND node.status = 'active'
       RETURN node.id AS id, community_id AS cid
       `
     );
@@ -126,8 +127,27 @@ async function describeCommunity(ids: string[]): Promise<{ entities: string; rel
  * Recompute community summaries: detect → summarize (judge lane) → store as :Community + embed into the
  * communities collection. Returns the number of communities summarized. Fail-safe per community.
  */
+// Skip the (expensive, LLM-heavy) sweep when the graph hasn't changed since the last completed run.
+let lastCommunitySignature: string | null = null;
+
+/** A cheap fingerprint of graph state (counts + newest timestamps) to detect "nothing changed". */
+async function graphSignature(): Promise<string> {
+  return withSession(async (s) => {
+    const n = await s.run("MATCH (n:LatticeNode) RETURN count(n) AS c, max(n.last_seen) AS m");
+    const e = await s.run("MATCH ()-[r:CONNECTION]->() RETURN count(r) AS c, max(r.updated_at) AS m");
+    const num = (x: unknown) => Number(x ?? 0);
+    return `${num(n.records[0]?.get("c"))}:${num(n.records[0]?.get("m"))}:${num(e.records[0]?.get("c"))}:${num(e.records[0]?.get("m"))}`;
+  });
+}
+
 export async function runCommunitySummaries(): Promise<number> {
   if (!(await ensureCommunities())) return 0;
+
+  const signature = await graphSignature();
+  if (lastCommunitySignature !== null && signature === lastCommunitySignature) {
+    log.info("community summaries skipped (no graph change)");
+    return 0;
+  }
 
   const communities = await detectCommunities();
   // Largest communities first; only those big enough to be a "theme"; capped per sweep.
@@ -174,6 +194,9 @@ export async function runCommunitySummaries(): Promise<number> {
       log.warn("community summary failed; skipping", { cid, err: (err as Error).message });
     }
   }
+  // Memoize the signature only on a completed pass — but NOT when work was due yet nothing got
+  // summarized (e.g. the judge lane was down), so a transient failure retries next cycle.
+  if (done > 0 || ranked.length === 0) lastCommunitySignature = signature;
   log.info("community summaries refreshed", { detected: communities.size, summarized: done });
   return done;
 }
