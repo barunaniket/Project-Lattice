@@ -18,6 +18,8 @@ import { graphMutationLock } from "../lock.js";
 import { config } from "../config.js";
 import { judgeSupersession } from "../llm.js";
 import { recordHeal, loadRevertedRefs, TimelineBefore } from "../heal-audit.js";
+import { markNodesDirty } from "./heal-scope.js";
+import { fullHealContext, inScope, confirmedJudge, type HealContext } from "./heal-context.js";
 import { createLogger } from "../logger.js";
 
 const log = createLogger("healer:timeline");
@@ -66,6 +68,7 @@ async function detect(): Promise<Candidate[]> {
             (src)-[r2:CONNECTION]->(other:LatticeNode)
       WHERE r1.type = r2.type
         AND r1.valid_to = $inf AND r2.valid_to = $inf
+        AND coalesce(r1.inferred, false) = false AND coalesce(r2.inferred, false) = false
         AND r1.doc_ts < r2.doc_ts
         AND dest.id <> other.id
       RETURN src.id AS retireSource, src.label AS subjectLabel, r1.type AS type,
@@ -83,6 +86,7 @@ async function detect(): Promise<Candidate[]> {
             (src2:LatticeNode)-[r2:CONNECTION]->(dest)
       WHERE r1.type = r2.type
         AND r1.valid_to = $inf AND r2.valid_to = $inf
+        AND coalesce(r1.inferred, false) = false AND coalesce(r2.inferred, false) = false
         AND r1.doc_ts < r2.doc_ts
         AND src1.id <> src2.id
       RETURN src1.id AS retireSource, dest.label AS subjectLabel, r1.type AS type,
@@ -176,12 +180,26 @@ async function retire(c: Candidate): Promise<boolean> {
         return true;
       })
     )
-  );
+  ).then(async (acted) => {
+    if (acted) await markNodesDirty([c.retireSource, c.retireTarget]);
+    return acted;
+  });
+}
+
+/** Stakes of a retirement = the authority of the edge being retired (retiring a trusted fact is risky). */
+function stakes(c: Candidate): number {
+  return Math.max(c.olderAuthority ?? 0, c.newerAuthority ?? 0);
 }
 
 /** Run one timeline-healing pass. Returns the number of edges retired. */
-export async function runTimelineHealer(): Promise<number> {
-  const candidates = await detect();
+export async function runTimelineHealer(ctx?: HealContext): Promise<number> {
+  const cx = ctx ?? fullHealContext(config.timelineBudgetPerCycle);
+  let candidates = await detect();
+  // Incremental scope: only judge pairs where the subject/targets changed this cycle.
+  candidates = candidates.filter((c) => inScope(cx, c.retireSource, c.retireTarget));
+  // Rank: judge the highest-authority retirements first (best use of budget).
+  candidates.sort((a, b) => stakes(b) - stakes(a));
+  cx.report.candidates = candidates.length;
   if (candidates.length === 0) return 0;
 
   const coexistMemo = await loadCoexistMemo();
@@ -193,39 +211,45 @@ export async function runTimelineHealer(): Promise<number> {
   for (const c of candidates) {
     const edgeKey = `${c.retireSource}|${c.retireType}|${c.retireTarget}`;
     if (retiredKeys.has(edgeKey)) continue;
-    // The audit ref this retirement would produce — if a human reverted it before, leave it alone.
-    if (revertedRefs.has(`${c.retireSource}-[${c.retireType}]->${c.retireTarget}`)) continue;
+    const auditRef = `${c.retireSource}-[${c.retireType}]->${c.retireTarget}`;
+    // If a human reverted it before, or the damper froze it as flapping, leave it alone.
+    if (revertedRefs.has(auditRef) || cx.frozen.has(auditRef)) continue;
 
     const memo = coexistKey(c);
     if (coexistMemo.has(memo)) continue;
 
-    if (judgeCalls >= config.timelineBudgetPerCycle) {
-      log.info("timeline judge budget reached; remaining pairs deferred", {
-        budget: config.timelineBudgetPerCycle,
-      });
+    if (judgeCalls >= cx.budget) {
+      log.info("timeline judge budget reached; remaining pairs deferred", { budget: cx.budget });
       break;
     }
-    judgeCalls += 1;
 
     let supersedes: boolean;
+    let calls: number;
     try {
-      supersedes = await judgeSupersession({
-        sourceLabel: c.subjectLabel,
-        type: c.type,
-        olderTargetLabel: c.olderLabel,
-        olderDesc: c.olderDesc,
-        olderDate: c.olderDate,
-        newerTargetLabel: c.newerLabel,
-        newerDesc: c.newerDesc,
-        newerDate: c.newerDate,
-        olderAuthority: c.olderAuthority,
-        newerAuthority: c.newerAuthority,
-      });
+      // Retiring a high-authority fact is high-stakes — escalate to a majority vote.
+      ({ verdict: supersedes, calls } = await confirmedJudge(
+        () =>
+          judgeSupersession({
+            sourceLabel: c.subjectLabel,
+            type: c.type,
+            olderTargetLabel: c.olderLabel,
+            olderDesc: c.olderDesc,
+            olderDate: c.olderDate,
+            newerTargetLabel: c.newerLabel,
+            newerDesc: c.newerDesc,
+            newerDate: c.newerDate,
+            olderAuthority: c.olderAuthority,
+            newerAuthority: c.newerAuthority,
+          }),
+        stakes(c) >= 0.8,
+        cx.escalateSamples
+      ));
     } catch (err) {
       // LLM unreachable -> fail safe: do NOT retire, and do NOT memo (retry next cycle).
       log.warn("supersession judge failed; leaving edge active", { err: (err as Error).message });
       continue;
     }
+    judgeCalls += calls;
 
     if (!supersedes) {
       await saveCoexistMemo(memo);
@@ -239,6 +263,8 @@ export async function runTimelineHealer(): Promise<number> {
     }
   }
 
+  cx.report.judgeCalls = judgeCalls;
+  cx.report.mutations = healed;
   if (judgeCalls > 0) log.info("timeline pass complete", { candidates: candidates.length, judgeCalls, healed });
   return healed;
 }

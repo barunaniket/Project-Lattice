@@ -31,6 +31,10 @@ export interface ContextEdge {
   active: boolean;
   corroboration: number;
   confidence: number;
+  /** True = brain-DERIVED (reasoner), not stated in any source. */
+  inferred: boolean;
+  /** 'transitive' | 'ownership' | … (null for stated facts). */
+  inferenceType: string | null;
 }
 export interface RetrievalResult {
   passages: Array<{
@@ -121,7 +125,8 @@ async function graphContextMultiHop(
       WHERE a.id IN $ids AND b.id IN $ids
       RETURN a.id AS source, b.id AS target, r.type AS type, r.description AS description,
              r.valid_to AS validTo, r.source_authority AS authority,
-             coalesce(r.corroboration, 0) AS corroboration
+             coalesce(r.corroboration, 0) AS corroboration,
+             coalesce(r.inferred, false) AS inferred, r.inference_type AS inferenceType
       `,
       { ids }
     );
@@ -144,6 +149,8 @@ async function graphContextMultiHop(
         active: rec.get("validTo") === config.validToInfinity,
         corroboration,
         confidence: computeConfidence({ sourceAuthority: authority, corroboration }),
+        inferred: rec.get("inferred") === true,
+        inferenceType: rec.get("inferenceType") ?? null,
       });
     }
 

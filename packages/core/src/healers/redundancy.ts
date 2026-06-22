@@ -16,6 +16,8 @@ import { graphMutationLock } from "../lock.js";
 import { config } from "../config.js";
 import { judgeRedundantRelation } from "../llm.js";
 import { recordHeal, IntegrityBefore, EdgeSnapshot } from "../heal-audit.js";
+import { markNodesDirty } from "./heal-scope.js";
+import { fullHealContext, inScope, type HealContext } from "./heal-context.js";
 import { createLogger } from "../logger.js";
 
 const log = createLogger("healer:redundancy");
@@ -53,7 +55,7 @@ async function detect(): Promise<Group[]> {
     const res = await session.run(
       `
       MATCH (a:LatticeNode)-[r:CONNECTION]->(b:LatticeNode)
-      WHERE r.valid_to = $inf
+      WHERE r.valid_to = $inf AND coalesce(r.inferred, false) = false
       WITH a, b, collect({ type: r.type, desc: r.description, docTs: coalesce(r.doc_ts, 0) }) AS rels
       WHERE size(rels) > 1
       RETURN a.id AS source, a.label AS sourceLabel, b.id AS target, b.label AS targetLabel, rels
@@ -124,8 +126,12 @@ async function collapse(source: string, target: string, removeType: string, keep
 }
 
 /** Run one redundancy pass. Returns the number of edges collapsed. */
-export async function runRedundancyHealer(): Promise<number> {
-  const groups = await detect();
+export async function runRedundancyHealer(ctx?: HealContext): Promise<number> {
+  const cx = ctx ?? fullHealContext(config.redundancyBudgetPerCycle);
+  let groups = await detect();
+  // Incremental scope: only collapse pairs whose endpoints changed this cycle.
+  groups = groups.filter((g) => inScope(cx, g.source, g.target));
+  cx.report.candidates = groups.length;
   if (groups.length === 0) return 0;
 
   const memo = await loadMemo();
@@ -144,10 +150,10 @@ export async function runRedundancyHealer(): Promise<number> {
         const key = pairMemoKey(g.source, g.target, a, b);
         if (memo.has(key)) continue;
 
-        if (judgeCalls >= config.redundancyBudgetPerCycle) {
-          log.info("redundancy judge budget reached; remaining pairs deferred", {
-            budget: config.redundancyBudgetPerCycle,
-          });
+        if (judgeCalls >= cx.budget) {
+          log.info("redundancy judge budget reached; remaining pairs deferred", { budget: cx.budget });
+          cx.report.judgeCalls = judgeCalls;
+          cx.report.mutations = collapsed;
           return collapsed;
         }
         judgeCalls += 1;
@@ -185,6 +191,7 @@ export async function runRedundancyHealer(): Promise<number> {
         }
 
         if (await collapse(g.source, g.target, drop.type, keep.type)) {
+          await markNodesDirty([g.source, g.target]);
           removed.add(drop.type);
           collapsed += 1;
         }
@@ -192,6 +199,8 @@ export async function runRedundancyHealer(): Promise<number> {
     }
   }
 
+  cx.report.judgeCalls = judgeCalls;
+  cx.report.mutations = collapsed;
   if (judgeCalls > 0) log.info("redundancy pass complete", { groups: groups.length, judgeCalls, collapsed });
   return collapsed;
 }

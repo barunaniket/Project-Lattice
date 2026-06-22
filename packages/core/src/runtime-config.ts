@@ -63,6 +63,10 @@ export const TUNABLES: readonly Knob[] = [
   { key: "timelineBudgetPerCycle", group: "Healers", label: "Timeline budget/cycle", type: "int", tier: "live", min: 0, max: 500, description: "Max supersession judge calls per heal cycle." },
   { key: "redundancyBudgetPerCycle", group: "Healers", label: "Redundancy budget/cycle", type: "int", tier: "live", min: 0, max: 500, description: "Max redundancy judge calls per heal cycle." },
 
+  // --- Reasoner (the inference + contradiction layer) ---
+  { key: "reasonerBudgetPerCycle", group: "Reasoner", label: "Inference budget/cycle", type: "int", tier: "live", min: 0, max: 500, description: "Max inference-judge calls per heal cycle (derived edges commit only on a confirmed verdict)." },
+  { key: "contradictionBudgetPerCycle", group: "Reasoner", label: "Contradiction budget/cycle", type: "int", tier: "live", min: 0, max: 500, description: "Max contradiction-judge calls per heal cycle." },
+
   // --- Retrieval (RAG) ---
   { key: "retrieveTopK", group: "Retrieval", label: "Top-K", type: "int", tier: "live", min: 1, max: 50, description: "Passages retrieved per query." },
   { key: "retrieveMinScore", group: "Retrieval", label: "Min score", type: "float", tier: "live", min: 0, max: 1, description: "Minimum cosine for a passage to count as relevant." },

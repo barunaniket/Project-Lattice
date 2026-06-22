@@ -217,7 +217,33 @@ const base = {
     // Agent-proposed memory enters at the lowest tier (quarantined) — only the promoter+judge
     // pipeline (deferred) can ever commit it to the brain, and best-source-wins keeps it below SOPs.
     agent: envFloat("LATTICE_AUTHORITY_AGENT", 0.2),
+    // Brain-DERIVED edges (the reasoner). LOWEST of all so any stated fact — even a chat guess —
+    // outranks an inference, and a later stated assertion promotes the inferred edge to a fact.
+    inferred: envFloat("LATTICE_AUTHORITY_INFERRED", 0.15),
   } as Record<string, number>,
+
+  // --- Reasoner (the inference + belief-revision layer) ---
+  // Master switch for the "dangerous" derived-knowledge layer. Off = brain only stores what it's told.
+  reasonerEnabled: envBool("LATTICE_REASONER_ENABLED", true),
+  // Max inference-judge LLM calls per heal cycle (derived edges are only committed on a confirmed
+  // verdict, so this caps cost like the other healer budgets).
+  reasonerBudgetPerCycle: envInt("LATTICE_REASONER_BUDGET_PER_CYCLE", 20),
+  // Max contradiction-judge LLM calls per heal cycle.
+  contradictionBudgetPerCycle: envInt("LATTICE_CONTRADICTION_BUDGET_PER_CYCLE", 20),
+
+  // --- Smarter heal loop ---
+  // Incremental healing: only judge regions touched since the last cycle (dirty-set scoping). The
+  // graph is still scanned (cheap, in-memory), but scarce LLM judge calls are spent only where the
+  // graph actually changed. Off = every healer judges the whole graph every cycle (legacy).
+  healIncrementalEnabled: envBool("LATTICE_HEAL_INCREMENTAL", true),
+  // Risk-proportional judging: high-stakes candidates (high authority / high degree) are judged this
+  // many times and decided by majority — the judge runs at temperature, so re-sampling surfaces
+  // disagreement on genuinely ambiguous mutations. 1 = no escalation.
+  healEscalateSamples: envInt("LATTICE_HEAL_ESCALATE_SAMPLES", 3),
+  // Oscillation damper: a single target_ref healed this many times within the window is "flapping"
+  // and gets FROZEN (healers skip it) and flagged for human review.
+  healFlapThreshold: envInt("LATTICE_HEAL_FLAP_THRESHOLD", 5),
+  healFlapWindowMs: envInt("LATTICE_HEAL_FLAP_WINDOW_MS", 24 * 60 * 60_000),
 
   // --- Sentinels ---
   // Open-ended validity marker for currently-active edges.

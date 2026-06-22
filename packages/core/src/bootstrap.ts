@@ -18,6 +18,7 @@ import { backfillDoc, type BulkDoc } from "./ingest-bulk.js";
 import { ensureCollection } from "./rag/vectorstore.js";
 import { chunkText } from "./rag/chunk.js";
 import { hasFactKeyword } from "./rag/importance.js";
+import { resolveDocumentDateSync } from "./date-resolver.js";
 import type { SourceClass } from "./provenance.js";
 import { createLogger } from "./logger.js";
 
@@ -66,18 +67,25 @@ interface FileDoc extends BulkDoc {
   name: string;
 }
 
+/** Build one FileDoc, resolving its authorship date from filename/header/mtime (or the explicit date). */
+function readFileDoc(full: string, name: string, explicitDate?: string | null): FileDoc {
+  const text = readFileSync(full, "utf-8");
+  const documentDate = resolveDocumentDateSync(text, { path: full, explicitDate }) ?? undefined;
+  return { name, text, source: name, documentDate };
+}
+
 /** Read a path into documents (one per text file). Throws if the path doesn't exist. */
-function collectDocs(path: string): FileDoc[] {
+function collectDocs(path: string, explicitDate?: string | null): FileDoc[] {
   if (!existsSync(path)) throw new Error(`path not found: ${path}`);
   const st = statSync(path);
   if (st.isFile()) {
-    return [{ name: basename(path), text: readFileSync(path, "utf-8"), source: basename(path) }];
+    return [readFileDoc(path, basename(path), explicitDate)];
   }
   const docs: FileDoc[] = [];
   for (const name of readdirSync(path)) {
     const full = join(path, name);
     if (statSync(full).isFile() && TEXT_EXT.has(extname(name).toLowerCase())) {
-      docs.push({ name, text: readFileSync(full, "utf-8"), source: name });
+      docs.push(readFileDoc(full, name, explicitDate));
     }
   }
   return docs;
@@ -106,7 +114,7 @@ function newJobId(): string {
  * a cheap keyword-based guess at how many chunks will be flagged for brain extraction.
  */
 export function dryRunBootstrap(opts: BootstrapOptions): DryRunEstimate {
-  const docs = collectDocs(opts.path);
+  const docs = collectDocs(opts.path, opts.documentDate);
   let totalChars = 0;
   let estimatedChunks = 0;
   let estimatedFlagged = 0;
@@ -134,7 +142,7 @@ export function bootstrapBusy(): boolean {
 export async function startBootstrap(opts: BootstrapOptions): Promise<BootstrapProgress> {
   if (activeJobId !== null) throw new Error("a bootstrap is already running");
 
-  const docs = collectDocs(opts.path); // throws on bad path before we claim the slot
+  const docs = collectDocs(opts.path, opts.documentDate); // throws on bad path before we claim the slot
   const ragUp = await ensureCollection();
   if (!ragUp) throw new Error("Qdrant is not reachable — bootstrap needs the vector store");
 

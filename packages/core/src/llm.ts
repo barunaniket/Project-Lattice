@@ -401,3 +401,97 @@ export async function judgeRedundantRelation(ctx: RedundancyContext): Promise<bo
   const decision = res.choices[0]?.message?.content?.trim().toUpperCase() ?? "";
   return decision.includes("REDUNDANT") && !decision.includes("DISTINCT");
 }
+
+export interface InferenceContext {
+  subjectLabel: string;
+  objectLabel: string;
+  /** The edge type the brain wants to assert as a derived fact. */
+  relationType: string;
+  /** What kind of inference (transitive, ownership, ...). */
+  inferenceType: string;
+  /** Human-readable premise statements the conclusion rests on. */
+  premises: string[];
+}
+
+/**
+ * The gate for the reasoner: should a DERIVED conclusion be committed as an inferred fact? This is
+ * the most dangerous mutation in the system (the brain asserting something nobody wrote), so the bar
+ * is high: confirm ONLY if the conclusion genuinely follows from the premises AND is a meaningful,
+ * durable company fact — not a vacuous transitive artifact. Returns true only on a clean CONFIRM;
+ * anything else (incl. errors, handled by the caller) -> false (no inference committed).
+ */
+export async function judgeInference(ctx: InferenceContext): Promise<boolean> {
+  const res = await withRetry("judgeInference", () =>
+    judgeClient.chat.completions.create({
+      model: config.judgeModel,
+      messages: [
+        {
+          role: "system",
+          content:
+            "You audit a company knowledge graph's REASONING. The brain wants to add a DERIVED " +
+            "relationship that was NOT explicitly stated, inferred from existing facts. Confirm it " +
+            "ONLY if BOTH hold: (1) the conclusion genuinely and necessarily follows from the " +
+            "premises, and (2) it is a meaningful, durable fact a person would find useful — not a " +
+            "trivial or vacuous chain (e.g. 'depends on' is transitive and useful; 'is responsible " +
+            "for' is NOT automatically transitive through a sub-component). Be conservative: when in " +
+            "doubt, REJECT. Respond with EXACTLY 'CONFIRM' or 'REJECT'.",
+        },
+        {
+          role: "user",
+          content:
+            `PREMISES:\n${ctx.premises.map((p, i) => `  ${i + 1}. ${p}`).join("\n")}\n\n` +
+            `PROPOSED DERIVED FACT (${ctx.inferenceType}): ` +
+            `"${ctx.subjectLabel}" -[${ctx.relationType}]-> "${ctx.objectLabel}"\n` +
+            `Does this conclusion validly and usefully follow?`,
+        },
+      ],
+      temperature: 0.1,
+      stream: false,
+    })
+  );
+  const decision = res.choices[0]?.message?.content?.trim().toUpperCase() ?? "";
+  return decision.includes("CONFIRM") && !decision.includes("REJECT");
+}
+
+export interface ContradictionContext {
+  statementA: string;
+  statementB: string;
+  authorityA?: number | null;
+  authorityB?: number | null;
+}
+
+/**
+ * Decide whether two currently-active facts genuinely CONTRADICT (cannot both be true at the same
+ * time) vs simply COEXIST. Used by the contradiction healer to retire the weaker of two conflicting
+ * facts. Conservative: a company normally holds many simultaneous truths, so only answer CONTRADICT
+ * on a real logical conflict. Returns true only on a clean CONTRADICT; anything else -> false.
+ */
+export async function judgeContradiction(ctx: ContradictionContext): Promise<boolean> {
+  const res = await withRetry("judgeContradiction", () =>
+    judgeClient.chat.completions.create({
+      model: config.judgeModel,
+      messages: [
+        {
+          role: "system",
+          content:
+            "You audit a company knowledge graph for CONTRADICTIONS. Two facts are both currently " +
+            "marked active (true now). Decide if they logically CONFLICT — they cannot both be true " +
+            "at the same time (e.g. 'X is deprecated' vs 'X is the current standard'; 'A replaces B' " +
+            "vs 'B replaces A') — or whether they can COEXIST (most pairs do). When genuinely " +
+            "ambiguous, prefer COEXIST. Respond with EXACTLY 'CONTRADICT' or 'COEXIST'.",
+        },
+        {
+          role: "user",
+          content:
+            `FACT A:${authorityNote(ctx.authorityA)} ${ctx.statementA}\n` +
+            `FACT B:${authorityNote(ctx.authorityB)} ${ctx.statementB}\n` +
+            `Do A and B contradict each other?`,
+        },
+      ],
+      temperature: 0.1,
+      stream: false,
+    })
+  );
+  const decision = res.choices[0]?.message?.content?.trim().toUpperCase() ?? "";
+  return decision.includes("CONTRADICT") && !decision.includes("COEXIST");
+}

@@ -14,21 +14,27 @@ import { initSchema, closeDriver } from "./db.js";
 import { ensureCollection } from "./rag/vectorstore.js";
 import { backfillDocs, BulkDoc } from "./ingest-bulk.js";
 import { SourceClass } from "./provenance.js";
+import { resolveDocumentDateSync } from "./date-resolver.js";
 import { createLogger } from "./logger.js";
 
 const log = createLogger("cli-backfill");
 const TEXT_EXT = new Set([".txt", ".md", ".markdown", ".log"]);
 
-function collectDocs(path: string): BulkDoc[] {
+function readDoc(full: string, name: string, explicitDate?: string | null): BulkDoc {
+  const text = readFileSync(full, "utf-8");
+  return { text, source: name, documentDate: resolveDocumentDateSync(text, { path: full, explicitDate }) ?? undefined };
+}
+
+function collectDocs(path: string, explicitDate?: string | null): BulkDoc[] {
   const st = statSync(path);
   if (st.isFile()) {
-    return [{ text: readFileSync(path, "utf-8"), source: basename(path) }];
+    return [readDoc(path, basename(path), explicitDate)];
   }
   const docs: BulkDoc[] = [];
   for (const name of readdirSync(path)) {
     const full = join(path, name);
     if (statSync(full).isFile() && TEXT_EXT.has(extname(name).toLowerCase())) {
-      docs.push({ text: readFileSync(full, "utf-8"), source: name });
+      docs.push(readDoc(full, name, explicitDate));
     }
   }
   return docs;
@@ -41,8 +47,10 @@ async function main(): Promise<void> {
   const sourceClass = args.find((a) => a.startsWith("--source-class="))?.split("=")[1] as SourceClass | undefined;
   const authorityArg = args.find((a) => a.startsWith("--authority="))?.split("=")[1];
   const sourceAuthority = authorityArg ? Number(authorityArg) : undefined;
+  // Optional explicit authorship date applied to all docs (overrides filename/header/mtime).
+  const explicitDate = args.find((a) => a.startsWith("--date="))?.split("=")[1] ?? null;
   if (!path) {
-    log.error("usage: npm run backfill -- <file-or-folder> [--source-class=doc|comms|structured|external] [--authority=0.8]");
+    log.error("usage: npm run backfill -- <file-or-folder> [--source-class=doc|comms|structured|external] [--authority=0.8] [--date=YYYY-MM-DD]");
     process.exitCode = 1;
     return;
   }
@@ -56,7 +64,7 @@ async function main(): Promise<void> {
     return;
   }
 
-  let docs = collectDocs(path);
+  let docs = collectDocs(path, explicitDate);
   if (sourceClass || sourceAuthority !== undefined) {
     docs = docs.map((d) => ({ ...d, sourceClass: sourceClass ?? d.sourceClass, sourceAuthority: sourceAuthority ?? d.sourceAuthority }));
   }

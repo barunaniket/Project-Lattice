@@ -29,15 +29,19 @@ export {
   embedBatch,
   cosineSimilarity,
   judgeDuplicate,
+  judgeInference,
+  judgeContradiction,
   chatComplete,
   withRetry,
 } from "./llm.js";
+export type { InferenceContext, ContradictionContext } from "./llm.js";
 
 export {
   reconcileAndCommitGraph,
   getExistingSystemEntities,
   generateNodeMarkdownSummary,
   docTimestamp,
+  edgeKey,
 } from "./database.js";
 
 export {
@@ -46,6 +50,7 @@ export {
   recoverInFlight,
 } from "./ingest.js";
 
+export { resolveDocumentDateSync, resolveDocumentDateLlm } from "./date-resolver.js";
 export { chunkText } from "./rag/chunk.js";
 export { ensureCollection, indexChunks, search, setChunkEntities, tagChunkEntities, getChunk, getNeighbors, isReady } from "./rag/vectorstore.js";
 export { isImportant, heuristic, hasFactKeyword } from "./rag/importance.js";
@@ -131,7 +136,11 @@ export { runTimelineHealer } from "./healers/timeline.js";
 export { runDedupHealer } from "./healers/dedup.js";
 export { runRedundancyHealer } from "./healers/redundancy.js";
 export { runIntegrityHealer } from "./healers/integrity.js";
+export { runContradictionHealer } from "./healers/contradiction.js";
+export { runReasonerHealer, reviseBeliefs } from "./healers/reasoner.js";
 export { runAllHealers } from "./healers/index.js";
+export type { HealSummary } from "./healers/index.js";
+export { listFrozenRefs, unfreezeRef } from "./healers/heal-damper.js";
 
 export {
   streamAndExtractGraph,

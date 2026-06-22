@@ -11,11 +11,12 @@ import { randomUUID } from "node:crypto";
 import { ManagedTransaction } from "neo4j-driver";
 import { withSession } from "./db.js";
 import { graphMutationLock } from "./lock.js";
+import { bumpFlap } from "./healers/heal-damper.js";
 import { createLogger } from "./logger.js";
 
 const log = createLogger("heal-audit");
 
-export type HealKind = "timeline" | "dedup" | "integrity";
+export type HealKind = "timeline" | "dedup" | "integrity" | "inference" | "belief_revision" | "contradiction";
 
 /** Snapshot of one edge for restore-on-revert. */
 export interface EdgeSnapshot {
@@ -46,6 +47,21 @@ export interface IntegrityBefore {
   edges: EdgeSnapshot[];
 }
 
+/** A reasoner inference was created; reverting DELETES the inferred edge it asserted. */
+export interface InferenceBefore {
+  source: string;
+  type: string;
+  target: string;
+}
+
+/** An edge was retired (belief revision or contradiction); reverting restores its valid_to. */
+export interface RetireBefore {
+  source: string;
+  type: string;
+  target: string;
+  prevValidTo: unknown;
+}
+
 /**
  * Record a heal event inside an active write transaction. Returns the generated event id,
  * which callers also stamp onto the rows they mutate (so a revert can target exactly them).
@@ -72,6 +88,8 @@ export async function recordHeal(
       after: JSON.stringify(after ?? null),
     }
   );
+  // Count this heal against its target_ref; the damper freezes a ref that flaps (atomic with the heal).
+  await bumpFlap(tx, targetRef);
   return id;
 }
 
@@ -120,6 +138,13 @@ export async function revertHeal(id: string): Promise<boolean> {
             break;
           case "integrity":
             await revertIntegrity(tx, event.before as IntegrityBefore);
+            break;
+          case "inference":
+            await revertInference(tx, event.before as InferenceBefore);
+            break;
+          case "belief_revision":
+          case "contradiction":
+            await revertRetire(tx, event.before as RetireBefore);
             break;
         }
         // Mark reverted AND record a :RevertLesson keyed by the heal's target_ref — a human revert is
@@ -184,6 +209,25 @@ async function revertIntegrity(tx: ManagedTransaction, before: IntegrityBefore):
   for (const e of before.edges) {
     await restoreEdge(tx, e);
   }
+}
+
+/** Undo an inference: delete the inferred edge the reasoner created. */
+async function revertInference(tx: ManagedTransaction, before: InferenceBefore): Promise<void> {
+  await tx.run(
+    `MATCH (s:LatticeNode { id: $source })-[r:CONNECTION { type: $type }]->(t:LatticeNode { id: $target })
+     WHERE coalesce(r.inferred, false) = true
+     DELETE r`,
+    { source: before.source, type: before.type, target: before.target }
+  );
+}
+
+/** Undo a retirement (belief revision / contradiction): restore the edge's previous valid_to. */
+async function revertRetire(tx: ManagedTransaction, before: RetireBefore): Promise<void> {
+  await tx.run(
+    `MATCH (s:LatticeNode { id: $source })-[r:CONNECTION { type: $type }]->(t:LatticeNode { id: $target })
+     SET r.valid_to = $prevValidTo`,
+    { source: before.source, type: before.type, target: before.target, prevValidTo: before.prevValidTo }
+  );
 }
 
 /** MERGE an edge back into place with its recorded properties. */

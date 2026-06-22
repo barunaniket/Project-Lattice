@@ -58,6 +58,10 @@ export async function initSchema(): Promise<void> {
       "CREATE INDEX ON :IngestDoc(status)",
       "CREATE INDEX ON :BrainTask(status)",
       "CREATE INDEX ON :HealEvent(id)",
+      // Incremental healing scopes work to recently-touched nodes (heal_dirty); index it so the
+      // per-cycle dirty scan doesn't full-scan the graph.
+      "CREATE INDEX ON :LatticeNode(heal_dirty)",
+      "CREATE INDEX ON :FlapState(target_ref)",
     ];
     for (const stmt of statements) {
       try {
@@ -73,6 +77,13 @@ export async function initSchema(): Promise<void> {
       await session.run("MATCH (n:LatticeNode) WHERE n.status IS NULL SET n.status = 'active'");
     } catch (err) {
       log.debug("status backfill skipped", { err: (err as Error).message });
+    }
+    // Seed incremental healing: any node without a heal_dirty flag is marked dirty ONCE, so a graph
+    // that predates incremental healing gets a full heal pass, after which only ingestion re-dirties.
+    try {
+      await session.run("MATCH (n:LatticeNode) WHERE n.heal_dirty IS NULL SET n.heal_dirty = true");
+    } catch (err) {
+      log.debug("heal_dirty seed skipped", { err: (err as Error).message });
     }
   });
   log.info("schema initialized");

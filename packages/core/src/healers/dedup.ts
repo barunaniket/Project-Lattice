@@ -21,6 +21,8 @@ import { embed, cosineSimilarity, judgeDuplicate } from "../llm.js";
 import { config } from "../config.js";
 import { recordHeal, DedupBefore, EdgeSnapshot } from "../heal-audit.js";
 import { recordAlias } from "../alias.js";
+import { markNodesDirty } from "./heal-scope.js";
+import { fullHealContext, inScope, confirmedJudge, type HealContext } from "./heal-context.js";
 import { createLogger } from "../logger.js";
 
 const log = createLogger("healer:dedup");
@@ -306,11 +308,15 @@ export async function mergeNodes(survivor: NodeRow, duplicate: NodeRow): Promise
 }
 
 /** Run one dedup pass. Returns the number of merges performed. */
-export async function runDedupHealer(): Promise<number> {
+export async function runDedupHealer(ctx?: HealContext): Promise<number> {
+  const cx = ctx ?? fullHealContext(config.dedupBudgetPerCycle);
   const nodes = await readActiveNodes();
-  await backfillEmbeddings(nodes, config.dedupBudgetPerCycle);
+  await backfillEmbeddings(nodes, cx.budget);
 
-  const candidates = buildCandidates(nodes);
+  let candidates = buildCandidates(nodes);
+  // Incremental scope: only judge pairs where at least one node changed this cycle.
+  candidates = candidates.filter((c) => inScope(cx, c.a.id, c.b.id));
+  cx.report.candidates = candidates.length;
   if (candidates.length === 0) return 0;
 
   const distinctMemo = await loadDistinctMemo();
@@ -319,9 +325,9 @@ export async function runDedupHealer(): Promise<number> {
   let merges = 0;
 
   for (const c of candidates) {
-    if (judgeCalls >= config.dedupBudgetPerCycle) {
+    if (judgeCalls >= cx.budget) {
       log.info("dedup budget reached; remaining pairs deferred to next cycle", {
-        budget: config.dedupBudgetPerCycle,
+        budget: cx.budget,
         deferred: candidates.length - judgeCalls,
       });
       break;
@@ -330,17 +336,25 @@ export async function runDedupHealer(): Promise<number> {
 
     const key = memoKey(c.a, c.b);
     if (distinctMemo.has(key)) continue;
+    if (cx.frozen.has(key)) continue; // flapping merge — frozen for review
 
-    judgeCalls += 1;
-    let isDuplicate: boolean;
+    let verdict: boolean;
+    let calls: number;
     try {
-      isDuplicate = await judgeDuplicate(c.a.label, c.b.label);
+      // Borderline-similarity pairs are the ambiguous (high-stakes) ones — escalate those to a vote;
+      // a near-certain match (acronym/containment, sim≈0.98) is decided in a single call.
+      ({ verdict, calls } = await confirmedJudge(
+        () => judgeDuplicate(c.a.label, c.b.label),
+        c.sim < 0.92,
+        cx.escalateSamples
+      ));
     } catch (err) {
       // LLM unreachable -> fail safe: do NOT merge, and do NOT memo (retry next cycle).
       log.warn("duplicate judge failed; leaving nodes separate", { err: (err as Error).message });
       continue;
     }
-    if (!isDuplicate) {
+    judgeCalls += calls;
+    if (!verdict) {
       await saveDistinctMemo(key);
       distinctMemo.add(key);
       continue;
@@ -350,10 +364,13 @@ export async function runDedupHealer(): Promise<number> {
     await mergeNodes(survivor, duplicate);
     // Teach the extractor this alias so it stops creating the duplicate at the source (#2).
     await recordAlias(duplicate.label, survivor.id, survivor.label);
+    await markNodesDirty([survivor.id]); // survivor absorbed edges — re-check it next cycle
     consumed.add(duplicate.id);
     merges += 1;
   }
 
+  cx.report.judgeCalls = judgeCalls;
+  cx.report.mutations = merges;
   if (merges > 0 || judgeCalls > 0) {
     log.info("dedup pass complete", { candidates: candidates.length, judgeCalls, merges });
   }
