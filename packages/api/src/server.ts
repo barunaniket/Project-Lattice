@@ -11,6 +11,7 @@
  */
 
 import http from "node:http";
+import { timingSafeEqual } from "node:crypto";
 import {
   Scheduler,
   type Heartbeat,
@@ -35,6 +36,15 @@ import {
   listInsights,
   setInsightStatus,
   type InsightStatus,
+  getConfigState,
+  updateConfig,
+  resetConfig,
+  startBootstrap,
+  getBootstrap,
+  cancelBootstrap,
+  listBootstraps,
+  dryRunBootstrap,
+  type BootstrapOptions,
   config,
   createLogger,
 } from "@lattice/core";
@@ -58,8 +68,41 @@ function sendJson(res: http.ServerResponse, status: number, body: unknown): void
     "content-type": "application/json",
     "access-control-allow-origin": "*",
     "access-control-allow-methods": "GET, OPTIONS",
+    "access-control-allow-headers": "authorization, content-type",
   });
   res.end(JSON.stringify(body, null, 2));
+}
+
+/** Read and JSON-parse a request body (empty/invalid -> {}). */
+function readJsonBody(req: http.IncomingMessage): Promise<any> {
+  return new Promise((resolve) => {
+    const chunks: Buffer[] = [];
+    req.on("data", (c) => chunks.push(c as Buffer));
+    req.on("end", () => {
+      try {
+        resolve(chunks.length ? JSON.parse(Buffer.concat(chunks).toString()) : {});
+      } catch {
+        resolve({});
+      }
+    });
+    req.on("error", () => resolve({}));
+  });
+}
+
+/**
+ * Gate for the sealed control plane. When `config.controlToken` is set, every request must carry
+ * `Authorization: Bearer <token>` (constant-time compared) — the daemon then trusts only the
+ * gateway, which holds the token. When the token is empty we stay open (legacy/dev: the canvas
+ * hits the daemon directly). Returns true if the request may proceed.
+ */
+function isAuthorized(req: http.IncomingMessage): boolean {
+  const expected = config.controlToken;
+  if (expected === "") return true; // unsealed: no auth required
+  const header = req.headers["authorization"] ?? "";
+  const presented = header.startsWith("Bearer ") ? header.slice(7) : "";
+  // Length check first (timingSafeEqual throws on unequal lengths), then constant-time compare.
+  if (presented.length !== expected.length) return false;
+  return timingSafeEqual(Buffer.from(presented), Buffer.from(expected));
 }
 
 export function startApiServer(scheduler: Scheduler): http.Server {
@@ -70,6 +113,11 @@ export function startApiServer(scheduler: Scheduler): http.Server {
         "access-control-allow-methods": "GET, OPTIONS",
       });
       res.end();
+      return;
+    }
+
+    if (!isAuthorized(req)) {
+      sendJson(res, 401, { error: "unauthorized", message: "missing or invalid control token" });
       return;
     }
 
@@ -262,6 +310,96 @@ export function startApiServer(scheduler: Scheduler): http.Server {
       return;
     }
 
+    // Control-plane config (the console's settings screen).
+    //   GET  /config           -> full tunables state (current values, pending, tiers)
+    //   POST /config           -> apply a {key: value} patch (live knobs hot-reload; restart knobs pend)
+    //   POST /config/reset      -> { key } reverts one knob to its env/default base
+    if (url.pathname === "/config" && req.method === "GET") {
+      getConfigState()
+        .then((state) => sendJson(res, 200, state))
+        .catch((err) => sendJson(res, 500, { error: "config read failed", message: (err as Error).message }));
+      return;
+    }
+    if (url.pathname === "/config" && req.method === "POST") {
+      readJsonBody(req)
+        .then((body) => updateConfig(body && typeof body === "object" ? body : {}))
+        .then((result) => sendJson(res, result.errors.length ? 207 : 200, result))
+        .catch((err) => sendJson(res, 500, { error: "config update failed", message: (err as Error).message }));
+      return;
+    }
+    if (url.pathname === "/config/reset" && req.method === "POST") {
+      readJsonBody(req)
+        .then((body) => {
+          const key = String(body?.key ?? "");
+          if (!key) {
+            sendJson(res, 400, { error: "need { key }" });
+            return;
+          }
+          return resetConfig(key).then((state) => sendJson(res, 200, state));
+        })
+        .catch((err) => sendJson(res, 500, { error: "config reset failed", message: (err as Error).message }));
+      return;
+    }
+
+    // Bootstrap control plane (the console's "run a bootstrap" screen).
+    //   POST /bootstrap/dryrun    { path, sourceClass?, sourceAuthority?, documentDate? } -> estimate
+    //   POST /bootstrap/start     (same body)                                              -> initial progress
+    //   GET  /bootstrap                                                                    -> recent jobs
+    //   GET  /bootstrap/:id                                                                -> progress
+    //   POST /bootstrap/:id/cancel                                                         -> progress
+    if (url.pathname === "/bootstrap/dryrun" && req.method === "POST") {
+      readJsonBody(req)
+        .then((body) => {
+          const opts = body as BootstrapOptions;
+          if (!opts?.path) {
+            sendJson(res, 400, { error: "need { path }" });
+            return;
+          }
+          try {
+            sendJson(res, 200, dryRunBootstrap(opts));
+          } catch (err) {
+            sendJson(res, 400, { error: "dry-run failed", message: (err as Error).message });
+          }
+        })
+        .catch((err) => sendJson(res, 500, { error: "dry-run failed", message: (err as Error).message }));
+      return;
+    }
+    if (url.pathname === "/bootstrap/start" && req.method === "POST") {
+      readJsonBody(req)
+        .then(async (body) => {
+          const opts = body as BootstrapOptions;
+          if (!opts?.path) {
+            sendJson(res, 400, { error: "need { path }" });
+            return;
+          }
+          try {
+            sendJson(res, 200, await startBootstrap(opts));
+          } catch (err) {
+            const msg = (err as Error).message;
+            // "already running" -> 409 conflict; bad path / Qdrant down -> 400.
+            sendJson(res, /already running/.test(msg) ? 409 : 400, { error: "start failed", message: msg });
+          }
+        })
+        .catch((err) => sendJson(res, 500, { error: "start failed", message: (err as Error).message }));
+      return;
+    }
+    if (url.pathname === "/bootstrap" && req.method === "GET") {
+      sendJson(res, 200, { jobs: listBootstraps() });
+      return;
+    }
+    const cancelMatch = url.pathname.match(/^\/bootstrap\/([\w-]+)\/cancel$/);
+    if (cancelMatch && req.method === "POST") {
+      const job = cancelBootstrap(cancelMatch[1]);
+      sendJson(res, job ? 200 : 404, job ?? { error: "job not found" });
+      return;
+    }
+    const jobMatch = url.pathname.match(/^\/bootstrap\/([\w-]+)$/);
+    if (jobMatch && req.method === "GET") {
+      const job = getBootstrap(jobMatch[1]);
+      sendJson(res, job ? 200 : 404, job ?? { error: "job not found" });
+      return;
+    }
+
     if (req.url === "/health") {
       const checks = heartbeats.map((hb) => ({ ...hb, fresh: isFresh(hb, now) }));
       const healthy = checks.length > 0 && checks.every((c) => c.fresh);
@@ -286,12 +424,16 @@ export function startApiServer(scheduler: Scheduler): http.Server {
 
     sendJson(res, 404, {
       error: "not found",
-      routes: ["/health", "/metrics", "/graph", "/query?q=", "/ask?q=", "/communities", "/insights"],
+      routes: ["/health", "/metrics", "/graph", "/query?q=", "/ask?q=", "/communities", "/insights", "/config"],
     });
   });
 
-  server.listen(config.healthPort, () => {
-    log.info("health server listening", { port: config.healthPort });
+  server.listen(config.healthPort, config.apiBindHost, () => {
+    log.info("control API listening", {
+      host: config.apiBindHost,
+      port: config.healthPort,
+      sealed: config.controlToken !== "",
+    });
   });
   return server;
 }

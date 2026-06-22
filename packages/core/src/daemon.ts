@@ -21,12 +21,16 @@ import { runPatternAudit } from "./healers/auditor.js";
 import { runAgentMemoryPromotion } from "./agent-promotion.js";
 import { runSkillMining } from "./skills/mine.js";
 import { config } from "./config.js";
+import { loadRuntimeConfig } from "./runtime-config.js";
 import { createLogger } from "./logger.js";
 
 const log = createLogger("daemon");
 
 /** Initialize stores + recovery, then start all background loops. Returns the running scheduler. */
 export async function startDaemon(): Promise<Scheduler> {
+  // Apply persisted runtime overrides FIRST so "restart"-tier knobs (model ids, Qdrant URL) are in
+  // place before any store/loop captures them. Only needs the Bolt connection (an envOnly value).
+  await loadRuntimeConfig();
   log.info("starting daemon", { ingestIntervalMs: config.ingestIntervalMs, healIntervalMs: config.healIntervalMs });
 
   await initSchema();
@@ -38,22 +42,24 @@ export async function startDaemon(): Promise<Scheduler> {
 
   const scheduler = new Scheduler();
 
-  scheduler.startLoop("ingest", config.ingestIntervalMs, async () => ({ items: await drainOnce() }));
+  // Intervals are passed as thunks (`() => config.x`) so a live config change from the console takes
+  // effect on the loop's next reschedule — no daemon restart needed.
+  scheduler.startLoop("ingest", () => config.ingestIntervalMs, async () => ({ items: await drainOnce() }));
   // Daily batch-brain: extracts important messages in same-day batches (one call per batch).
-  scheduler.startLoop("ingest-brain", config.dailyBatchIntervalMs, async () => ({ items: await drainBrainBatchOnce() }));
-  scheduler.startLoop("heal", config.healIntervalMs, async () => ({ items: (await runAllHealers()).total }));
+  scheduler.startLoop("ingest-brain", () => config.dailyBatchIntervalMs, async () => ({ items: await drainBrainBatchOnce() }));
+  scheduler.startLoop("heal", () => config.healIntervalMs, async () => ({ items: (await runAllHealers()).total }));
   // Async brain pass: extract facts from chunks flagged by the bulk backfill path.
-  scheduler.startLoop("brain", config.brainDrainIntervalMs, async () => ({ items: await brainDrainOnce() }));
+  scheduler.startLoop("brain", () => config.brainDrainIntervalMs, async () => ({ items: await brainDrainOnce() }));
   // Global sensemaking: low-cadence community detection + summaries (judge lane).
-  scheduler.startLoop("communities", config.communityIntervalMs, async () => ({ items: await runCommunitySummaries() }));
+  scheduler.startLoop("communities", () => config.communityIntervalMs, async () => ({ items: await runCommunitySummaries() }));
   // Insights advisor: low-cadence, read-only — proposes decisions.
-  scheduler.startLoop("insights", config.insightsIntervalMs, async () => ({ items: await runInsightsPass() }));
+  scheduler.startLoop("insights", () => config.insightsIntervalMs, async () => ({ items: await runInsightsPass() }));
   // Pattern auditor: daily read-only sweep proposing new detector patterns for review.
-  scheduler.startLoop("audit", config.auditIntervalMs, async () => ({ items: await runPatternAudit() }));
+  scheduler.startLoop("audit", () => config.auditIntervalMs, async () => ({ items: await runPatternAudit() }));
   // Agent-memory promotion: opt-in sandbox->brain pipeline (no-op unless enabled).
-  scheduler.startLoop("promotion", config.agentPromotionIntervalMs, async () => ({ items: await runAgentMemoryPromotion() }));
+  scheduler.startLoop("promotion", () => config.agentPromotionIntervalMs, async () => ({ items: await runAgentMemoryPromotion() }));
   // Skills mining: low-cadence read-only sweep proposing decision-rule procedures for confirm.
-  scheduler.startLoop("skills", config.skillsMiningIntervalMs, async () => ({ items: await runSkillMining() }));
+  scheduler.startLoop("skills", () => config.skillsMiningIntervalMs, async () => ({ items: await runSkillMining() }));
 
   log.info("daemon loops running");
   return scheduler;

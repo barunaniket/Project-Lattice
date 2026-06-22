@@ -31,7 +31,7 @@ function envBool(name: string, fallback: boolean): boolean {
   return /^(1|true|yes|on)$/i.test(raw.trim());
 }
 
-export const config = {
+const base = {
   // --- Database (Memgraph over the Bolt protocol) ---
   boltUrl: envStr("LATTICE_BOLT_URL", "bolt://localhost:7687"),
   boltUser: envStr("LATTICE_BOLT_USER", ""),
@@ -141,8 +141,17 @@ export const config = {
   // are collapsed only when an LLM confirms they mean the same thing (else kept as-is).
   redundancyBudgetPerCycle: envInt("LATTICE_REDUNDANCY_BUDGET_PER_CYCLE", 25),
 
-  // --- Health server ---
+  // --- Health / control server ---
   healthPort: envInt("LATTICE_HEALTH_PORT", 8088),
+  // Interface the daemon's HTTP API binds to. Default 127.0.0.1 so the control plane is NOT exposed
+  // to the network — only the local gateway (BFF) can reach it. Set to "0.0.0.0" only if you
+  // deliberately want it reachable off-host (not recommended; put the gateway in front instead).
+  apiBindHost: envStr("LATTICE_API_BIND_HOST", "127.0.0.1"),
+  // Shared secret the gateway must present (Authorization: Bearer <token>) on every API request.
+  // When empty, the API is UNAUTHENTICATED (legacy/dev behavior — the canvas can hit it directly).
+  // Set it (and give the same value to the gateway) to seal the daemon: every route then 401s
+  // without the token. The gateway is then the only client that can talk to the daemon.
+  controlToken: envStr("LATTICE_CONTROL_TOKEN", ""),
 
   // --- Daily ingestion batching (the daily path collects important messages and extracts them in
   // ONE call instead of one-call-per-message — the fix for the soak's ingest backlog). The batch
@@ -215,4 +224,44 @@ export const config = {
   validToInfinity: "Infinity",
 } as const;
 
-export type Config = typeof config;
+/**
+ * Runtime overrides for the hot-reloadable ("live-tunable") subset of config.
+ *
+ * The control console can change knobs like batch sizes, intervals, and thresholds WITHOUT a daemon
+ * restart. Those changes land here, and the `config` Proxy below overlays them on the env-derived
+ * `base` — so every existing `config.x` read site sees the new value on its next read, with zero
+ * call-site changes. Only keys vetted by the tunables registry (`runtime-config.ts`) are ever put
+ * here; restart-required keys (ports, model endpoints, DB URLs) are never overlaid at runtime.
+ */
+const runtimeOverrides: Record<string, number | string> = {};
+
+/** Merge live overrides (called at boot from the persisted :LatticeConfig node, and on each update). */
+export function applyRuntimeOverrides(patch: Record<string, number | string>): void {
+  for (const [k, v] of Object.entries(patch)) runtimeOverrides[k] = v;
+}
+
+/** Drop a single override, reverting that key to its env/default base value. */
+export function clearRuntimeOverride(key: string): void {
+  delete runtimeOverrides[key];
+}
+
+/** Snapshot of the currently-applied live overrides. */
+export function currentOverrides(): Record<string, number | string> {
+  return { ...runtimeOverrides };
+}
+
+/**
+ * The config every module imports. Reads overlay `runtimeOverrides` on top of `base`, so a knob the
+ * console changes is reflected immediately at the next read. Typed as the base so all literal/static
+ * types (e.g. validToInfinity: "Infinity") are preserved and no read site needs to change.
+ */
+export const config = new Proxy(base, {
+  get(target, prop, receiver) {
+    if (typeof prop === "string" && Object.prototype.hasOwnProperty.call(runtimeOverrides, prop)) {
+      return runtimeOverrides[prop];
+    }
+    return Reflect.get(target, prop, receiver);
+  },
+}) as typeof base;
+
+export type Config = typeof base;

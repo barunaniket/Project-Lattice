@@ -7,6 +7,14 @@
  */
 
 export { config } from "./config.js";
+export {
+  loadRuntimeConfig,
+  getConfigState,
+  updateConfig,
+  resetConfig,
+  TUNABLES,
+} from "./runtime-config.js";
+export type { ConfigState, ConfigTier, ConfigType, Knob, UpdateResult } from "./runtime-config.js";
 export { createLogger, log } from "./logger.js";
 export { getDriver, newSession, withSession, initSchema, closeDriver } from "./db.js";
 export { Mutex, graphMutationLock } from "./lock.js";
@@ -90,6 +98,15 @@ export type { HowToResult } from "./skills/howto.js";
 export { flagFactChunks } from "./rag/flag.js";
 export { backfillDoc, backfillDocs } from "./ingest-bulk.js";
 export type { BulkDoc, BulkResult } from "./ingest-bulk.js";
+export {
+  startBootstrap,
+  getBootstrap,
+  cancelBootstrap,
+  listBootstraps,
+  dryRunBootstrap,
+  bootstrapBusy,
+} from "./bootstrap.js";
+export type { BootstrapOptions, BootstrapProgress, BootstrapStatus, DryRunEstimate } from "./bootstrap.js";
 export { brainDrainOnce } from "./brain-drain.js";
 export {
   enqueueBrainTask,

@@ -41,8 +41,15 @@ export class Scheduler {
   /**
    * Start a self-rescheduling loop. Runs `fn` immediately, then waits `intervalMs` after
    * each completion before the next run. Errors are caught and counted — the loop never dies.
+   *
+   * `intervalMs` may be a function, which is re-read after every tick — pass `() => config.x` so a
+   * live config change (hot-reload) takes effect on the next reschedule without a restart.
    */
-  startLoop(name: string, intervalMs: number, fn: LoopFn): void {
+  startLoop(name: string, intervalMs: number | (() => number), fn: LoopFn): void {
+    const nextDelay = (): number => {
+      const v = typeof intervalMs === "function" ? intervalMs() : intervalMs;
+      return Number.isFinite(v) && v >= 0 ? v : 0;
+    };
     const hb: Heartbeat = {
       name,
       startedAt: null,
@@ -80,12 +87,12 @@ export class Scheduler {
         const timer = setTimeout(() => {
           this.timers.delete(timer);
           void tick();
-        }, intervalMs);
+        }, nextDelay());
         this.timers.add(timer);
       }
     };
 
-    log.info("loop started", { loop: name, intervalMs });
+    log.info("loop started", { loop: name, intervalMs: nextDelay() });
     void tick();
   }
 

@@ -7,6 +7,7 @@
   ],
   "scripts": {
     "daemon": "tsx --env-file=.env packages/api/src/main.ts",
+    "gateway": "tsx --env-file=.env packages/gateway/src/main.ts",
     "demo": "tsx --env-file=.env packages/core/src/demo.ts",
     "ingest": "tsx --env-file=.env packages/core/src/cli-ingest.ts",
     "backfill": "tsx --env-file=.env packages/core/src/cli-backfill.ts",
@@ -23,12 +24,13 @@
     "agent:sql": "tsx --env-file=.env packages/agents/src/cli-sql.ts",
     "agent:sql:seed": "tsx packages/agents/src/sql/seed-sample-db.ts",
     "dev:frontend": "vite packages/frontend",
+    "dev:console": "vite packages/console",
+    "build:console": "vite build packages/console",
     "test": "vitest run",
     "test:watch": "vitest",
     "eval": "tsx --env-file=.env packages/core/eval/score.ts"
   },
   "devDependencies": {
-    "@types/ioredis": "^4.28.10",
     "@types/node": "^25.9.3",
     "tsx": "^4.0.0",
     "typescript": "^5.0.0",
@@ -39,8 +41,6 @@
   },
   "dependencies": {
     "@google/genai": "^2.8.0",
-    "@qdrant/js-client-rest": "^1.18.0",
-    "bullmq": "^5.79.0",
-    "ioredis": "^5.11.1"
+    "@qdrant/js-client-rest": "^1.18.0"
   }
 }
