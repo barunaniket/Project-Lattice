@@ -29,6 +29,9 @@ const ALLOWLIST: Allow[] = [
   { method: "GET", path: /^\/insights(\/(refresh|act))?$/ },
   { method: "GET", path: /^\/procedures(\/(refresh|act))?$/ },
   { method: "GET", path: /^\/proposed-patterns(\/(refresh|act))?$/ },
+  // Heal review queue + oscillation damper.
+  { method: "GET", path: /^\/heal\/(proposals|frozen|stats)$/ },
+  { method: "POST", path: /^\/heal\/(proposals\/resolve|unfreeze)$/ },
   // Connectors (senses).
   { method: "GET", path: /^\/connectors(\/slack\/import)?$/ },
   // Control plane (built in Phase 3 — allowlisted now so the gateway is forward-compatible).

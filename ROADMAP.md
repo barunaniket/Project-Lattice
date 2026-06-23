@@ -4,6 +4,32 @@ Work planned for the next few days. The theme: **the system already emits signal
 performance (heal audits, reverts, judge verdicts, borderline gate calls) — self-improvement means
 closing those loops instead of throwing the signal away.**
 
+> **Status banner — verified against the code 2026-06-23.** Much of this roadmap has shipped. Each
+> section heading below is tagged ✅ shipped / 🟡 partial / ⬜ open. Quick map:
+>
+> **✅ shipped (verified in code):** #1 learn-from-reverts (`:RevertLesson`, `heal-audit.ts`) · #2
+> alias→extraction (`alias.ts`) · #4 self-growing keywords (`rag/learned-keywords.ts`) · #5 daily
+> pattern auditor (`healers/auditor.ts`) · SQL pre-execution verification, "layer 3" (`sql/sql-judge.ts`) ·
+> skills-layer **MVP** (`skills/procedure|mine|howto`) · agent-memory **step 1** episodic write+recall
+> **and step 2** promotion pipeline (`agent-promotion.ts`) · brain-efficiency **#2** batched UNWIND
+> commit (`database.ts`), **#3** status indexes (`db.ts`), **#4** `/graph` TTL cache (`graph-view.ts`),
+> **#7** dedup near-dup/normalizer (`healers/normalize.ts`, generalized), **#8** CoexistPair/DistinctPair/
+> NonRedundant memo TTL. Also shipped beyond the original plan: **contradiction + reasoner healers**
+> (`healers/contradiction.ts`, `reasoner.ts`) and a **Slack comms connector** (`npm run connect:slack`).
+>
+> **🟡 partial:** authority-weighted conflict resolution — the supersession judge now weighs
+> `olderAuthority`/`newerAuthority` on a tie (`llm.ts`), but not yet across every healer · #3's
+> *sargable* rewrite — indexes exist, but a couple `coalesce(n.status,'active')` filters still defeat
+> them.
+>
+> **⬜ open:** source connector adapters — **structured (class 2)** and **external (class 4)** (no
+> `adapters/` yet) · agent-memory **steps 3–4** (action-boundary fields, scheduler commitments) ·
+> brain-efficiency **#1 per-lane throttle** (still a single global `throttleChain` — this is the exact
+> bottleneck the live soak hit), **#5** multi-hop round-trip collapse, **#6** backoff on failed brain
+> batches (no `next_attempt_at` on `:BrainTask`).
+>
+> Treat the per-item text below as *design rationale*; the heading tags are the source of truth.
+
 ## Guiding principle (non-negotiable)
 **The system PROPOSES, a human APPROVES** — for anything that changes behavior (new detector
 patterns, threshold changes, new aliases, new keywords). A self-healing system *mutates the data*, so
@@ -12,7 +38,7 @@ a bad auto-learned rule could quietly corrupt the graph. Every improvement flows
 
 ---
 
-## 1. Learn from reverts — the correction loop  *(highest leverage)*
+## 1. Learn from reverts — the correction loop  *(highest leverage)*  — ✅ SHIPPED
 **Signal:** every heal is audited (`:HealEvent`) and reversible (`revertHeal`). A human **revert** is
 the system admitting "I got this one wrong."
 
@@ -27,7 +53,7 @@ store (`:RevertLesson` nodes).
 
 ---
 
-## 2. Heal → extraction feedback — alias learning  *(makes less mess at the source)*
+## 2. Heal → extraction feedback — alias learning  *(makes less mess at the source)*  — ✅ SHIPPED
 **Signal:** every confirmed **dedup merge** teaches a canonical alias (e.g. `IDP → identity_platform`,
 `Auth Gw → auth_gateway`).
 
@@ -41,7 +67,7 @@ reference list), an alias store (`:EntityAlias` nodes).
 
 ---
 
-## 4. Self-growing importance keywords — cheaper gate over time
+## 4. Self-growing importance keywords — cheaper gate over time  — ✅ SHIPPED
 **Signal:** the hybrid importance gate escalates "borderline, no-keyword" messages to the LLM. When the
 LLM returns *important*, the message contained a durable-fact signal our keyword list missed.
 
@@ -53,7 +79,7 @@ LLM returns *important*, the message contained a durable-fact signal our keyword
 
 ---
 
-## 5. Daily pattern auditor — the checklist grows itself  *(detector coverage expands over time)*
+## 5. Daily pattern auditor — the checklist grows itself  *(detector coverage expands over time)*  — ✅ SHIPPED
 **Problem it solves:** the healer's ceiling is its **fixed detector set** (timeline / dedup / redundancy
 / integrity). A genuinely *new kind* of inconsistency is invisible because no detector flags it as a
 candidate — exactly like ownership-transfer was, until we added that shape by hand.
@@ -72,7 +98,7 @@ a `:ProposedPattern` review queue surfaced in `/metrics` or the frontend.
 
 ---
 
-## Suggested build order
+## Suggested build order  — ✅ ALL FOUR SHIPPED
 1. **#1 (learn from reverts)** + **#2 (alias → extraction)** — together they form a true closed loop:
    the healer fixes messes *and* teaches the extractor to stop making them. Highest impact, mostly
    reuses existing infra.
@@ -81,7 +107,7 @@ a `:ProposedPattern` review queue surfaced in `/metrics` or the frontend.
 
 ---
 
-## Knowledge Sources & Ingestion Adapters
+## Knowledge Sources & Ingestion Adapters  — 🟡 PARTIAL (docs+comms paths + Slack connector shipped; structured & external adapters open)
 
 **Principle: separate the *ingestion*, not the *storage*.** Four source classes each need different
 processing — but they feed **ONE unified graph + RAG store**, never four silos. The whole value of a
@@ -102,8 +128,10 @@ adapters are **2 (structured)** and **4 (external)**.
 
 > ✅ **Shipped:** per-fact provenance (`source_class` / `source_authority` / `source_ref`) on every
 > node/edge/chunk, with **best-source-wins** on conflict, plus **corroboration + confidence scoring**.
-> Both existing paths are tagged (docs=bulk, comms=daily). Remaining below: the two new adapters and
-> authority-weighted *healing* (provenance is recorded, but the judges don't yet weigh it).
+> Both existing paths are tagged (docs=bulk, comms=daily). Since then a **Slack comms connector** also
+> shipped (`npm run connect:slack`), and the supersession judge now **weighs source authority on a tie**
+> (🟡 partial — see build order #1). Remaining below: the two new adapters (structured / external) and
+> extending authority-weighting across all healers.
 
 ### Two non-obvious design calls
 - **Structured (2) must NOT go through the LLM extractor.** It is already structured — map schema →
@@ -117,14 +145,15 @@ adapters are **2 (structured)** and **4 (external)**.
   with a quarantine/validation stage. (Ties to the security item in the production-hardening list.)
 
 ### Build order (remaining)
-1. Authority-weighted conflict resolution in the healers (trust SOP > Slack on contradiction) — the
-   provenance is already recorded; this makes the *judges* weigh it.
-2. **Structured adapter** (schema-map; federation for volatile fields).
-3. **External adapter** (fetch + quarantine + prompt-injection defense).
+1. 🟡 **PARTIAL — Authority-weighted conflict resolution.** The supersession judge now weighs
+   `olderAuthority`/`newerAuthority` to favor the higher-trust source on a tie (`llm.ts`). Remaining:
+   extend authority-weighting consistently across the other healers (dedup/redundancy/contradiction).
+2. ⬜ **OPEN — Structured adapter** (schema-map; federation for volatile fields) — no `adapters/` yet.
+3. ⬜ **OPEN — External adapter** (fetch + quarantine + prompt-injection defense) — no `adapters/` yet.
 
 ---
 
-## SQL agent — query-safety hardening (defense in depth)
+## SQL agent — query-safety hardening (defense in depth)  — ✅ SHIPPED (layer 3: static + judge, `sql/sql-judge.ts`)
 
 The SQL agent queries **real business databases**, so a generated query is the riskiest moment. We
 already have two layers; add a third **verification pass on the SQL *before* it runs**.
@@ -134,7 +163,7 @@ already have two layers; add a third **verification pass on the SQL *before* it 
    `BEGIN TRANSACTION READ ONLY`). The hard backstop.
 2. ✅ **Regex guard** (`sql-guard.ts`) — single statement only, SELECT/CTE only, no write/DDL
    keywords, enforced row LIMIT.
-3. ⬜ **Pre-execution verification** — after the LLM writes the query, check it before running:
+3. ✅ **Pre-execution verification** *(shipped — `sql/sql-judge.ts`)* — after the LLM writes the query, check it before running:
    - **Static first (cheap):** prefer a real **SQL parser/AST** over regex (regex misses comment
      tricks, stacked statements, quoted keywords). Allowlist statement type; block `;`/comments/
      multiple statements; optionally an allowlist of tables/columns the agent may touch.
@@ -152,7 +181,7 @@ backstops everything. **Touches:** new `sql/sql-judge.ts` (+ a SQL parser dep), 
 
 ---
 
-## Agent memory — the missing tier (episodic + procedural)
+## Agent memory — the missing tier (episodic + procedural)  — 🟡 PARTIAL (steps 1–2 shipped: episodic write+recall + promotion pipeline; steps 3–4 open)
 
 **The gap in one line:** the brain has excellent memory *about the world* (the self-healing graph), but
 **zero memory about itself**. The agents (PDF/DOCX/XLSX/PPTX/email/SQL) are stateless one-shots — they
@@ -230,15 +259,16 @@ retrieval; a new distillation detector under `healers/` reusing the judge lane; 
    prompts, across all six agents (SQL also recalls its past queries). *Note: implemented as a separate
    **Qdrant vector store** (`lattice_agent_memory`) rather than `:AgentRun` graph nodes — faster
    semantic recall and physically isolated from the brain.*
-2. **Promotion pipeline** — the periodic *promoter → judge-with-reference → commit* path that lets a
-   genuinely brain-worthy agent memory graduate into the world graph at lowest authority (the deferred
-   design above). Replaces the `:Lesson` distillation step. *(The procedural loop.)*
-3. Action-boundary fields (`safe_to_act_when` / `expires_at` / `avoid`) on promoted memories.
-4. Commitments via the `Scheduler` for timed follow-ups.
+2. ✅ **Shipped: Promotion pipeline** — the periodic *promoter → judge-with-reference → commit* path
+   (`agent-promotion.ts`, `promotion` daemon loop) that lets a genuinely brain-worthy agent memory
+   graduate into the world graph at lowest `source_class:'agent'` authority, under the mutation lock.
+   *(The procedural loop.)*
+3. ⬜ Action-boundary fields (`safe_to_act_when` / `expires_at` / `avoid`) on promoted memories.
+4. ⬜ Commitments via the `Scheduler` for timed follow-ups.
 
 ---
 
-## Brain efficiency & quality hardening *(from a code audit)*
+## Brain efficiency & quality hardening *(from a code audit)*  — 🟡 PARTIAL (#2/#3/#4/#7/#8 shipped; #1/#5/#6 open)
 
 Findings from an audit of the write path, schema, read/heal/sensemaking, and LLM lanes. Two headline
 items were verified directly in code; the rest are credible scan findings to confirm at implementation.
@@ -246,39 +276,42 @@ items were verified directly in code; the rest are credible scan findings to con
 insurance, not urgent. Tackle the "matters now" ones first.
 
 ### Efficiency / throughput
-1. **Per-lane throttle *(verified; matters now — this froze the soak)*.** `throttle.ts` is a SINGLE global
+1. ⬜ **OPEN — Per-lane throttle *(verified; matters now — this froze the soak, and the live soak again)*.** `throttle.ts` is still a SINGLE global
    `throttleChain` shared by all three lanes (extraction/NVIDIA, judge/minimax, embedding/Mistral), so a
    free judge or embedding call waits behind the rate-limited extraction lane and vice versa — the
    "separate lanes" aren't actually parallel. **Fix:** split into per-lane throttle chains so healing +
    retrieval + embeddings stay responsive even when extraction is saturated (extraction itself is still
    capped at 40 RPM). *Effort: med · Impact: HIGH.*
-2. **Batch the commit *(med-high)*.** `database.ts reconcileAndCommitGraph` does one `session.run` per
-   node AND per edge (N+1 round-trips) plus a sequential `embed()` per changed label — all under
-   `graphMutationLock`, so a slow commit blocks healers. **Fix:** `UNWIND`-batch the node/edge MERGEs +
-   `embedBatch` the labels → shrink lock-hold from seconds to ~100s of ms.
-3. **Missing indexes + non-sargable status filters *(HIGH at scale, irrelevant now)*.** Schema indexes
-   only `:LatticeNode(id|type)`, `:IngestDoc(status)`, `:HealEvent(id)`. Missing `:LatticeNode(status)`
-   and `:BrainTask(status)`. **Nuance:** queries use `coalesce(n.status,'active')='active'`, which
-   **defeats any index** — so also rewrite to `WHERE n.status='active'` (status is always set on create).
-   Land before real data volume.
-4. **Per-poll full-graph load + recompute-everything loops *(low-med; pairs with the frontend)*.**
-   `/graph` re-scans all nodes+edges every poll (no cache); community + heal passes recompute over the
-   whole graph each cycle with no change-detection. **Fix:** short TTL cache on `/graph`; skip
-   community/heal work when nothing changed since the last run.
-5. **Multi-hop retrieval round-trips *(low; latency at scale)*.** `graphContextMultiHop` does ~4 sequential
+2. ✅ **DONE — Batch the commit.** `database.ts reconcileAndCommitGraph` now does ONE `UNWIND` upsert for
+   all nodes and ONE for all edges, plus a single `embedBatch` of only the changed labels — lock-hold
+   dropped from seconds to ~100s of ms. *(Originally: N+1 `session.run` per node/edge + sequential
+   `embed()` per label, all under `graphMutationLock`.)*
+3. 🟡 **PARTIAL — Missing indexes ✅ added; non-sargable rewrite ⬜ pending.** `db.ts` now indexes
+   `:LatticeNode(id|type|status|heal_dirty)`, `:IngestDoc(status)`, `:BrainTask(status)`,
+   `:HealEvent(id)`, `:FlapState(target_ref)`. **Still open:** a couple of queries use
+   `coalesce(n.status,'active')='active'`, which **defeats the index** — rewrite to
+   `WHERE n.status='active'` (status is always set on create) before real data volume.
+4. ✅ **DONE — Per-poll full-graph load + recompute-everything loops.** `/graph` now has a short TTL
+   cache (`graphCacheTtlMs`, `graph-view.ts`), and healing is **incremental** — the dirty-set scope
+   (`heal_dirty` flag + scoped detection Cypher) skips work on a settled graph. *(Community summaries
+   still recompute on their own slow cadence — acceptable at low frequency.)*
+5. ⬜ **OPEN — Multi-hop retrieval round-trips *(low; latency at scale)*.** `graphContextMultiHop` does ~4 sequential
    Cypher round-trips (per-hop BFS + node details + induced edges). Could collapse to fewer queries.
-6. **429 backoff on failed brain batches *(low-med)*.** `failBrainBatch` re-queues immediately with no
-   `next_attempt_at`, so the loop can re-claim a failing batch every tick. Add exponential backoff.
+6. ⬜ **OPEN — 429 backoff on failed brain batches *(low-med)*.** `:BrainTask` re-queues with no
+   `next_attempt_at`, so the loop can re-claim a failing batch every tick (the ingest *doc* path already
+   has exponential backoff; the brain path does not). Add the same exponential backoff. *(The live soak
+   exercised this: brain tasks retried then hit the DLQ under sustained extraction 429s.)*
 
 ### Quality / correctness ("better")
-7. **Dedup misses near-duplicates *(low effort · medium win)*.** `Billing System` vs `Acme Billing System`
-   sit at the 0.86 threshold and don't merge (the gap the soak + the `conflict`/dedup behaviour exposed).
-   **Fix:** a cheap substring/prefix heuristic (after stop-word normalization) that force-pairs
-   containment cases for the judge, bypassing the borderline cosine.
-8. **Timeline ownership-transfer can stick in COEXIST forever *(medium)*.** Once `judgeSupersession`
-   returns COEXISTS, the `:CoexistPair` memo means the pair is never re-judged — so an ambiguous owner
-   (the Dev→Lena case the `conflict_ownership` insight detector surfaces) stays unresolved. **Fix:** a TTL
-   on the COEXIST memo, or re-judge when a new contradicting edge appears.
+7. ✅ **DONE — Dedup misses near-duplicates.** `healers/normalize.ts` adds a thin, high-precision label
+   normalizer (un-CamelCase/snake, singularize, version/env strip, tiny tech dictionary) **plus** a
+   numeronym detector (`K8s`↔`Kubernetes`, `l10n`↔`Localization`) and near-dup containment — force-pairing
+   equivalents for the judge without lowering the cosine threshold. Generalized well beyond the original
+   `Billing System`/`Acme Billing System` case (confirmed live: merged `l10n`, `auth_service`, etc.).
+8. ✅ **DONE — Timeline COEXIST can stick forever.** `:CoexistPair` (and `:DistinctPair`/`:NonRedundantPair`)
+   memos now carry a **TTL** (`coexistMemoTtlMs` etc., `timeline.ts loadCoexistMemo`) — expired memos drop
+   out so the pair is re-judged, and a still-valid COEXISTS refreshes its `created_at`. A wrong verdict
+   self-corrects instead of being permanent.
 
 ### Suggested first bundle
 **#1 (per-lane throttle) + #7 (dedup near-dupes) + #8 (timeline COEXIST)** — fixes observed problems (the
@@ -287,7 +320,7 @@ throughput freeze + correctness the brain already reports on itself), all low-to
 
 ---
 
-## Skills layer — executable company procedures *(the north star)*
+## Skills layer — executable company procedures *(the north star)*  — ✅ MVP SHIPPED (`skills/procedure|mine|howto`)
 
 **The thesis:** everything so far makes the brain know **facts** (declarative: "Sam owns Billing").
 The missing primitive is **skills** — *executable, conditional procedures* that encode **how the company

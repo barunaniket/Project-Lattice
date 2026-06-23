@@ -15,7 +15,7 @@ import { recordHeal, loadRevertedRefs, type RetireBefore } from "../heal-audit.j
 import { judgeContradiction } from "../llm.js";
 import { edgeKey } from "../database.js";
 import { markNodesDirty } from "./heal-scope.js";
-import { fullHealContext, inScope, confirmedJudge, type HealContext } from "./heal-context.js";
+import { fullHealContext, confirmedJudge, type HealContext } from "./heal-context.js";
 import { config } from "../config.js";
 import { createLogger } from "../logger.js";
 
@@ -46,7 +46,9 @@ function pairKey(c: Conflict): string {
 }
 
 /** Find reciprocal active edges of an asymmetric type (read-only). */
-async function detect(): Promise<Conflict[]> {
+async function detect(scope?: Set<string> | null): Promise<Conflict[]> {
+  const scopeArr = scope && scope.size > 0 ? [...scope] : null;
+  const scopeClause = scopeArr ? "AND (a.id IN $scope OR b.id IN $scope)" : "";
   return withSession(async (session) => {
     const res = await session.run(
       `
@@ -57,11 +59,12 @@ async function detect(): Promise<Conflict[]> {
         AND coalesce(r1.inferred, false) = false AND coalesce(r2.inferred, false) = false
         AND a.status = 'active' AND b.status = 'active'
         AND a.id < b.id
+        ${scopeClause}
       RETURN a.id AS aId, a.label AS aLabel, b.id AS bId, b.label AS bLabel, r1.type AS type,
              r1.description AS descAB, r1.source_authority AS authAB, coalesce(r1.doc_ts, 0) AS docTsAB,
              r2.description AS descBA, r2.source_authority AS authBA, coalesce(r2.doc_ts, 0) AS docTsBA
       `,
-      { types: ASYMMETRIC_TYPES, inf: config.validToInfinity }
+      { types: ASYMMETRIC_TYPES, inf: config.validToInfinity, scope: scopeArr }
     );
     return res.records.map((r) => ({
       aId: r.get("aId"),
@@ -143,9 +146,8 @@ function stakes(c: Conflict): number {
 
 export async function runContradictionHealer(ctx?: HealContext): Promise<number> {
   const cx = ctx ?? fullHealContext(config.contradictionBudgetPerCycle);
-  let conflicts = await detect();
-  // Incremental scope: only conflicts touching a changed node.
-  conflicts = conflicts.filter((c) => inScope(cx, c.aId, c.bId));
+  // Scope pushed into detection Cypher (no full-graph scan on a settled graph).
+  const conflicts = await detect(cx.scope);
   // Rank: judge the highest-authority conflicts first (best use of a limited budget).
   conflicts.sort((a, b) => stakes(b) - stakes(a));
   cx.report.candidates = conflicts.length;

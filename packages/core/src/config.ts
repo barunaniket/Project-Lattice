@@ -125,6 +125,14 @@ const base = {
   crossTypeSimThreshold: envFloat("LATTICE_DEDUP_CROSS_TYPE_SIM", 0.93),
   // Max LLM judge calls per heal cycle (protects against cost blowups on large graphs).
   dedupBudgetPerCycle: envInt("LATTICE_DEDUP_BUDGET_PER_CYCLE", 25),
+  // A confirmed DISTINCT verdict is memoized so settled pairs aren't re-judged every cycle — but NOT
+  // forever, or a single wrong DISTINCT is permanent. After this TTL the memo expires and the pair is
+  // re-judged (self-correcting); a re-confirmed DISTINCT refreshes the clock.
+  distinctMemoTtlMs: envInt("LATTICE_DISTINCT_MEMO_TTL_MS", 7 * 24 * 60 * 60_000),
+  // When the dedup judge rules DISTINCT but structural similarity is at/above this, surface the pair
+  // as a :HealProposal for human review instead of silently keeping it split forever — the judge is
+  // deliberately conservative on ambiguous aliases ("Metrics Service" vs "Metrics API").
+  dedupReviewSimThreshold: envFloat("LATTICE_DEDUP_REVIEW_SIM", 0.9),
 
   // --- Timeline healer ---
   // Max supersession-judge LLM calls per cycle. Retirement only happens on a confirmed
@@ -140,6 +148,9 @@ const base = {
   // Max redundancy-judge LLM calls per cycle. Parallel different-type edges on the same pair
   // are collapsed only when an LLM confirms they mean the same thing (else kept as-is).
   redundancyBudgetPerCycle: envInt("LATTICE_REDUNDANCY_BUDGET_PER_CYCLE", 25),
+  // TTL for NonRedundant (DISTINCT-relation) memos — re-judge settled pairs after a window so a wrong
+  // "these are distinct facts" verdict self-corrects instead of being permanent.
+  nonRedundantMemoTtlMs: envInt("LATTICE_NONREDUNDANT_MEMO_TTL_MS", 7 * 24 * 60 * 60_000),
 
   // --- Health / control server ---
   healthPort: envInt("LATTICE_HEALTH_PORT", 8088),

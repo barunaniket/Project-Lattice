@@ -45,6 +45,12 @@ import {
   listBootstraps,
   dryRunBootstrap,
   type BootstrapOptions,
+  listHealProposals,
+  resolveHealProposal,
+  listFrozenRefs,
+  unfreezeRef,
+  healStats,
+  type HealProposalStatus,
   config,
   createLogger,
 } from "@lattice/core";
@@ -397,6 +403,59 @@ export function startApiServer(scheduler: Scheduler): http.Server {
     if (jobMatch && req.method === "GET") {
       const job = getBootstrap(jobMatch[1]);
       sendJson(res, job ? 200 : 404, job ?? { error: "job not found" });
+      return;
+    }
+
+    // Heal review queue (low-confidence merges a human should confirm) + flapping-ref damper.
+    //   GET  /heal/proposals[?status=open|accepted|dismissed]   -> list
+    //   POST /heal/proposals/resolve  { id, accept }            -> accept (merge) or dismiss
+    //   GET  /heal/frozen                                       -> refs frozen by the oscillation damper
+    //   POST /heal/unfreeze  { ref }                            -> clear a frozen ref after review
+    if (url.pathname === "/heal/stats" && req.method === "GET") {
+      healStats()
+        .then((stats) => sendJson(res, 200, stats))
+        .catch((err) => sendJson(res, 500, { error: "heal stats failed", message: (err as Error).message }));
+      return;
+    }
+    if (url.pathname === "/heal/proposals" && req.method === "GET") {
+      const status = url.searchParams.get("status") as HealProposalStatus | null;
+      listHealProposals(status ?? undefined)
+        .then((proposals) => sendJson(res, 200, { proposals }))
+        .catch((err) => sendJson(res, 500, { error: "proposals failed", message: (err as Error).message }));
+      return;
+    }
+    if (url.pathname === "/heal/proposals/resolve" && req.method === "POST") {
+      readJsonBody(req)
+        .then(async (body) => {
+          const id = String(body?.id ?? "");
+          if (!id) {
+            sendJson(res, 400, { error: "need { id, accept }" });
+            return;
+          }
+          const ok = await resolveHealProposal(id, body?.accept === true);
+          sendJson(res, ok ? 200 : 404, { ok, id, accepted: body?.accept === true });
+        })
+        .catch((err) => sendJson(res, 500, { error: "resolve failed", message: (err as Error).message }));
+      return;
+    }
+    if (url.pathname === "/heal/frozen" && req.method === "GET") {
+      listFrozenRefs()
+        .then((refs) => sendJson(res, 200, { frozen: [...refs] }))
+        .catch((err) => sendJson(res, 500, { error: "frozen list failed", message: (err as Error).message }));
+      return;
+    }
+    if (url.pathname === "/heal/unfreeze" && req.method === "POST") {
+      readJsonBody(req)
+        .then(async (body) => {
+          const ref = String(body?.ref ?? "");
+          if (!ref) {
+            sendJson(res, 400, { error: "need { ref }" });
+            return;
+          }
+          const ok = await unfreezeRef(ref);
+          sendJson(res, ok ? 200 : 404, { ok, ref });
+        })
+        .catch((err) => sendJson(res, 500, { error: "unfreeze failed", message: (err as Error).message }));
       return;
     }
 

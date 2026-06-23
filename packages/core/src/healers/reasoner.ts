@@ -28,7 +28,7 @@ import { judgeInference } from "../llm.js";
 import { edgeKey, docTimestamp } from "../database.js";
 import { provenanceFor } from "../provenance.js";
 import { markNodesDirty } from "./heal-scope.js";
-import { fullHealContext, inScope, confirmedJudge, type HealContext } from "./heal-context.js";
+import { fullHealContext, confirmedJudge, type HealContext } from "./heal-context.js";
 import { config } from "../config.js";
 import { createLogger } from "../logger.js";
 
@@ -58,8 +58,11 @@ const todayIso = (): string => new Date().toISOString().slice(0, 10);
  * the brain never builds chains of chains in one pass — multi-step conclusions emerge gradually as
  * each layer is confirmed). Read-only.
  */
-async function detect(): Promise<Candidate[]> {
+async function detect(scope?: Set<string> | null): Promise<Candidate[]> {
   const inf = config.validToInfinity;
+  const scopeArr = scope && scope.size > 0 ? [...scope] : null;
+  const transitiveScope = scopeArr ? "AND (a.id IN $scope OR b.id IN $scope OR c.id IN $scope)" : "";
+  const ownershipScope = scopeArr ? "AND (p.id IN $scope OR parent.id IN $scope OR child.id IN $scope)" : "";
   return withSession(async (session) => {
     // 1) Transitive dependency: A depends on B, B depends on C  =>  A depends on C.
     const transitive = await session.run(
@@ -71,10 +74,11 @@ async function detect(): Promise<Candidate[]> {
         AND r1.valid_to = $inf AND r2.valid_to = $inf
         AND coalesce(r1.inferred, false) = false AND coalesce(r2.inferred, false) = false
         AND NOT (a)-[:CONNECTION { type: 'DEPENDS_ON' }]->(c)
+        ${transitiveScope}
       RETURN DISTINCT a.id AS source, a.label AS sourceLabel, c.id AS target, c.label AS targetLabel,
              b.id AS via, b.label AS viaLabel
       `,
-      { inf }
+      { inf, scope: scopeArr }
     );
 
     // 2) Ownership propagation: Person responsible for Parent, Child is a subcomponent of Parent
@@ -88,10 +92,11 @@ async function detect(): Promise<Candidate[]> {
         AND r1.valid_to = $inf AND r2.valid_to = $inf
         AND coalesce(r1.inferred, false) = false AND coalesce(r2.inferred, false) = false
         AND NOT (p)-[:CONNECTION { type: 'RESPONSIBLE_FOR' }]->(child)
+        ${ownershipScope}
       RETURN DISTINCT p.id AS source, p.label AS sourceLabel, child.id AS target, child.label AS targetLabel,
              parent.id AS via, parent.label AS viaLabel
       `,
-      { inf }
+      { inf, scope: scopeArr }
     );
 
     const candidates: Candidate[] = [];
@@ -302,9 +307,8 @@ export async function runReasonerHealer(ctx?: HealContext): Promise<number> {
   // whatever the fact-healers just did, so it must not be gated by the inference budget/scope.
   const revised = await reviseBeliefs();
 
-  let candidates = await detect();
-  // Incremental: only derive over regions that changed (a candidate touching a dirty endpoint).
-  candidates = candidates.filter((cand) => inScope(c, cand.source, cand.target));
+  // Scope pushed into detection Cypher (no full-graph scan on a settled graph).
+  const candidates = await detect(c.scope);
   c.report.candidates = candidates.length;
   if (candidates.length === 0) return revised;
 

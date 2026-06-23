@@ -28,7 +28,8 @@
     "build:console": "vite build packages/console",
     "test": "vitest run",
     "test:watch": "vitest",
-    "eval": "tsx --env-file=.env packages/core/eval/score.ts"
+    "eval": "tsx --env-file=.env packages/core/eval/score.ts",
+    "eval:heal": "tsx --env-file=.env packages/core/eval/heal-quality.ts"
   },
   "devDependencies": {
     "@types/node": "^25.9.3",

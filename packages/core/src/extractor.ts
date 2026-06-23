@@ -5,6 +5,9 @@ import "dotenv/config";
 import { config } from "./config.js";
 import { throttle, isRateLimit, sleep } from "./throttle.js";
 import { loadAliases, formatAliasHint } from "./alias.js";
+import { createLogger } from "./logger.js";
+
+const log = createLogger("extractor");
 
 // 1. Strict schema rules to keep the JSON graphs organized
 export const ALLOWED_NODE_TYPES = z.enum(["Policy", "Condition", "Action", "Person", "System", "Process"]);
@@ -43,11 +46,28 @@ export const GraphFragmentSchema = z.object({
 
 export type GraphFragment = z.infer<typeof GraphFragmentSchema>;
 
-// Initialize the OpenAI client pointing to NVIDIA's base URL
-export const openai = new OpenAI({
-  apiKey: process.env.NVIDIA_API_KEY,
-  baseURL: config.nvidiaBaseUrl,
-});
+// Extraction runs on NVIDIA — the ~40 RPM lane that throttles under heavy testing. Support a PRIMARY
+// key plus optional BACKUP key(s): on a 429 we fail over to a key with fresh quota instead of stalling
+// on backoff. Keys come from NVIDIA_API_KEYS (comma-separated) OR NVIDIA_API_KEY (+ NVIDIA_API_KEY_2).
+// With a single key, behavior is unchanged.
+const nvidiaKeys = (
+  process.env.NVIDIA_API_KEYS
+    ? process.env.NVIDIA_API_KEYS.split(",")
+    : [process.env.NVIDIA_API_KEY, process.env.NVIDIA_API_KEY_2]
+)
+  .map((k) => (k ?? "").trim())
+  .filter(Boolean);
+
+// One OpenAI client per key, all pointing at NVIDIA's base URL. Falls back to a single (possibly
+// keyless) client so nothing breaks when no key is configured.
+const extractionClients: OpenAI[] = (nvidiaKeys.length ? nvidiaKeys : [process.env.NVIDIA_API_KEY ?? ""]).map(
+  (apiKey) => new OpenAI({ apiKey, baseURL: config.nvidiaBaseUrl })
+);
+
+// The primary client. Also imported elsewhere (e.g. node-summary generation), so keep this export.
+export const openai = extractionClients[0];
+
+if (extractionClients.length > 1) log.info("extraction 429-failover enabled", { keys: extractionClients.length });
 
 function buildSystemPrompt(entityReferenceList: string): string {
   return `You are the strict structural parsing engine for Project Lattice.
@@ -138,18 +158,41 @@ Every edge object MUST have exactly these four keys:
 Do NOT use the key "relationship". You MUST use the key "type" for edge connections.`;
 }
 
-/** Throttled + 429-aware retry wrapper for a single provider call. */
-async function callWithRetry<T>(fn: () => Promise<T>): Promise<T> {
+/**
+ * Throttled, 429-aware retry wrapper with KEY FAILOVER. `fn` receives the client to use. On a 429 we
+ * first switch to a key we haven't tried yet on this call (a fresh quota → retry promptly, no long
+ * backoff). Only once EVERY key has 429'd do we apply the exponential backoff (and reset, giving the
+ * keys time to recover). Non-rate-limit errors back off as before. With one key this is identical to
+ * the previous behavior.
+ */
+export async function callWithRetry<T>(
+  fn: (client: OpenAI) => Promise<T>,
+  clients: OpenAI[] = extractionClients
+): Promise<T> {
   let lastErr: unknown;
+  let clientIdx = 0;
+  const triedKeys = new Set<number>();
+  const n = clients.length;
   for (let attempt = 0; attempt <= config.llmMaxRetries; attempt++) {
     try {
       await throttle();
-      return await fn();
+      return await fn(clients[clientIdx % n]);
     } catch (err) {
       lastErr = err;
-      if (attempt < config.llmMaxRetries) {
-        await sleep(config.llmBackoffBaseMs * 2 ** attempt * (isRateLimit(err) ? 3 : 1));
+      if (attempt >= config.llmMaxRetries) break;
+      const rl = isRateLimit(err);
+      if (rl && n > 1) {
+        triedKeys.add(clientIdx % n);
+        if (triedKeys.size < n) {
+          // A key with possibly-fresh quota remains — fail over to it and retry promptly.
+          do { clientIdx++; } while (triedKeys.has(clientIdx % n));
+          log.warn("nvidia 429 — failing over to backup key", { key: (clientIdx % n) + 1, of: n });
+          await sleep(config.llmBackoffBaseMs);
+          continue;
+        }
+        triedKeys.clear(); // all keys exhausted — fall through to a real backoff, then start over
       }
+      await sleep(config.llmBackoffBaseMs * 2 ** attempt * (rl ? 3 : 1));
     }
   }
   throw lastErr;
@@ -199,16 +242,16 @@ async function extractSample(
   doStream: boolean
 ): Promise<GraphFragment> {
   if (!doStream) {
-    const completion = await callWithRetry(() =>
-      openai.chat.completions.create(buildParams(systemPrompt, jsonSchema, unstructuredText, false))
+    const completion = await callWithRetry((client) =>
+      client.chat.completions.create(buildParams(systemPrompt, jsonSchema, unstructuredText, false))
     );
     return parseFragment(completion.choices[0]?.message?.content?.trim() || "{}");
   }
 
   // buildParams returns `any`, so the SDK can't pick the streaming overload — cast to the async
   // iterable of chunks ourselves.
-  const completion = (await callWithRetry(() =>
-    openai.chat.completions.create(buildParams(systemPrompt, jsonSchema, unstructuredText, true))
+  const completion = (await callWithRetry((client) =>
+    client.chat.completions.create(buildParams(systemPrompt, jsonSchema, unstructuredText, true))
   )) as unknown as AsyncIterable<any>;
 
   let fullJsonBuffer = "";

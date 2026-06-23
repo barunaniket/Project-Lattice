@@ -276,11 +276,13 @@ export async function judgeSupersession(ctx: SupersessionContext): Promise<boole
             "simultaneous, independent relationships, so two relations from the same source are " +
             "usually BOTH still true. Only answer SUPERSEDES when the newer relation genuinely " +
             "REPLACES/CONTRADICTS the older one — e.g. a reroute ('to X instead of Y'), a policy " +
-            "override, or a changed owner — making the older relation no longer hold. If both can " +
-            "be true at once, answer COEXISTS. When the evidence is genuinely ambiguous (unclear dates, " +
-            "similar wording), prefer the higher source-trust assertion — a high-trust source (an " +
-            "official doc) should outweigh a low-trust one (a chat guess). " +
-            "Respond with EXACTLY 'SUPERSEDES' or 'COEXISTS'.",
+            "override, a changed owner, or an OWNERSHIP HANDOFF/TAKEOVER (the newer text says someone " +
+            "'took over', 'now owns', or 'replaced' the previous holder — the previous relation no " +
+            "longer holds) — making the older relation no longer hold. If both can be true at once " +
+            "(a system legitimately has many owners/dependencies/triggers), answer COEXISTS. When the " +
+            "evidence is genuinely ambiguous (unclear dates, similar wording), prefer the higher " +
+            "source-trust assertion — a high-trust source (an official doc) should outweigh a low-trust " +
+            "one (a chat guess). Respond with EXACTLY 'SUPERSEDES' or 'COEXISTS'.",
         },
         {
           role: "user",
@@ -382,7 +384,10 @@ export async function judgeRedundantRelation(ctx: RedundancyContext): Promise<bo
             "You audit a knowledge graph. Two relationships of DIFFERENT types connect the same " +
             "source to the same target. Decide if they express THE SAME underlying fact (one is " +
             "a redundant rephrasing of the other) or TWO genuinely distinct facts that can both " +
-            "be true. Be conservative: only answer REDUNDANT if they truly mean the same thing. " +
+            "be true. Guidance: when both describe the SAME production/ownership of the target — e.g. " +
+            "'is responsible for issuing X' and 'triggers/issues/produces X' on the same pair — they " +
+            "are REDUNDANT. But genuinely different relations like 'depends on X' vs 'triggers X' are " +
+            "DISTINCT. Be conservative on truly unclear cases. " +
             "Respond with EXACTLY 'REDUNDANT' or 'DISTINCT'.",
         },
         {
@@ -476,9 +481,12 @@ export async function judgeContradiction(ctx: ContradictionContext): Promise<boo
           content:
             "You audit a company knowledge graph for CONTRADICTIONS. Two facts are both currently " +
             "marked active (true now). Decide if they logically CONFLICT — they cannot both be true " +
-            "at the same time (e.g. 'X is deprecated' vs 'X is the current standard'; 'A replaces B' " +
-            "vs 'B replaces A') — or whether they can COEXIST (most pairs do). When genuinely " +
-            "ambiguous, prefer COEXIST. Respond with EXACTLY 'CONTRADICT' or 'COEXIST'.",
+            "at the same time (e.g. 'X is deprecated' vs 'X is the current standard') — or whether " +
+            "they can COEXIST (most pairs do). KEY RULE: for an ASYMMETRIC relation (OVERRIDES, " +
+            "DEPENDS_ON, IS_SUBCOMPONENT_OF), if A relates to B AND B relates to A by the SAME type, " +
+            "that is a CONTRADICTION — they cannot mutually override, mutually depend on, or mutually " +
+            "contain each other. When genuinely ambiguous, prefer COEXIST. " +
+            "Respond with EXACTLY 'CONTRADICT' or 'COEXIST'.",
         },
         {
           role: "user",

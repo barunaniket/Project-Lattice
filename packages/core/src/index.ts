@@ -141,6 +141,10 @@ export { runReasonerHealer, reviseBeliefs } from "./healers/reasoner.js";
 export { runAllHealers } from "./healers/index.js";
 export type { HealSummary } from "./healers/index.js";
 export { listFrozenRefs, unfreezeRef } from "./healers/heal-damper.js";
+export { listHealProposals, resolveHealProposal, openProposalCount } from "./healers/review-queue.js";
+export type { HealProposal, HealProposalStatus } from "./healers/review-queue.js";
+export { healStats } from "./healers/heal-stats.js";
+export type { HealStats } from "./healers/heal-stats.js";
 
 export {
   streamAndExtractGraph,

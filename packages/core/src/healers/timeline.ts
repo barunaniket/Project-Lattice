@@ -19,7 +19,7 @@ import { config } from "../config.js";
 import { judgeSupersession } from "../llm.js";
 import { recordHeal, loadRevertedRefs, TimelineBefore } from "../heal-audit.js";
 import { markNodesDirty } from "./heal-scope.js";
-import { fullHealContext, inScope, confirmedJudge, type HealContext } from "./heal-context.js";
+import { fullHealContext, confirmedJudge, type HealContext } from "./heal-context.js";
 import { createLogger } from "../logger.js";
 
 const log = createLogger("healer:timeline");
@@ -60,7 +60,12 @@ function coexistKey(c: Candidate): string {
  *     "Anna owns the car", later "Ben owns the car"). The older source's edge is the retire target.
  * Both are only CANDIDATES; judgeSupersession confirms SUPERSEDES vs COEXISTS before any retirement.
  */
-async function detect(): Promise<Candidate[]> {
+async function detect(scope?: Set<string> | null): Promise<Candidate[]> {
+  // Push the dirty-scope into Cypher (instead of a JS post-filter) so a settled graph isn't scanned
+  // end to end every cycle — Memgraph starts from the scoped node ids via the id index.
+  const scopeArr = scope && scope.size > 0 ? [...scope] : null;
+  const targetScope = scopeArr ? "AND (src.id IN $scope OR dest.id IN $scope OR other.id IN $scope)" : "";
+  const sourceScope = scopeArr ? "AND (src1.id IN $scope OR src2.id IN $scope OR dest.id IN $scope)" : "";
   return withSession(async (session) => {
     const targetRes = await session.run(
       `
@@ -71,13 +76,14 @@ async function detect(): Promise<Candidate[]> {
         AND coalesce(r1.inferred, false) = false AND coalesce(r2.inferred, false) = false
         AND r1.doc_ts < r2.doc_ts
         AND dest.id <> other.id
+        ${targetScope}
       RETURN src.id AS retireSource, src.label AS subjectLabel, r1.type AS type,
              dest.id AS retireTarget, dest.label AS olderLabel, r1.description AS olderDesc, r1.document_date AS olderDate,
              other.label AS newerLabel, r2.description AS newerDesc, r2.document_date AS newerDate,
              r1.source_authority AS olderAuthority, r2.source_authority AS newerAuthority,
              r2.valid_from AS newValidFrom
       `,
-      { inf: config.validToInfinity }
+      { inf: config.validToInfinity, scope: scopeArr }
     );
 
     const sourceRes = await session.run(
@@ -89,13 +95,14 @@ async function detect(): Promise<Candidate[]> {
         AND coalesce(r1.inferred, false) = false AND coalesce(r2.inferred, false) = false
         AND r1.doc_ts < r2.doc_ts
         AND src1.id <> src2.id
+        ${sourceScope}
       RETURN src1.id AS retireSource, dest.label AS subjectLabel, r1.type AS type,
              dest.id AS retireTarget, src1.label AS olderLabel, r1.description AS olderDesc, r1.document_date AS olderDate,
              src2.label AS newerLabel, r2.description AS newerDesc, r2.document_date AS newerDate,
              r1.source_authority AS olderAuthority, r2.source_authority AS newerAuthority,
              r2.valid_from AS newValidFrom
       `,
-      { inf: config.validToInfinity }
+      { inf: config.validToInfinity, scope: scopeArr }
     );
 
     const map = (pattern: "target" | "source") => (r: any): Candidate => ({
@@ -194,9 +201,8 @@ function stakes(c: Candidate): number {
 /** Run one timeline-healing pass. Returns the number of edges retired. */
 export async function runTimelineHealer(ctx?: HealContext): Promise<number> {
   const cx = ctx ?? fullHealContext(config.timelineBudgetPerCycle);
-  let candidates = await detect();
-  // Incremental scope: only judge pairs where the subject/targets changed this cycle.
-  candidates = candidates.filter((c) => inScope(cx, c.retireSource, c.retireTarget));
+  // Scope is pushed into detection Cypher (not a JS post-filter) so we don't scan a settled graph.
+  const candidates = await detect(cx.scope);
   // Rank: judge the highest-authority retirements first (best use of budget).
   candidates.sort((a, b) => stakes(b) - stakes(a));
   cx.report.candidates = candidates.length;
