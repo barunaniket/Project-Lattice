@@ -1,0 +1,99 @@
+{
+  "entities": {
+    "maya":               { "types": ["Person"], "aliases": ["Maya", "Maya Chen"] },
+    "raj":                { "types": ["Person"], "aliases": ["Raj", "Raj Patel"] },
+    "sofia":              { "types": ["Person"], "aliases": ["Sofia", "Sofia Reyes"] },
+    "liam":               { "types": ["Person"], "aliases": ["Liam", "Liam Novak"] },
+    "ingestion_pipeline": { "types": ["System"], "aliases": ["Ingestion Pipeline", "data ingestion pipeline", "Ingest Pipeline", "ingestion service"] },
+    "streaming_bus":      { "types": ["System"], "aliases": ["Streaming Bus", "event streaming bus"] },
+    "schema_registry":    { "types": ["System"], "aliases": ["Schema Registry", "schema registry service"] },
+    "data_lake":          { "types": ["System"], "aliases": ["Data Lake", "central data lake"] },
+    "metrics_service":    { "types": ["System"], "aliases": ["Metrics Service", "Metrics API"] },
+    "dashboard_app":      { "types": ["System"], "aliases": ["Dashboard App", "analytics dashboard"] },
+    "alerting_system":    { "types": ["System"], "aliases": ["Alerting System", "alerting service"] },
+    "schema_validation":  { "types": ["Process", "Action"], "aliases": ["Schema Validation", "schema validation"] },
+    "backfill_job":       { "types": ["Process", "Action"], "aliases": ["Backfill Job", "nightly backfill job"] }
+  },
+  "documents": [
+    {
+      "id": "ds2_doc1", "date": "2026-05-01",
+      "text": "Maya Chen is responsible for the Ingestion Pipeline. The Ingestion Pipeline depends on the Streaming Bus to receive raw events from upstream producers.",
+      "nodes": ["maya", "ingestion_pipeline", "streaming_bus"],
+      "edges": [
+        { "source": "maya", "target": "ingestion_pipeline", "types": ["RESPONSIBLE_FOR"] },
+        { "source": "ingestion_pipeline", "target": "streaming_bus", "types": ["DEPENDS_ON"] }
+      ]
+    },
+    {
+      "id": "ds2_doc2", "date": "2026-05-02",
+      "text": "The event streaming bus depends on the Schema Registry to validate message formats before anything is published downstream.",
+      "nodes": ["streaming_bus", "schema_registry"],
+      "edges": [
+        { "source": "streaming_bus", "target": "schema_registry", "types": ["DEPENDS_ON"] }
+      ]
+    },
+    {
+      "id": "ds2_doc3", "date": "2026-05-03",
+      "text": "The central data lake depends on the data ingestion pipeline for its raw event feed. The Metrics API depends on the central data lake for its aggregations.",
+      "nodes": ["data_lake", "ingestion_pipeline", "metrics_service"],
+      "edges": [
+        { "source": "data_lake", "target": "ingestion_pipeline", "types": ["DEPENDS_ON"] },
+        { "source": "metrics_service", "target": "data_lake", "types": ["DEPENDS_ON"] }
+      ]
+    },
+    {
+      "id": "ds2_doc4", "date": "2026-05-04",
+      "text": "Raj Patel is responsible for the Metrics Service. The analytics dashboard depends on the Metrics Service, and the alerting service depends on it as well.",
+      "nodes": ["raj", "metrics_service", "dashboard_app", "alerting_system"],
+      "edges": [
+        { "source": "raj", "target": "metrics_service", "types": ["RESPONSIBLE_FOR"] },
+        { "source": "dashboard_app", "target": "metrics_service", "types": ["DEPENDS_ON"] },
+        { "source": "alerting_system", "target": "metrics_service", "types": ["DEPENDS_ON"] }
+      ]
+    },
+    {
+      "id": "ds2_doc5", "date": "2026-05-05",
+      "text": "Schema Validation is a subcomponent of the Ingestion Pipeline. The nightly backfill job triggers schema validation whenever historical data is reprocessed.",
+      "nodes": ["schema_validation", "ingestion_pipeline", "backfill_job"],
+      "edges": [
+        { "source": "schema_validation", "target": "ingestion_pipeline", "types": ["IS_SUBCOMPONENT_OF"] },
+        { "source": "backfill_job", "target": "schema_validation", "types": ["TRIGGERS"] }
+      ]
+    },
+    {
+      "id": "ds2_doc6", "date": "2026-05-07",
+      "text": "Sofia Reyes is now responsible for the Metrics Service, taking over ownership from Raj.",
+      "nodes": ["sofia", "metrics_service"],
+      "edges": [
+        { "source": "sofia", "target": "metrics_service", "types": ["RESPONSIBLE_FOR"] }
+      ]
+    },
+    {
+      "id": "ds2_doc7", "date": "2026-05-08",
+      "text": "The Ingest Pipeline depends on the schema registry service directly to fetch its validation rules at startup.",
+      "nodes": ["ingestion_pipeline", "schema_registry"],
+      "edges": [
+        { "source": "ingestion_pipeline", "target": "schema_registry", "types": ["DEPENDS_ON"] }
+      ]
+    },
+    {
+      "id": "ds2_doc8", "date": "2026-05-09",
+      "text": "Liam Novak is responsible for the alerting service. The Dashboard App also depends on the data lake for its historical reports.",
+      "nodes": ["liam", "alerting_system", "dashboard_app", "data_lake"],
+      "edges": [
+        { "source": "liam", "target": "alerting_system", "types": ["RESPONSIBLE_FOR"] },
+        { "source": "dashboard_app", "target": "data_lake", "types": ["DEPENDS_ON"] }
+      ]
+    },
+    {
+      "id": "ds2_doc9", "date": "2026-05-10",
+      "text": "The nightly backfill job depends on the central data lake. Sofia is also responsible for the Schema Registry.",
+      "nodes": ["backfill_job", "data_lake", "sofia", "schema_registry"],
+      "edges": [
+        { "source": "backfill_job", "target": "data_lake", "types": ["DEPENDS_ON"] },
+        { "source": "sofia", "target": "schema_registry", "types": ["RESPONSIBLE_FOR"] }
+      ]
+    }
+  ],
+  "joinCritical": ["ingestion_pipeline", "metrics_service", "data_lake", "streaming_bus", "schema_registry", "dashboard_app", "alerting_system"]
+}

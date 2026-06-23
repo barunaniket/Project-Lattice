@@ -5,6 +5,9 @@ import "dotenv/config";
 import { config } from "./config.js";
 import { throttle, isRateLimit, sleep } from "./throttle.js";
 import { loadAliases, formatAliasHint } from "./alias.js";
+import { createLogger } from "./logger.js";
+
+const log = createLogger("extractor");
 
 // 1. Strict schema rules to keep the JSON graphs organized
 export const ALLOWED_NODE_TYPES = z.enum(["Policy", "Condition", "Action", "Person", "System", "Process"]);
@@ -43,11 +46,28 @@ export const GraphFragmentSchema = z.object({
 
 export type GraphFragment = z.infer<typeof GraphFragmentSchema>;
 
-// Initialize the OpenAI client pointing to NVIDIA's base URL
-export const openai = new OpenAI({
-  apiKey: process.env.NVIDIA_API_KEY,
-  baseURL: config.nvidiaBaseUrl,
-});
+// Extraction runs on NVIDIA — the ~40 RPM lane that throttles under heavy testing. Support a PRIMARY
+// key plus optional BACKUP key(s): on a 429 we fail over to a key with fresh quota instead of stalling
+// on backoff. Keys come from NVIDIA_API_KEYS (comma-separated) OR NVIDIA_API_KEY (+ NVIDIA_API_KEY_2).
+// With a single key, behavior is unchanged.
+const nvidiaKeys = (
+  process.env.NVIDIA_API_KEYS
+    ? process.env.NVIDIA_API_KEYS.split(",")
+    : [process.env.NVIDIA_API_KEY, process.env.NVIDIA_API_KEY_2]
+)
+  .map((k) => (k ?? "").trim())
+  .filter(Boolean);
+
+// One OpenAI client per key, all pointing at NVIDIA's base URL. Falls back to a single (possibly
+// keyless) client so nothing breaks when no key is configured.
+const extractionClients: OpenAI[] = (nvidiaKeys.length ? nvidiaKeys : [process.env.NVIDIA_API_KEY ?? ""]).map(
+  (apiKey) => new OpenAI({ apiKey, baseURL: config.nvidiaBaseUrl })
+);
+
+// The primary client. Also imported elsewhere (e.g. node-summary generation), so keep this export.
+export const openai = extractionClients[0];
+
+if (extractionClients.length > 1) log.info("extraction 429-failover enabled", { keys: extractionClients.length });
 
 function buildSystemPrompt(entityReferenceList: string): string {
   return `You are the strict structural parsing engine for Project Lattice.
@@ -110,6 +130,25 @@ person (e.g. "Bianca takes over the Auth service from Sam", "handing Auth off to
 The system retires the previous owner's edge on its own. A handoff is a change of owner on the THING —
 never a TRIGGERS, DEPENDS_ON, or any other link between the two people.
 
+CRITICAL EDGE COMPLETENESS — capture EVERY stated relationship (this drives recall):
+- For each pair of entities you extracted that the text connects, EMIT the edge. A dropped
+  relationship that the text actually states is a miss — capturing all of them matters more than
+  minimalism. (This does NOT contradict "never infer a relationship that is not there": extract every
+  STATED relationship, invent none.)
+- DIRECTION follows the action — point the edge FROM the actor / owner / cause / producer TO the
+  thing it owns, causes, or produces:
+  · "the gateway ISSUES / generates a token"  =>  gateway -[TRIGGERS]-> token   (NOT token -> gateway)
+  · "Aniket operates / maintains the gateway" =>  aniket  -[RESPONSIBLE_FOR]-> gateway
+  · "logs are ROUTED / sent to the ledger"    =>  logs    -[DEPENDS_ON]-> ledger  (the data flows to it)
+- CHAINS: when "A relates to B and B relates to C", emit BOTH edges (A->B AND B->C) as separate edges.
+  Never skip the middle or collapse a multi-hop chain into one direct edge.
+- Worked example — input: "Orders require a payment hold, which the Checkout Service places; the
+  Checkout Service also writes shipment events to the Fulfillment Queue." Edges (ALL of them):
+    order -[DEPENDS_ON]-> payment_hold
+    checkout_service -[TRIGGERS]-> payment_hold
+    checkout_service -[TRIGGERS]-> shipment_event
+    shipment_event -[DEPENDS_ON]-> fulfillment_queue
+
 CRITICAL EDGE VALIDATION RULES:
 Every edge object MUST have exactly these four keys:
 1. "source": string (the source node ID)
@@ -119,18 +158,41 @@ Every edge object MUST have exactly these four keys:
 Do NOT use the key "relationship". You MUST use the key "type" for edge connections.`;
 }
 
-/** Throttled + 429-aware retry wrapper for a single provider call. */
-async function callWithRetry<T>(fn: () => Promise<T>): Promise<T> {
+/**
+ * Throttled, 429-aware retry wrapper with KEY FAILOVER. `fn` receives the client to use. On a 429 we
+ * first switch to a key we haven't tried yet on this call (a fresh quota → retry promptly, no long
+ * backoff). Only once EVERY key has 429'd do we apply the exponential backoff (and reset, giving the
+ * keys time to recover). Non-rate-limit errors back off as before. With one key this is identical to
+ * the previous behavior.
+ */
+export async function callWithRetry<T>(
+  fn: (client: OpenAI) => Promise<T>,
+  clients: OpenAI[] = extractionClients
+): Promise<T> {
   let lastErr: unknown;
+  let clientIdx = 0;
+  const triedKeys = new Set<number>();
+  const n = clients.length;
   for (let attempt = 0; attempt <= config.llmMaxRetries; attempt++) {
     try {
       await throttle();
-      return await fn();
+      return await fn(clients[clientIdx % n]);
     } catch (err) {
       lastErr = err;
-      if (attempt < config.llmMaxRetries) {
-        await sleep(config.llmBackoffBaseMs * 2 ** attempt * (isRateLimit(err) ? 3 : 1));
+      if (attempt >= config.llmMaxRetries) break;
+      const rl = isRateLimit(err);
+      if (rl && n > 1) {
+        triedKeys.add(clientIdx % n);
+        if (triedKeys.size < n) {
+          // A key with possibly-fresh quota remains — fail over to it and retry promptly.
+          do { clientIdx++; } while (triedKeys.has(clientIdx % n));
+          log.warn("nvidia 429 — failing over to backup key", { key: (clientIdx % n) + 1, of: n });
+          await sleep(config.llmBackoffBaseMs);
+          continue;
+        }
+        triedKeys.clear(); // all keys exhausted — fall through to a real backoff, then start over
       }
+      await sleep(config.llmBackoffBaseMs * 2 ** attempt * (rl ? 3 : 1));
     }
   }
   throw lastErr;
@@ -156,6 +218,23 @@ function buildParams(systemPrompt: string, jsonSchema: object, unstructuredText:
   };
 }
 
+/**
+ * Parse a model's raw text into a validated fragment, robust to reasoning models: strip any
+ * `<think>…</think>` chain-of-thought (some models ignore the thinking-off flag), drop ``` fences,
+ * then isolate the JSON object (first `{` … last `}`). A no-op for clean JSON (e.g. NVIDIA), so it's
+ * safe across providers.
+ */
+function parseFragment(raw: string): GraphFragment {
+  let s = raw;
+  const lastThink = s.lastIndexOf("</think>");
+  if (lastThink !== -1) s = s.slice(lastThink + "</think>".length);
+  s = s.replace(/```json|```/g, "").trim();
+  const first = s.indexOf("{");
+  const last = s.lastIndexOf("}");
+  if (first !== -1 && last > first) s = s.slice(first, last + 1);
+  return GraphFragmentSchema.parse(JSON.parse(s));
+}
+
 async function extractSample(
   systemPrompt: string,
   jsonSchema: object,
@@ -163,18 +242,16 @@ async function extractSample(
   doStream: boolean
 ): Promise<GraphFragment> {
   if (!doStream) {
-    const completion = await callWithRetry(() =>
-      openai.chat.completions.create(buildParams(systemPrompt, jsonSchema, unstructuredText, false))
+    const completion = await callWithRetry((client) =>
+      client.chat.completions.create(buildParams(systemPrompt, jsonSchema, unstructuredText, false))
     );
-    const raw = completion.choices[0]?.message?.content?.trim() || "{}";
-    const clean = raw.replace(/```json|```/g, "").trim();
-    return GraphFragmentSchema.parse(JSON.parse(clean));
+    return parseFragment(completion.choices[0]?.message?.content?.trim() || "{}");
   }
 
   // buildParams returns `any`, so the SDK can't pick the streaming overload — cast to the async
   // iterable of chunks ourselves.
-  const completion = (await callWithRetry(() =>
-    openai.chat.completions.create(buildParams(systemPrompt, jsonSchema, unstructuredText, true))
+  const completion = (await callWithRetry((client) =>
+    client.chat.completions.create(buildParams(systemPrompt, jsonSchema, unstructuredText, true))
   )) as unknown as AsyncIterable<any>;
 
   let fullJsonBuffer = "";
@@ -187,7 +264,7 @@ async function extractSample(
     process.stdout.write(textChunk);
   }
   console.log("\n\n[Stream Complete] Validating schema integrity via Zod...");
-  return GraphFragmentSchema.parse(JSON.parse(fullJsonBuffer.replace(/```json|```/g, "").trim()));
+  return parseFragment(fullJsonBuffer);
 }
 
 // --- self-consistency voting helpers ---
@@ -206,12 +283,18 @@ function topVote(m: Map<string, number>): string {
 }
 
 /**
- * Merge K independent extraction samples by MAJORITY VOTE. A node (keyed by normalized label) or
- * edge (keyed by normalized endpoints + type) is kept only if it appears in >= ceil(K/2)+... a
- * majority of samples. This drops one-off hallucinations and "sentence-node" flukes, and makes
- * the output far more stable run to run.
+ * Merge K independent extraction samples with ASYMMETRIC voting, because nodes and edges have
+ * opposite failure modes:
+ *   - NODES: MAJORITY vote (kept only if seen in >= floor(K/2)+1 samples). Drops one-off
+ *     hallucinations and "sentence-node" flukes — protects node PRECISION.
+ *   - EDGES: UNION (kept if seen in ANY sample, provided BOTH endpoints are majority-confirmed
+ *     nodes). Extraction is non-deterministic about edges — the model often finds a relationship in
+ *     one pass and drops it in another — so majority-voting edges actively discards real ones. Union
+ *     recovers them, while the "both endpoints must be confirmed nodes" guard still rejects edges to
+ *     phantom nodes. This trades a little edge precision (a one-off edge between two real entities is
+ *     kept) for materially better edge RECALL; the redundancy healer cleans up any true duplicates.
  */
-function mergeByVote(frags: GraphFragment[]): GraphFragment {
+export function mergeByVote(frags: GraphFragment[]): GraphFragment {
   const k = frags.length;
   const threshold = Math.floor(k / 2) + 1;
 
@@ -265,7 +348,9 @@ function mergeByVote(frags: GraphFragment[]): GraphFragment {
   const nodes = [...kept.values()];
   const edges: GraphFragment["edges"] = [];
   for (const a of edgeAgg.values()) {
-    if (a.count >= threshold && kept.has(a.src) && kept.has(a.tgt)) {
+    // UNION (not majority): keep an edge any sample produced, as long as both endpoints survived the
+    // node majority vote. This is the recall fix — see the function doc.
+    if (kept.has(a.src) && kept.has(a.tgt)) {
       edges.push({
         source: kept.get(a.src)!.id,
         target: kept.get(a.tgt)!.id,

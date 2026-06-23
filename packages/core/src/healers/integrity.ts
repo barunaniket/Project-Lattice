@@ -14,6 +14,7 @@ import { withSession } from "../db.js";
 import { graphMutationLock } from "../lock.js";
 import { config } from "../config.js";
 import { recordHeal, EdgeSnapshot, IntegrityBefore } from "../heal-audit.js";
+import { fullHealContext, inScope, type HealContext } from "./heal-context.js";
 import { createLogger } from "../logger.js";
 
 const log = createLogger("healer:integrity");
@@ -100,9 +101,13 @@ async function applyRepair(repair: Repair): Promise<void> {
   );
 }
 
-/** Run one integrity pass. Returns the number of repairs applied. */
-export async function runIntegrityHealer(): Promise<number> {
-  const repairs = await detect();
+/** Run one integrity pass. Returns the number of repairs applied. Deterministic — no judge. */
+export async function runIntegrityHealer(ctx?: HealContext): Promise<number> {
+  const cx = ctx ?? fullHealContext(0);
+  let repairs = await detect();
+  // Incremental scope: only repair edges touching a changed node this cycle.
+  repairs = repairs.filter((r) => inScope(cx, r.edge.from, r.edge.to));
+  cx.report.candidates = repairs.length;
   if (repairs.length === 0) return 0;
   log.info("integrity violations detected", { count: repairs.length });
 
@@ -111,5 +116,6 @@ export async function runIntegrityHealer(): Promise<number> {
     await applyRepair(repair);
     applied += 1;
   }
+  cx.report.mutations = applied;
   return applied;
 }

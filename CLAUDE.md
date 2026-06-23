@@ -6,6 +6,22 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 Project Lattice — a 24×7 self-healing **hybrid GraphRAG "company brain."** A long-running daemon ingests text, extracts a knowledge graph into **Memgraph** (the "brain"), indexes full text into **Qdrant** (RAG), and continuously **self-heals** the graph (retires superseded facts, merges duplicates) — every change atomic, audited, and reversible. TypeScript monorepo run entirely through `tsx` (no build step): `packages/core` is the daemon, `packages/frontend` is a React/XYFlow canvas that visualizes the live graph.
 
+## Documentation map (read these for context)
+
+Start here, then dive into whichever doc matches the task. Keep these current as the project moves.
+
+| Doc | What it's for | Read it when |
+|---|---|---|
+| **[VISION.md](VISION.md)** | The product vision — the *why*, the moat, the three layers, the commercial model, the long arc. | You need the big picture / product intent. |
+| **[README.md](README.md)** | What's built today + how to run it (quick start, API surface, config, honest status). | You're setting up, running, or want the feature inventory. |
+| **CLAUDE.md** (this file) | The engineering map — architecture, invariants, gotchas, key env vars, commands. | Every session. The single source for "how the code works." |
+| **[ROADMAP.md](ROADMAP.md)** | Design docs for planned/in-flight work (connectors, agent memory, SQL hardening, skills, brain-efficiency audit). | You're picking up roadmap work or want design rationale. |
+| **[HEALER_IMPROVEMENTS.md](HEALER_IMPROVEMENTS.md)** | The self-healing layer's optimization log + the heal-quality eval (`npm run eval:heal`, suites A–D) and scorecard. | You're touching healers or the heal eval. |
+| **[CORE_INFRASTRUCTURE_ASSESSMENT.md](CORE_INFRASTRUCTURE_ASSESSMENT.md)** | Honest, no-hype evaluation of the core infra (what's solid, the gaps, priority order). | You want a grounded "where do we really stand" read. |
+| **[packages/agents/README.md](packages/agents/README.md)** | The agent layer's contract (`agents → core`, one-way) and how to add an agent. | You're working in `packages/agents`. |
+
+`packages/*/src/**/skill/skill.md` files are **functional prompts** the agents load at runtime, not human docs — don't treat them as documentation.
+
 ## Commands
 
 - Run the daemon (main entry): `npm run daemon`

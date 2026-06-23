@@ -31,7 +31,7 @@ function envBool(name: string, fallback: boolean): boolean {
   return /^(1|true|yes|on)$/i.test(raw.trim());
 }
 
-export const config = {
+const base = {
   // --- Database (Memgraph over the Bolt protocol) ---
   boltUrl: envStr("LATTICE_BOLT_URL", "bolt://localhost:7687"),
   boltUser: envStr("LATTICE_BOLT_USER", ""),
@@ -125,6 +125,14 @@ export const config = {
   crossTypeSimThreshold: envFloat("LATTICE_DEDUP_CROSS_TYPE_SIM", 0.93),
   // Max LLM judge calls per heal cycle (protects against cost blowups on large graphs).
   dedupBudgetPerCycle: envInt("LATTICE_DEDUP_BUDGET_PER_CYCLE", 25),
+  // A confirmed DISTINCT verdict is memoized so settled pairs aren't re-judged every cycle — but NOT
+  // forever, or a single wrong DISTINCT is permanent. After this TTL the memo expires and the pair is
+  // re-judged (self-correcting); a re-confirmed DISTINCT refreshes the clock.
+  distinctMemoTtlMs: envInt("LATTICE_DISTINCT_MEMO_TTL_MS", 7 * 24 * 60 * 60_000),
+  // When the dedup judge rules DISTINCT but structural similarity is at/above this, surface the pair
+  // as a :HealProposal for human review instead of silently keeping it split forever — the judge is
+  // deliberately conservative on ambiguous aliases ("Metrics Service" vs "Metrics API").
+  dedupReviewSimThreshold: envFloat("LATTICE_DEDUP_REVIEW_SIM", 0.9),
 
   // --- Timeline healer ---
   // Max supersession-judge LLM calls per cycle. Retirement only happens on a confirmed
@@ -140,9 +148,21 @@ export const config = {
   // Max redundancy-judge LLM calls per cycle. Parallel different-type edges on the same pair
   // are collapsed only when an LLM confirms they mean the same thing (else kept as-is).
   redundancyBudgetPerCycle: envInt("LATTICE_REDUNDANCY_BUDGET_PER_CYCLE", 25),
+  // TTL for NonRedundant (DISTINCT-relation) memos — re-judge settled pairs after a window so a wrong
+  // "these are distinct facts" verdict self-corrects instead of being permanent.
+  nonRedundantMemoTtlMs: envInt("LATTICE_NONREDUNDANT_MEMO_TTL_MS", 7 * 24 * 60 * 60_000),
 
-  // --- Health server ---
+  // --- Health / control server ---
   healthPort: envInt("LATTICE_HEALTH_PORT", 8088),
+  // Interface the daemon's HTTP API binds to. Default 127.0.0.1 so the control plane is NOT exposed
+  // to the network — only the local gateway (BFF) can reach it. Set to "0.0.0.0" only if you
+  // deliberately want it reachable off-host (not recommended; put the gateway in front instead).
+  apiBindHost: envStr("LATTICE_API_BIND_HOST", "127.0.0.1"),
+  // Shared secret the gateway must present (Authorization: Bearer <token>) on every API request.
+  // When empty, the API is UNAUTHENTICATED (legacy/dev behavior — the canvas can hit it directly).
+  // Set it (and give the same value to the gateway) to seal the daemon: every route then 401s
+  // without the token. The gateway is then the only client that can talk to the daemon.
+  controlToken: envStr("LATTICE_CONTROL_TOKEN", ""),
 
   // --- Daily ingestion batching (the daily path collects important messages and extracts them in
   // ONE call instead of one-call-per-message — the fix for the soak's ingest backlog). The batch
@@ -208,11 +228,77 @@ export const config = {
     // Agent-proposed memory enters at the lowest tier (quarantined) — only the promoter+judge
     // pipeline (deferred) can ever commit it to the brain, and best-source-wins keeps it below SOPs.
     agent: envFloat("LATTICE_AUTHORITY_AGENT", 0.2),
+    // Brain-DERIVED edges (the reasoner). LOWEST of all so any stated fact — even a chat guess —
+    // outranks an inference, and a later stated assertion promotes the inferred edge to a fact.
+    inferred: envFloat("LATTICE_AUTHORITY_INFERRED", 0.15),
   } as Record<string, number>,
+
+  // --- Reasoner (the inference + belief-revision layer) ---
+  // Master switch for the "dangerous" derived-knowledge layer. Off = brain only stores what it's told.
+  reasonerEnabled: envBool("LATTICE_REASONER_ENABLED", true),
+  // Max inference-judge LLM calls per heal cycle (derived edges are only committed on a confirmed
+  // verdict, so this caps cost like the other healer budgets).
+  reasonerBudgetPerCycle: envInt("LATTICE_REASONER_BUDGET_PER_CYCLE", 20),
+  // Max contradiction-judge LLM calls per heal cycle.
+  contradictionBudgetPerCycle: envInt("LATTICE_CONTRADICTION_BUDGET_PER_CYCLE", 20),
+
+  // --- Smarter heal loop ---
+  // Incremental healing: only judge regions touched since the last cycle (dirty-set scoping). The
+  // graph is still scanned (cheap, in-memory), but scarce LLM judge calls are spent only where the
+  // graph actually changed. Off = every healer judges the whole graph every cycle (legacy).
+  healIncrementalEnabled: envBool("LATTICE_HEAL_INCREMENTAL", true),
+  // Risk-proportional judging: high-stakes candidates (high authority / high degree) are judged this
+  // many times and decided by majority — the judge runs at temperature, so re-sampling surfaces
+  // disagreement on genuinely ambiguous mutations. 1 = no escalation.
+  healEscalateSamples: envInt("LATTICE_HEAL_ESCALATE_SAMPLES", 3),
+  // Oscillation damper: a single target_ref healed this many times within the window is "flapping"
+  // and gets FROZEN (healers skip it) and flagged for human review.
+  healFlapThreshold: envInt("LATTICE_HEAL_FLAP_THRESHOLD", 5),
+  healFlapWindowMs: envInt("LATTICE_HEAL_FLAP_WINDOW_MS", 24 * 60 * 60_000),
 
   // --- Sentinels ---
   // Open-ended validity marker for currently-active edges.
   validToInfinity: "Infinity",
 } as const;
 
-export type Config = typeof config;
+/**
+ * Runtime overrides for the hot-reloadable ("live-tunable") subset of config.
+ *
+ * The control console can change knobs like batch sizes, intervals, and thresholds WITHOUT a daemon
+ * restart. Those changes land here, and the `config` Proxy below overlays them on the env-derived
+ * `base` — so every existing `config.x` read site sees the new value on its next read, with zero
+ * call-site changes. Only keys vetted by the tunables registry (`runtime-config.ts`) are ever put
+ * here; restart-required keys (ports, model endpoints, DB URLs) are never overlaid at runtime.
+ */
+const runtimeOverrides: Record<string, number | string> = {};
+
+/** Merge live overrides (called at boot from the persisted :LatticeConfig node, and on each update). */
+export function applyRuntimeOverrides(patch: Record<string, number | string>): void {
+  for (const [k, v] of Object.entries(patch)) runtimeOverrides[k] = v;
+}
+
+/** Drop a single override, reverting that key to its env/default base value. */
+export function clearRuntimeOverride(key: string): void {
+  delete runtimeOverrides[key];
+}
+
+/** Snapshot of the currently-applied live overrides. */
+export function currentOverrides(): Record<string, number | string> {
+  return { ...runtimeOverrides };
+}
+
+/**
+ * The config every module imports. Reads overlay `runtimeOverrides` on top of `base`, so a knob the
+ * console changes is reflected immediately at the next read. Typed as the base so all literal/static
+ * types (e.g. validToInfinity: "Infinity") are preserved and no read site needs to change.
+ */
+export const config = new Proxy(base, {
+  get(target, prop, receiver) {
+    if (typeof prop === "string" && Object.prototype.hasOwnProperty.call(runtimeOverrides, prop)) {
+      return runtimeOverrides[prop];
+    }
+    return Reflect.get(target, prop, receiver);
+  },
+}) as typeof base;
+
+export type Config = typeof base;

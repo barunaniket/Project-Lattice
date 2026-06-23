@@ -21,6 +21,10 @@ import { embed, cosineSimilarity, judgeDuplicate } from "../llm.js";
 import { config } from "../config.js";
 import { recordHeal, DedupBefore, EdgeSnapshot } from "../heal-audit.js";
 import { recordAlias } from "../alias.js";
+import { markNodesDirty } from "./heal-scope.js";
+import { proposeMerge } from "./review-queue.js";
+import { normalizeLabel, isNumeronymPair } from "./normalize.js";
+import { fullHealContext, confirmedJudge, type HealContext } from "./heal-context.js";
 import { createLogger } from "../logger.js";
 
 const log = createLogger("healer:dedup");
@@ -129,15 +133,21 @@ async function readActiveNodes(): Promise<NodeRow[]> {
 }
 
 async function loadDistinctMemo(): Promise<Set<string>> {
+  // TTL: only memos newer than the cutoff are "settled". Expired ones drop out so the pair is
+  // re-judged — a wrong DISTINCT verdict self-corrects instead of being permanent.
+  const cutoff = Date.now() - config.distinctMemoTtlMs;
   return withSession(async (session) => {
-    const res = await session.run(`MATCH (p:DistinctPair) RETURN p.key AS key`);
+    const res = await session.run(`MATCH (p:DistinctPair) WHERE coalesce(p.created_at, 0) > $cutoff RETURN p.key AS key`, {
+      cutoff,
+    });
     return new Set(res.records.map((r) => r.get("key") as string));
   });
 }
 
 async function saveDistinctMemo(key: string): Promise<void> {
+  // SET (not ON CREATE SET) so a re-confirmed DISTINCT refreshes its TTL clock.
   await withSession((s) =>
-    s.run(`MERGE (p:DistinctPair { key: $key }) ON CREATE SET p.created_at = $now`, {
+    s.run(`MERGE (p:DistinctPair { key: $key }) SET p.created_at = $now`, {
       key,
       now: Date.now(),
     })
@@ -182,24 +192,42 @@ interface Candidate {
  * so the same entity extracted under inconsistent types (e.g. a token typed Condition vs Action)
  * can still be caught and merged, without loosely merging genuinely different concepts.
  */
-export function buildCandidates(nodes: NodeRow[]): Candidate[] {
+export function buildCandidates(nodes: NodeRow[], scope?: Set<string> | null): Candidate[] {
   const embedded = nodes.filter((n) => n.embedding !== null);
   const candidates: Candidate[] = [];
-  for (let i = 0; i < embedded.length; i++) {
-    for (let j = i + 1; j < embedded.length; j++) {
-      const a = embedded[i];
-      const b = embedded[j];
-      const sim = cosineSimilarity(a.embedding as number[], b.embedding as number[]);
-      const threshold = a.type === b.type ? config.simThreshold : config.crossTypeSimThreshold;
-      // Acronym pairs ("CIS"/"Customer Identity Service") and name-containment near-dups ("Billing
-      // System"/"Acme Billing System") are always candidates (ranked high) even when embeddings
-      // disagree — the judge still decides MATCH/DISTINCT.
-      const acronym = isAcronymPair(a.label, b.label);
-      const near = isNearDuplicate(a.label, b.label);
-      if (sim >= threshold || acronym || near) {
-        candidates.push({ a, b, sim: acronym || near ? Math.max(sim, 0.98) : sim });
-      }
+  const seen = new Set<string>();
+  const pairKey = (a: NodeRow, b: NodeRow) => (a.id < b.id ? `${a.id}|${b.id}` : `${b.id}|${a.id}`);
+
+  const consider = (a: NodeRow, b: NodeRow): void => {
+    if (a.id === b.id) return;
+    const key = pairKey(a, b);
+    if (seen.has(key)) return; // both ends scoped -> seen from both loops; count once
+    seen.add(key);
+    const sim = cosineSimilarity(a.embedding as number[], b.embedding as number[]);
+    const threshold = a.type === b.type ? config.simThreshold : config.crossTypeSimThreshold;
+    // Normalize first (expand numeronyms/abbreviations, un-CamelCase, strip version tags, singularize)
+    // so cryptic short-forms line up with their full names BEFORE the cheap structural checks. These
+    // checks only WIDEN the candidate set — the LLM judge still decides MATCH/DISTINCT — so a stray
+    // hit just costs one judge call, never a silent merge.
+    const na = normalizeLabel(a.label);
+    const nb = normalizeLabel(b.label);
+    const acronym = isAcronymPair(a.label, b.label); // initialisms: "CIS" ~ "Customer Identity Service"
+    const near = isNearDuplicate(na, nb); // containment on normalized forms: "K8s" ~ "Kubernetes Cluster"
+    const numeronym = isNumeronymPair(a.label, b.label); // "K8s" ~ "Kubernetes", "i18n" ~ "Internationalization"
+    const normEqual = na.length > 0 && na === nb; // "UserServiceV2" ~ "user_service"
+    const flagged = acronym || near || numeronym || normEqual;
+    if (sim >= threshold || flagged) {
+      candidates.push({ a, b, sim: flagged ? Math.max(sim, 0.98) : sim });
     }
+  };
+
+  if (scope && scope.size > 0) {
+    // Incremental: only compare pairs that TOUCH a changed node. O(|scope| x n) cosines instead of
+    // the full O(n^2) — the key scale win, since on a settled graph only a handful of nodes are dirty.
+    const scoped = embedded.filter((n) => scope.has(n.id));
+    for (const a of scoped) for (const b of embedded) consider(a, b);
+  } else {
+    for (let i = 0; i < embedded.length; i++) for (let j = i + 1; j < embedded.length; j++) consider(embedded[i], embedded[j]);
   }
   candidates.sort((x, y) => y.sim - x.sim);
   return candidates;
@@ -306,11 +334,14 @@ export async function mergeNodes(survivor: NodeRow, duplicate: NodeRow): Promise
 }
 
 /** Run one dedup pass. Returns the number of merges performed. */
-export async function runDedupHealer(): Promise<number> {
+export async function runDedupHealer(ctx?: HealContext): Promise<number> {
+  const cx = ctx ?? fullHealContext(config.dedupBudgetPerCycle);
   const nodes = await readActiveNodes();
-  await backfillEmbeddings(nodes, config.dedupBudgetPerCycle);
+  await backfillEmbeddings(nodes, cx.budget);
 
-  const candidates = buildCandidates(nodes);
+  // Scope candidate GENERATION (not just post-filtering) so a settled graph doesn't pay O(n^2) cosine.
+  const candidates = buildCandidates(nodes, cx.scope);
+  cx.report.candidates = candidates.length;
   if (candidates.length === 0) return 0;
 
   const distinctMemo = await loadDistinctMemo();
@@ -319,9 +350,9 @@ export async function runDedupHealer(): Promise<number> {
   let merges = 0;
 
   for (const c of candidates) {
-    if (judgeCalls >= config.dedupBudgetPerCycle) {
+    if (judgeCalls >= cx.budget) {
       log.info("dedup budget reached; remaining pairs deferred to next cycle", {
-        budget: config.dedupBudgetPerCycle,
+        budget: cx.budget,
         deferred: candidates.length - judgeCalls,
       });
       break;
@@ -330,19 +361,33 @@ export async function runDedupHealer(): Promise<number> {
 
     const key = memoKey(c.a, c.b);
     if (distinctMemo.has(key)) continue;
+    if (cx.frozen.has(key)) continue; // flapping merge — frozen for review
 
-    judgeCalls += 1;
-    let isDuplicate: boolean;
+    let verdict: boolean;
+    let calls: number;
     try {
-      isDuplicate = await judgeDuplicate(c.a.label, c.b.label);
+      // High-stakes merges get a consensus vote: borderline similarity (ambiguous) OR a CROSS-TYPE
+      // merge (merging two different entity kinds, e.g. System+Process, is the riskiest merge). A
+      // near-certain same-type match (acronym/containment, sim≈0.98) is decided in a single call.
+      ({ verdict, calls } = await confirmedJudge(
+        () => judgeDuplicate(c.a.label, c.b.label),
+        c.sim < 0.92 || c.a.type !== c.b.type,
+        cx.escalateSamples
+      ));
     } catch (err) {
       // LLM unreachable -> fail safe: do NOT merge, and do NOT memo (retry next cycle).
       log.warn("duplicate judge failed; leaving nodes separate", { err: (err as Error).message });
       continue;
     }
-    if (!isDuplicate) {
+    judgeCalls += calls;
+    if (!verdict) {
       await saveDistinctMemo(key);
       distinctMemo.add(key);
+      // Strong structural signal but the judge said DISTINCT -> don't lose it silently; surface for a
+      // human. (The Metrics Service / Metrics API split is exactly this case.)
+      if (c.sim >= config.dedupReviewSimThreshold) {
+        await proposeMerge(c.a.id, c.b.id, c.a.label, c.b.label, c.sim, "high similarity but judge ruled distinct");
+      }
       continue;
     }
 
@@ -350,10 +395,13 @@ export async function runDedupHealer(): Promise<number> {
     await mergeNodes(survivor, duplicate);
     // Teach the extractor this alias so it stops creating the duplicate at the source (#2).
     await recordAlias(duplicate.label, survivor.id, survivor.label);
+    await markNodesDirty([survivor.id]); // survivor absorbed edges — re-check it next cycle
     consumed.add(duplicate.id);
     merges += 1;
   }
 
+  cx.report.judgeCalls = judgeCalls;
+  cx.report.mutations = merges;
   if (merges > 0 || judgeCalls > 0) {
     log.info("dedup pass complete", { candidates: candidates.length, judgeCalls, merges });
   }

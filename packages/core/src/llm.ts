@@ -276,11 +276,13 @@ export async function judgeSupersession(ctx: SupersessionContext): Promise<boole
             "simultaneous, independent relationships, so two relations from the same source are " +
             "usually BOTH still true. Only answer SUPERSEDES when the newer relation genuinely " +
             "REPLACES/CONTRADICTS the older one — e.g. a reroute ('to X instead of Y'), a policy " +
-            "override, or a changed owner — making the older relation no longer hold. If both can " +
-            "be true at once, answer COEXISTS. When the evidence is genuinely ambiguous (unclear dates, " +
-            "similar wording), prefer the higher source-trust assertion — a high-trust source (an " +
-            "official doc) should outweigh a low-trust one (a chat guess). " +
-            "Respond with EXACTLY 'SUPERSEDES' or 'COEXISTS'.",
+            "override, a changed owner, or an OWNERSHIP HANDOFF/TAKEOVER (the newer text says someone " +
+            "'took over', 'now owns', or 'replaced' the previous holder — the previous relation no " +
+            "longer holds) — making the older relation no longer hold. If both can be true at once " +
+            "(a system legitimately has many owners/dependencies/triggers), answer COEXISTS. When the " +
+            "evidence is genuinely ambiguous (unclear dates, similar wording), prefer the higher " +
+            "source-trust assertion — a high-trust source (an official doc) should outweigh a low-trust " +
+            "one (a chat guess). Respond with EXACTLY 'SUPERSEDES' or 'COEXISTS'.",
         },
         {
           role: "user",
@@ -382,7 +384,10 @@ export async function judgeRedundantRelation(ctx: RedundancyContext): Promise<bo
             "You audit a knowledge graph. Two relationships of DIFFERENT types connect the same " +
             "source to the same target. Decide if they express THE SAME underlying fact (one is " +
             "a redundant rephrasing of the other) or TWO genuinely distinct facts that can both " +
-            "be true. Be conservative: only answer REDUNDANT if they truly mean the same thing. " +
+            "be true. Guidance: when both describe the SAME production/ownership of the target — e.g. " +
+            "'is responsible for issuing X' and 'triggers/issues/produces X' on the same pair — they " +
+            "are REDUNDANT. But genuinely different relations like 'depends on X' vs 'triggers X' are " +
+            "DISTINCT. Be conservative on truly unclear cases. " +
             "Respond with EXACTLY 'REDUNDANT' or 'DISTINCT'.",
         },
         {
@@ -400,4 +405,101 @@ export async function judgeRedundantRelation(ctx: RedundancyContext): Promise<bo
   );
   const decision = res.choices[0]?.message?.content?.trim().toUpperCase() ?? "";
   return decision.includes("REDUNDANT") && !decision.includes("DISTINCT");
+}
+
+export interface InferenceContext {
+  subjectLabel: string;
+  objectLabel: string;
+  /** The edge type the brain wants to assert as a derived fact. */
+  relationType: string;
+  /** What kind of inference (transitive, ownership, ...). */
+  inferenceType: string;
+  /** Human-readable premise statements the conclusion rests on. */
+  premises: string[];
+}
+
+/**
+ * The gate for the reasoner: should a DERIVED conclusion be committed as an inferred fact? This is
+ * the most dangerous mutation in the system (the brain asserting something nobody wrote), so the bar
+ * is high: confirm ONLY if the conclusion genuinely follows from the premises AND is a meaningful,
+ * durable company fact — not a vacuous transitive artifact. Returns true only on a clean CONFIRM;
+ * anything else (incl. errors, handled by the caller) -> false (no inference committed).
+ */
+export async function judgeInference(ctx: InferenceContext): Promise<boolean> {
+  const res = await withRetry("judgeInference", () =>
+    judgeClient.chat.completions.create({
+      model: config.judgeModel,
+      messages: [
+        {
+          role: "system",
+          content:
+            "You audit a company knowledge graph's REASONING. The brain wants to add a DERIVED " +
+            "relationship that was NOT explicitly stated, inferred from existing facts. Confirm it " +
+            "ONLY if BOTH hold: (1) the conclusion genuinely and necessarily follows from the " +
+            "premises, and (2) it is a meaningful, durable fact a person would find useful — not a " +
+            "trivial or vacuous chain (e.g. 'depends on' is transitive and useful; 'is responsible " +
+            "for' is NOT automatically transitive through a sub-component). Be conservative: when in " +
+            "doubt, REJECT. Respond with EXACTLY 'CONFIRM' or 'REJECT'.",
+        },
+        {
+          role: "user",
+          content:
+            `PREMISES:\n${ctx.premises.map((p, i) => `  ${i + 1}. ${p}`).join("\n")}\n\n` +
+            `PROPOSED DERIVED FACT (${ctx.inferenceType}): ` +
+            `"${ctx.subjectLabel}" -[${ctx.relationType}]-> "${ctx.objectLabel}"\n` +
+            `Does this conclusion validly and usefully follow?`,
+        },
+      ],
+      temperature: 0.1,
+      stream: false,
+    })
+  );
+  const decision = res.choices[0]?.message?.content?.trim().toUpperCase() ?? "";
+  return decision.includes("CONFIRM") && !decision.includes("REJECT");
+}
+
+export interface ContradictionContext {
+  statementA: string;
+  statementB: string;
+  authorityA?: number | null;
+  authorityB?: number | null;
+}
+
+/**
+ * Decide whether two currently-active facts genuinely CONTRADICT (cannot both be true at the same
+ * time) vs simply COEXIST. Used by the contradiction healer to retire the weaker of two conflicting
+ * facts. Conservative: a company normally holds many simultaneous truths, so only answer CONTRADICT
+ * on a real logical conflict. Returns true only on a clean CONTRADICT; anything else -> false.
+ */
+export async function judgeContradiction(ctx: ContradictionContext): Promise<boolean> {
+  const res = await withRetry("judgeContradiction", () =>
+    judgeClient.chat.completions.create({
+      model: config.judgeModel,
+      messages: [
+        {
+          role: "system",
+          content:
+            "You audit a company knowledge graph for CONTRADICTIONS. Two facts are both currently " +
+            "marked active (true now). Decide if they logically CONFLICT — they cannot both be true " +
+            "at the same time (e.g. 'X is deprecated' vs 'X is the current standard') — or whether " +
+            "they can COEXIST (most pairs do). KEY RULE: for an ASYMMETRIC relation (OVERRIDES, " +
+            "DEPENDS_ON, IS_SUBCOMPONENT_OF), if A relates to B AND B relates to A by the SAME type, " +
+            "that is a CONTRADICTION — they cannot mutually override, mutually depend on, or mutually " +
+            "contain each other. When genuinely ambiguous, prefer COEXIST. " +
+            "Respond with EXACTLY 'CONTRADICT' or 'COEXIST'.",
+        },
+        {
+          role: "user",
+          content:
+            `FACT A:${authorityNote(ctx.authorityA)} ${ctx.statementA}\n` +
+            `FACT B:${authorityNote(ctx.authorityB)} ${ctx.statementB}\n` +
+            `Do A and B contradict each other?`,
+        },
+      ],
+      temperature: 0.1,
+      stream: false,
+    })
+  );
+  const decision = res.choices[0]?.message?.content?.trim().toUpperCase() ?? "";
+  return decision.includes("CONTRADICT") && !decision.includes("COEXIST");
 }

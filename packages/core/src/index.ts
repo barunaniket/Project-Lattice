@@ -7,6 +7,14 @@
  */
 
 export { config } from "./config.js";
+export {
+  loadRuntimeConfig,
+  getConfigState,
+  updateConfig,
+  resetConfig,
+  TUNABLES,
+} from "./runtime-config.js";
+export type { ConfigState, ConfigTier, ConfigType, Knob, UpdateResult } from "./runtime-config.js";
 export { createLogger, log } from "./logger.js";
 export { getDriver, newSession, withSession, initSchema, closeDriver } from "./db.js";
 export { Mutex, graphMutationLock } from "./lock.js";
@@ -21,15 +29,19 @@ export {
   embedBatch,
   cosineSimilarity,
   judgeDuplicate,
+  judgeInference,
+  judgeContradiction,
   chatComplete,
   withRetry,
 } from "./llm.js";
+export type { InferenceContext, ContradictionContext } from "./llm.js";
 
 export {
   reconcileAndCommitGraph,
   getExistingSystemEntities,
   generateNodeMarkdownSummary,
   docTimestamp,
+  edgeKey,
 } from "./database.js";
 
 export {
@@ -38,6 +50,7 @@ export {
   recoverInFlight,
 } from "./ingest.js";
 
+export { resolveDocumentDateSync, resolveDocumentDateLlm } from "./date-resolver.js";
 export { chunkText } from "./rag/chunk.js";
 export { ensureCollection, indexChunks, search, setChunkEntities, tagChunkEntities, getChunk, getNeighbors, isReady } from "./rag/vectorstore.js";
 export { isImportant, heuristic, hasFactKeyword } from "./rag/importance.js";
@@ -90,6 +103,15 @@ export type { HowToResult } from "./skills/howto.js";
 export { flagFactChunks } from "./rag/flag.js";
 export { backfillDoc, backfillDocs } from "./ingest-bulk.js";
 export type { BulkDoc, BulkResult } from "./ingest-bulk.js";
+export {
+  startBootstrap,
+  getBootstrap,
+  cancelBootstrap,
+  listBootstraps,
+  dryRunBootstrap,
+  bootstrapBusy,
+} from "./bootstrap.js";
+export type { BootstrapOptions, BootstrapProgress, BootstrapStatus, DryRunEstimate } from "./bootstrap.js";
 export { brainDrainOnce } from "./brain-drain.js";
 export {
   enqueueBrainTask,
@@ -114,7 +136,15 @@ export { runTimelineHealer } from "./healers/timeline.js";
 export { runDedupHealer } from "./healers/dedup.js";
 export { runRedundancyHealer } from "./healers/redundancy.js";
 export { runIntegrityHealer } from "./healers/integrity.js";
+export { runContradictionHealer } from "./healers/contradiction.js";
+export { runReasonerHealer, reviseBeliefs } from "./healers/reasoner.js";
 export { runAllHealers } from "./healers/index.js";
+export type { HealSummary } from "./healers/index.js";
+export { listFrozenRefs, unfreezeRef } from "./healers/heal-damper.js";
+export { listHealProposals, resolveHealProposal, openProposalCount } from "./healers/review-queue.js";
+export type { HealProposal, HealProposalStatus } from "./healers/review-queue.js";
+export { healStats } from "./healers/heal-stats.js";
+export type { HealStats } from "./healers/heal-stats.js";
 
 export {
   streamAndExtractGraph,

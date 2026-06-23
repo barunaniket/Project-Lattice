@@ -101,6 +101,13 @@ async function main(): Promise<void> {
   // ---- EXTRACTION scoring (from per-doc fragments) ----
   let nExpNodes = 0, nNodeHit = 0, nExtNodes = 0, nNodeMatchedExt = 0, nTypeHit = 0;
   let nExpEdges = 0, nEdgeStrict = 0, nEdgeRelaxed = 0;
+  // Graded edge fidelity: a binary pass/fail conflates "didn't understand" with "expressed it
+  // differently". We instead classify each expected edge by HOW the model captured the connection and
+  // award partial credit — because a backwards arrow or a path through an intermediate still means the
+  // model understood the relationship, it just structured it differently than the strict answer key.
+  const EDGE_WEIGHT = { exact: 1.0, wrong_type: 0.7, reversed: 0.5, via_middle: 0.5, absent: 0.0 };
+  const edgeBuckets = { exact: 0, wrong_type: 0, reversed: 0, via_middle: 0, absent: 0 };
+  let edgeFidelity = 0;
   const missesNodes: string[] = [];
   const missesEdges: string[] = [];
 
@@ -123,20 +130,38 @@ async function main(): Promise<void> {
       nExtNodes++;
       if (doc.nodes.some((key) => labelMatchesEntity(n.label, data.entities[key]))) nNodeMatchedExt++;
     }
-    // edge recall (strict = type acceptable; relaxed = right pair+direction, any type)
+    // edge recall (strict = type acceptable; relaxed = right pair+direction, any type) + graded fidelity
     const keyOf = (id: string) => {
       const node = frag.nodes.find((n) => n.id === id);
       return node ? resolveKey(node.label) : null;
     };
+    // Extracted edges projected into entity-key space (so direction/path checks are apples-to-apples).
+    const keyEdges = frag.edges.map((e) => ({ s: keyOf(e.source), t: keyOf(e.target), type: e.type }));
+    const pathLen2 = (a: string, b: string) => {
+      const mids = keyEdges.filter((e) => e.s === a).map((e) => e.t);
+      return keyEdges.some((e) => e.s !== null && mids.includes(e.s) && e.t === b);
+    };
     for (const ee of doc.edges) {
       nExpEdges++;
-      const candidates = frag.edges.filter((e) => keyOf(e.source) === ee.source && keyOf(e.target) === ee.target);
-      if (candidates.length > 0) {
-        nEdgeRelaxed++;
-        if (candidates.some((e) => ee.types.includes(e.type))) nEdgeStrict++;
-        else missesEdges.push(`${doc.id}: ${ee.source}->${ee.target} found but wrong type (${candidates.map((c) => c.type).join("/")} vs ${ee.types.join("/")})`);
-      } else {
-        missesEdges.push(`${doc.id}: edge ${ee.source}-[${ee.types.join("/")}]->${ee.target} not extracted`);
+      const direct = keyEdges.filter((e) => e.s === ee.source && e.t === ee.target);
+      let bucket: keyof typeof EDGE_WEIGHT;
+      if (direct.length && direct.some((e) => ee.types.includes(e.type))) bucket = "exact";
+      else if (direct.length) bucket = "wrong_type";
+      else if (keyEdges.some((e) => e.s === ee.target && e.t === ee.source)) bucket = "reversed";
+      else if (pathLen2(ee.source, ee.target)) bucket = "via_middle";
+      else bucket = "absent";
+
+      edgeBuckets[bucket]++;
+      edgeFidelity += EDGE_WEIGHT[bucket];
+      if (bucket === "exact" || bucket === "wrong_type") nEdgeRelaxed++;
+      if (bucket === "exact") nEdgeStrict++;
+      if (bucket !== "exact") {
+        const how =
+          bucket === "wrong_type" ? `wrong type (${direct.map((c) => c.type).join("/")} vs ${ee.types.join("/")})`
+          : bucket === "reversed" ? "REVERSED direction"
+          : bucket === "via_middle" ? "captured via an intermediate (path, not direct)"
+          : "ABSENT (no connection)";
+        missesEdges.push(`${doc.id}: ${ee.source}->${ee.target} = ${how}`);
       }
     }
   }
@@ -167,6 +192,8 @@ async function main(): Promise<void> {
   console.log(`  Relation-type acc:  ${pct(nTypeHit, nNodeHit)}   (of matched nodes, type within acceptable set)`);
   console.log(`  Edge recall STRICT: ${pct(nEdgeStrict, nExpEdges)}   (right pair, direction, acceptable type)`);
   console.log(`  Edge recall RELAXED:${pct(nEdgeRelaxed, nExpEdges)}   (right pair + direction, any type)`);
+  console.log(`  Edge FIDELITY:      ${nExpEdges === 0 ? "n/a" : `${((100 * edgeFidelity) / nExpEdges).toFixed(1)}%`}   (graded: exact 1.0 / wrong-type 0.7 / reversed 0.5 / via-path 0.5 / absent 0)`);
+  console.log(`    captured how:     exact=${edgeBuckets.exact} wrongType=${edgeBuckets.wrong_type} reversed=${edgeBuckets.reversed} viaPath=${edgeBuckets.via_middle} absent=${edgeBuckets.absent}  (only 'absent' is a true miss)`);
 
   console.log("\nCONNECTING (end-to-end join purity in the healed graph):");
   console.log(`  Entities present:   ${pct(present.length, joinRows.length)}`);

@@ -124,6 +124,7 @@ curl localhost:8088/health  # → 200 {"status":"ok"}
 
 ### 4. Feed it, then ask / advise / how-to
 ```bash
+npm run demo                                       # drop 2 sample dated docs into the durable inbox
 npm run backfill -- ./docs                         # bulk-ingest a folder (the "bootstrap" path)
 npm run ingest -- "Priya now owns billing." 2026-06-19   # a single dated message
 npm run ask -- "Who owns billing and what depends on it?"
@@ -131,6 +132,10 @@ npm run insights                                   # proactive risks/gaps the br
 npm run howto -- "How do I process a $15k refund?" # execute a confirmed procedure vs the graph
 npm run reset                                       # wipe graph + vector stores for a clean run
 ```
+
+> **Watch it self-heal.** The two `npm run demo` docs are dated a week apart; within ~60s (the heal
+> cadence) the timeline healer retires the older `logs → Central Audit Ledger` edge in favor of the
+> newer `logs → Supabase`. Watch it live in the frontend (`npm run dev:frontend`) or via `GET /graph`.
 
 ### 5. Agents
 ```bash

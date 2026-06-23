@@ -1,0 +1,8 @@
+{
+  "name": "@lattice/gateway",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "main": "src/main.ts",
+  "description": "Lattice control console gateway (BFF). The ONLY client of the sealed daemon: authenticates the operator, allowlists + proxies requests to the daemon, and serves the console UI. Holds the control token; no secrets ever reach the browser."
+}

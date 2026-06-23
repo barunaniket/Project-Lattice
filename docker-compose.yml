@@ -7,7 +7,19 @@ services:
     restart: unless-stopped
     # IN_MEMORY_TRANSACTIONAL gives us ACID write transactions, which the atomic
     # multi-step heals (executeWrite) rely on for all-or-nothing application.
-    command: ["--storage-mode=IN_MEMORY_TRANSACTIONAL", "--log-level=WARNING"]
+    # DURABILITY: by default this mode keeps everything in RAM and is LOST on restart (the brain — and
+    # its heal audit trail / memos / review proposals — vanished twice during testing). Periodic
+    # snapshots + WAL recover state on restart while staying in-memory/ACID. The /var/lib/memgraph
+    # volume below holds the snapshots + WAL. (Apply with: docker compose up -d --force-recreate memgraph)
+    command:
+      - "--storage-mode=IN_MEMORY_TRANSACTIONAL"
+      - "--storage-snapshot-on-exit=true"
+      - "--storage-snapshot-interval-sec=300"
+      - "--storage-wal-enabled=true"
+      # Flush the WAL every transaction so even a hard kill (SIGKILL / power loss) loses nothing
+      # committed. Write rates here (heals/ingests) are modest, so per-tx flush cost is negligible.
+      - "--storage-wal-file-flush-every-n-tx=1"
+      - "--log-level=WARNING"
     ports:
       - "7687:7687" # Bolt protocol port for backend connection
       - "7444:7444" # WebSocket log port

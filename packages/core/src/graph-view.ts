@@ -37,6 +37,9 @@ export interface GraphViewEdge {
   sourceAuthority: number | null;
   corroboration: number;
   confidence: number;
+  inferred: boolean; // true = brain-DERIVED (reasoner), not extracted from source
+  inferenceType: string | null; // 'transitive' | 'ownership' | ... (null for stated facts)
+  derivedFrom: string[]; // premise edge keys this conclusion rests on (empty for stated facts)
 }
 
 export interface GraphViewHeal {
@@ -95,7 +98,9 @@ export async function getGraphView(healLimit = 25): Promise<GraphView> {
       RETURN a.id AS source, b.id AS target, r.type AS type, r.description AS description,
              r.document_date AS documentDate, r.valid_to AS validTo,
              r.source_class AS sourceClass, r.source_authority AS sourceAuthority,
-             coalesce(r.corroboration, 0) AS corroboration
+             coalesce(r.corroboration, 0) AS corroboration,
+             coalesce(r.inferred, false) AS inferred, r.inference_type AS inferenceType,
+             coalesce(r.derived_from, []) AS derivedFrom
     `);
     const edges: GraphViewEdge[] = edgesRes.records.map((r) => {
       const validTo = r.get("validTo") ?? null;
@@ -113,6 +118,9 @@ export async function getGraphView(healLimit = 25): Promise<GraphView> {
         sourceAuthority,
         corroboration,
         confidence: computeConfidence({ sourceAuthority, corroboration }),
+        inferred: r.get("inferred") === true,
+        inferenceType: r.get("inferenceType") ?? null,
+        derivedFrom: (r.get("derivedFrom") ?? []) as string[],
       };
     });
 

@@ -4,6 +4,7 @@ import { embedBatch } from "./llm.js";
 import { openai } from "./extractor.js";
 import { config } from "./config.js";
 import { Provenance } from "./provenance.js";
+import { markNodesDirty } from "./healers/heal-scope.js";
 import { createLogger } from "./logger.js";
 
 const log = createLogger("database");
@@ -152,7 +153,8 @@ export async function reconcileAndCommitGraph(
                         r.valid_from = $documentDate, r.valid_to = $validToInfinity,
                         r.source_class = $sourceClass, r.source_authority = $sourceAuthority, r.source_ref = $sourceRef,
                         r.source_refs = CASE WHEN $sourceRef IS NULL THEN [] ELSE [$sourceRef] END,
-                        r.corroboration = CASE WHEN $sourceRef IS NULL THEN 0 ELSE 1 END
+                        r.corroboration = CASE WHEN $sourceRef IS NULL THEN 0 ELSE 1 END,
+                        r.inferred = false
           ON MATCH SET r.updated_at = timestamp(), r.description = row.description,
                        r.last_source_doc = $sourceDoc,
                        r.source_refs = CASE WHEN $sourceRef IS NOT NULL AND NOT $sourceRef IN coalesce(r.source_refs, [])
@@ -166,7 +168,8 @@ export async function reconcileAndCommitGraph(
                        r.source_ref = CASE WHEN $sourceAuthority > coalesce(r.source_authority, -1.0)
                                            THEN $sourceRef ELSE r.source_ref END,
                        r.source_authority = CASE WHEN $sourceAuthority > coalesce(r.source_authority, -1.0)
-                                                 THEN $sourceAuthority ELSE r.source_authority END
+                                                 THEN $sourceAuthority ELSE r.source_authority END,
+                       r.inferred = false, r.inference_type = null, r.derived_from = null
         SET r.corroboration = size(coalesce(r.source_refs, []))
         `,
         {
@@ -193,6 +196,21 @@ export async function reconcileAndCommitGraph(
       edges: fragment.edges.length,
     });
   });
+
+  // Mark every touched node dirty so the next heal cycle scopes its (expensive) judging to exactly
+  // the region this commit changed, instead of re-judging the whole graph.
+  const touched = new Set<string>();
+  for (const n of fragment.nodes) touched.add(n.id);
+  for (const e of fragment.edges) {
+    touched.add(e.source);
+    touched.add(e.target);
+  }
+  await markNodesDirty([...touched]);
+}
+
+/** Canonical identity of an edge: "source|TYPE|target". Used to record an inference's premises. */
+export function edgeKey(source: string, type: string, target: string): string {
+  return `${source}|${type}|${target}`;
 }
 
 /**

@@ -69,6 +69,9 @@ function refusal(question: string, mode: QueryMode): Answer {
 const SYSTEM_LOCAL =
   "You are the company brain. Answer the QUESTION using ONLY the SOURCES and KNOWN FACTS provided. " +
   "Cite the sources you use inline as [n]. Use only CURRENT facts — never use a fact marked retired. " +
+  "Some facts are marked [INFERRED] — these are the brain's own derivations, NOT directly stated; you " +
+  "may use them but must make clear they are inferred (e.g. 'this appears to follow…'), and defer to a " +
+  "stated fact whenever it conflicts with an inferred one. " +
   "If the provided material does not answer the question, say you don't have that information. " +
   "Be concise (2-4 sentences).";
 
@@ -95,7 +98,13 @@ async function answerLocal(question: string, mode: QueryMode, k: number): Promis
     "(no passages)";
   const factsBlock =
     r.context.relationships
-      .map((rel) => `- ${rel.source} -[${rel.type}]-> ${rel.target}${rel.active ? "" : " (RETIRED — no longer true)"}`)
+      .map((rel) => {
+        const retired = rel.active ? "" : " (RETIRED — no longer true)";
+        const derived = rel.inferred
+          ? ` [INFERRED${rel.inferenceType ? ` via ${rel.inferenceType}` : ""} — derived, not stated]`
+          : "";
+        return `- ${rel.source} -[${rel.type}]-> ${rel.target}${retired}${derived}`;
+      })
       .join("\n") || "(no graph facts)";
 
   const answer = await chatComplete(

@@ -16,6 +16,8 @@ import { graphMutationLock } from "../lock.js";
 import { config } from "../config.js";
 import { judgeRedundantRelation } from "../llm.js";
 import { recordHeal, IntegrityBefore, EdgeSnapshot } from "../heal-audit.js";
+import { markNodesDirty } from "./heal-scope.js";
+import { fullHealContext, type HealContext } from "./heal-context.js";
 import { createLogger } from "../logger.js";
 
 const log = createLogger("healer:redundancy");
@@ -48,17 +50,20 @@ function pairMemoKey(source: string, target: string, a: RelEntry, b: RelEntry): 
 }
 
 /** Find ordered pairs that have more than one active edge (read only). */
-async function detect(): Promise<Group[]> {
+async function detect(scope?: Set<string> | null): Promise<Group[]> {
+  const scopeArr = scope && scope.size > 0 ? [...scope] : null;
+  const scopeClause = scopeArr ? "AND (a.id IN $scope OR b.id IN $scope)" : "";
   return withSession(async (session) => {
     const res = await session.run(
       `
       MATCH (a:LatticeNode)-[r:CONNECTION]->(b:LatticeNode)
-      WHERE r.valid_to = $inf
+      WHERE r.valid_to = $inf AND coalesce(r.inferred, false) = false
+        ${scopeClause}
       WITH a, b, collect({ type: r.type, desc: r.description, docTs: coalesce(r.doc_ts, 0) }) AS rels
       WHERE size(rels) > 1
       RETURN a.id AS source, a.label AS sourceLabel, b.id AS target, b.label AS targetLabel, rels
       `,
-      { inf: config.validToInfinity }
+      { inf: config.validToInfinity, scope: scopeArr }
     );
     return res.records.map((r) => ({
       source: r.get("source"),
@@ -75,15 +80,20 @@ async function detect(): Promise<Group[]> {
 }
 
 async function loadMemo(): Promise<Set<string>> {
+  // TTL: re-judge settled "distinct relations" pairs after a window so a wrong verdict self-corrects.
+  const cutoff = Date.now() - config.nonRedundantMemoTtlMs;
   return withSession(async (session) => {
-    const res = await session.run(`MATCH (p:NonRedundantPair) RETURN p.key AS key`);
+    const res = await session.run(`MATCH (p:NonRedundantPair) WHERE coalesce(p.created_at, 0) > $cutoff RETURN p.key AS key`, {
+      cutoff,
+    });
     return new Set(res.records.map((r) => r.get("key") as string));
   });
 }
 
 async function saveMemo(key: string): Promise<void> {
+  // SET (not ON CREATE SET) so a re-confirmation refreshes the TTL clock.
   await withSession((s) =>
-    s.run(`MERGE (p:NonRedundantPair { key: $key }) ON CREATE SET p.created_at = $now`, { key, now: Date.now() })
+    s.run(`MERGE (p:NonRedundantPair { key: $key }) SET p.created_at = $now`, { key, now: Date.now() })
   );
 }
 
@@ -124,8 +134,11 @@ async function collapse(source: string, target: string, removeType: string, keep
 }
 
 /** Run one redundancy pass. Returns the number of edges collapsed. */
-export async function runRedundancyHealer(): Promise<number> {
-  const groups = await detect();
+export async function runRedundancyHealer(ctx?: HealContext): Promise<number> {
+  const cx = ctx ?? fullHealContext(config.redundancyBudgetPerCycle);
+  // Scope pushed into detection Cypher (no full-graph scan on a settled graph).
+  const groups = await detect(cx.scope);
+  cx.report.candidates = groups.length;
   if (groups.length === 0) return 0;
 
   const memo = await loadMemo();
@@ -144,10 +157,10 @@ export async function runRedundancyHealer(): Promise<number> {
         const key = pairMemoKey(g.source, g.target, a, b);
         if (memo.has(key)) continue;
 
-        if (judgeCalls >= config.redundancyBudgetPerCycle) {
-          log.info("redundancy judge budget reached; remaining pairs deferred", {
-            budget: config.redundancyBudgetPerCycle,
-          });
+        if (judgeCalls >= cx.budget) {
+          log.info("redundancy judge budget reached; remaining pairs deferred", { budget: cx.budget });
+          cx.report.judgeCalls = judgeCalls;
+          cx.report.mutations = collapsed;
           return collapsed;
         }
         judgeCalls += 1;
@@ -185,6 +198,7 @@ export async function runRedundancyHealer(): Promise<number> {
         }
 
         if (await collapse(g.source, g.target, drop.type, keep.type)) {
+          await markNodesDirty([g.source, g.target]);
           removed.add(drop.type);
           collapsed += 1;
         }
@@ -192,6 +206,8 @@ export async function runRedundancyHealer(): Promise<number> {
     }
   }
 
+  cx.report.judgeCalls = judgeCalls;
+  cx.report.mutations = collapsed;
   if (judgeCalls > 0) log.info("redundancy pass complete", { groups: groups.length, judgeCalls, collapsed });
   return collapsed;
 }
