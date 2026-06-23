@@ -34,7 +34,7 @@ export {
   chatComplete,
   withRetry,
 } from "./llm.js";
-export type { InferenceContext, ContradictionContext } from "./llm.js";
+export type { InferenceContext, ContradictionContext, JudgeVerdict } from "./llm.js";
 
 export {
   reconcileAndCommitGraph,
@@ -58,9 +58,27 @@ export { summarizeForExtraction } from "./rag/summarize.js";
 export { retrieve } from "./rag/retrieve.js";
 export type { RetrievalResult } from "./rag/retrieve.js";
 export { getGraphView } from "./graph-view.js";
-export type { GraphView, GraphViewNode, GraphViewEdge } from "./graph-view.js";
-export { computeConfidence, confidenceLabel } from "./confidence.js";
-export type { ConfidenceInput } from "./confidence.js";
+export type { GraphView, GraphViewNode, GraphViewEdge, GraphViewCausalEdge, GraphViewHeal } from "./graph-view.js";
+export { computeConfidence, computeConfidenceBreakdown, confidenceLabel } from "./confidence.js";
+export type { ConfidenceInput, ConfidenceBreakdown } from "./confidence.js";
+export {
+  recordOutcome,
+  loadCalibrationCurve,
+  calibratedConfidence,
+  conformalThresholdFor,
+  runCalibrationUpdate,
+  refreshCalibrationCache,
+  ensureCalibrationCache,
+} from "./calibration.js";
+export type { CalibrationBin } from "./calibration.js";
+export {
+  reconstructTimeline,
+  runDecayStats,
+  loadDecayStats,
+  decayHalflifeFor,
+  ensureDecayCache,
+} from "./temporal.js";
+export type { TimelineEvent, EntityTimeline, DecayStat } from "./temporal.js";
 export {
   detectCommunities,
   runCommunitySummaries,
@@ -72,7 +90,7 @@ export {
 } from "./sensemaking.js";
 export type { QueryMode, CommunitySummary } from "./sensemaking.js";
 export { answerQuestion, aggregateConfidence } from "./answer.js";
-export type { Answer, Citation } from "./answer.js";
+export type { Answer, Citation, ExplainTrace, ExplainFact } from "./answer.js";
 export {
   runInsightsPass,
   listInsights,
@@ -121,7 +139,8 @@ export {
   brainQueueCounts,
 } from "./rag/brain-queue.js";
 
-export { recordHeal, revertHeal, loadRevertedRefs } from "./heal-audit.js";
+export { recordHeal, revertHeal, getHealEvent, getHealsForEdge, loadRevertedRefs } from "./heal-audit.js";
+export type { HealEventRecord, HealKind } from "./heal-audit.js";
 export {
   runPatternAudit,
   listProposedPatterns,
@@ -138,6 +157,13 @@ export { runRedundancyHealer } from "./healers/redundancy.js";
 export { runIntegrityHealer } from "./healers/integrity.js";
 export { runContradictionHealer } from "./healers/contradiction.js";
 export { runReasonerHealer, reviseBeliefs } from "./healers/reasoner.js";
+export { runCausalAnalysis } from "./healers/causal.js";
+export {
+  computeImpact,
+  predictImpact,
+  whatIf,
+} from "./impact.js";
+export type { ImpactReport, ImpactDependent, ImpactOwner, ImpactProcedure, ImpactPrediction, CausalPrecedent, WhatIfReport } from "./impact.js";
 export { runAllHealers } from "./healers/index.js";
 export type { HealSummary } from "./healers/index.js";
 export { listFrozenRefs, unfreezeRef } from "./healers/heal-damper.js";

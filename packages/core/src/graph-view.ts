@@ -8,10 +8,18 @@
 
 import { withSession } from "./db.js";
 import { brainQueueCounts } from "./rag/brain-queue.js";
-import { computeConfidence } from "./confidence.js";
+import { computeConfidence, computeConfidenceBreakdown, type ConfidenceBreakdown } from "./confidence.js";
 import { communityCount } from "./sensemaking.js";
 import { insightCount } from "./insights/insights.js";
 import { config } from "./config.js";
+
+const DAY_MS = 24 * 60 * 60_000;
+/** Age in days of a fact authored on `documentDate` (null if undated — recency then ignored). */
+function ageDaysOf(documentDate: string | null): number | null {
+  if (!documentDate) return null;
+  const t = Date.parse(documentDate);
+  return Number.isFinite(t) ? Math.max(0, (Date.now() - t) / DAY_MS) : null;
+}
 
 export interface GraphViewNode {
   id: string;
@@ -37,6 +45,7 @@ export interface GraphViewEdge {
   sourceAuthority: number | null;
   corroboration: number;
   confidence: number;
+  confidenceBreakdown: ConfidenceBreakdown; // source/agreement/recency decomposition
   inferred: boolean; // true = brain-DERIVED (reasoner), not extracted from source
   inferenceType: string | null; // 'transitive' | 'ownership' | ... (null for stated facts)
   derivedFrom: string[]; // premise edge keys this conclusion rests on (empty for stated facts)
@@ -50,9 +59,20 @@ export interface GraphViewHeal {
   reverted: boolean;
 }
 
+/** A brain-DERIVED causal link (causal.ts), kept separate from the stated CONNECTION edges. */
+export interface GraphViewCausalEdge {
+  source: string;
+  target: string;
+  lagDays: number;
+  confidence: number;
+  causeChange: string | null;
+  effectChange: string | null;
+}
+
 export interface GraphView {
   nodes: GraphViewNode[];
   edges: GraphViewEdge[];
+  causalEdges: GraphViewCausalEdge[];
   heals: GraphViewHeal[];
   ingest: { pending: number; processing: number; done: number; failed: number };
   brainQueue: { pending: number; processing: number; done: number; failed: number };
@@ -64,9 +84,10 @@ export interface GraphView {
 // Short-lived cache so frequent frontend polls don't re-scan the whole graph every time.
 let viewCache: { healLimit: number; view: GraphView; at: number } | null = null;
 
-export async function getGraphView(healLimit = 25): Promise<GraphView> {
+export async function getGraphView(healLimit = 25, at: string | null = null): Promise<GraphView> {
   const now = Date.now();
-  if (viewCache && viewCache.healLimit === healLimit && now - viewCache.at < config.graphCacheTtlMs) {
+  // Only the live (at=null) view is cached — point-in-time queries are rare and shouldn't evict it.
+  if (at == null && viewCache && viewCache.healLimit === healLimit && now - viewCache.at < config.graphCacheTtlMs) {
     return viewCache.view;
   }
   const view = await withSession(async (session) => {
@@ -93,36 +114,62 @@ export async function getGraphView(healLimit = 25): Promise<GraphView> {
       };
     });
 
-    const edgesRes = await session.run(`
+    // When `at` is set, keep only edges valid at that instant (valid_from <= at < valid_to) — a
+    // point-in-time projection. "Infinity" sorts after any YYYY-MM-DD, so string comparison is correct.
+    const edgesRes = await session.run(
+      `
       MATCH (a:LatticeNode)-[r:CONNECTION]->(b:LatticeNode)
+      WHERE ($at IS NULL OR (coalesce(r.valid_from, '') <= $at AND $at < r.valid_to))
       RETURN a.id AS source, b.id AS target, r.type AS type, r.description AS description,
              r.document_date AS documentDate, r.valid_to AS validTo,
              r.source_class AS sourceClass, r.source_authority AS sourceAuthority,
              coalesce(r.corroboration, 0) AS corroboration,
              coalesce(r.inferred, false) AS inferred, r.inference_type AS inferenceType,
              coalesce(r.derived_from, []) AS derivedFrom
-    `);
+    `,
+      { at }
+    );
     const edges: GraphViewEdge[] = edgesRes.records.map((r) => {
       const validTo = r.get("validTo") ?? null;
       const sourceAuthority = r.get("sourceAuthority") != null ? Number(r.get("sourceAuthority")) : null;
       const corroboration = Number(r.get("corroboration") ?? 0);
+      const type = r.get("type");
+      const sourceClass = r.get("sourceClass") ?? null;
+      const documentDate = r.get("documentDate") ?? null;
+      const bd = computeConfidenceBreakdown({ sourceAuthority, corroboration, type, sourceClass, ageDays: ageDaysOf(documentDate) });
       return {
         source: r.get("source"),
         target: r.get("target"),
-        type: r.get("type"),
+        type,
         description: r.get("description") ?? null,
-        documentDate: r.get("documentDate") ?? null,
+        documentDate,
         validTo,
-        active: validTo === config.validToInfinity,
-        sourceClass: r.get("sourceClass") ?? null,
+        active: at != null ? true : validTo === config.validToInfinity,
+        sourceClass,
         sourceAuthority,
         corroboration,
-        confidence: computeConfidence({ sourceAuthority, corroboration }),
+        confidence: bd.calibrated,
+        confidenceBreakdown: bd,
         inferred: r.get("inferred") === true,
         inferenceType: r.get("inferenceType") ?? null,
         derivedFrom: (r.get("derivedFrom") ?? []) as string[],
       };
     });
+
+    // Brain-derived causal links (separate relationship type; not part of the stated CONNECTION graph).
+    const causalRes = await session.run(`
+      MATCH (a:LatticeNode)-[r:CAUSES]->(b:LatticeNode)
+      RETURN a.id AS source, b.id AS target, coalesce(r.lag_days, 0) AS lagDays,
+             coalesce(r.confidence, 0) AS confidence, r.cause_change AS causeChange, r.effect_change AS effectChange
+    `);
+    const causalEdges: GraphViewCausalEdge[] = causalRes.records.map((r) => ({
+      source: r.get("source"),
+      target: r.get("target"),
+      lagDays: Number(r.get("lagDays") ?? 0),
+      confidence: Number(r.get("confidence") ?? 0),
+      causeChange: r.get("causeChange") ?? null,
+      effectChange: r.get("effectChange") ?? null,
+    }));
 
     // LIMIT must be an integer literal in Memgraph; healLimit is a trusted internal int.
     const limit = Math.max(1, Math.floor(healLimit));
@@ -151,8 +198,8 @@ export async function getGraphView(healLimit = 25): Promise<GraphView> {
     const brainQueue = await brainQueueCounts();
     const communities = await communityCount();
     const insights = await insightCount();
-    return { nodes, edges, heals, ingest, brainQueue, communities, insights, generatedAt: Date.now() };
+    return { nodes, edges, causalEdges, heals, ingest, brainQueue, communities, insights, generatedAt: Date.now() };
   });
-  viewCache = { healLimit, view, at: Date.now() };
+  if (at == null) viewCache = { healLimit, view, at: Date.now() };
   return view;
 }

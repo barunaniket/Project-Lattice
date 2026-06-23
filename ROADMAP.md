@@ -1,372 +1,427 @@
-# Project Lattice — Self-Improvement Roadmap
+# Project Lattice — Roadmap
 
-Work planned for the next few days. The theme: **the system already emits signals about its own
-performance (heal audits, reverts, judge verdicts, borderline gate calls) — self-improvement means
-closing those loops instead of throwing the signal away.**
+The path from a self-healing GraphRAG prototype to a deployable **company brain**. This roadmap was
+re-derived from a full architecture + product audit (Part 1: what pushes the *architecture* from
+"smart self-healing graph" to a *reasoning system*; Part 2: the *product* features a company brain
+actually requires to be bought and operated).
 
-> **Status banner — verified against the code 2026-06-23.** Much of this roadmap has shipped. Each
-> section heading below is tagged ✅ shipped / 🟡 partial / ⬜ open. Quick map:
+> **Status banner — verified against the code 2026-06-23.** The original self-improvement roadmap
+> (learn-from-reverts, alias learning, self-growing keywords, pattern auditor, SQL hardening, agent
+> memory, brain-efficiency, skills MVP) has **largely shipped** — it's collapsed into
+> [§0 Foundation (shipped)](#0-foundation--what-already-shipped) so the record isn't lost. The body
+> below is the **new** roadmap. Every heading is tagged ✅ shipped / 🟡 partial / ⬜ open, verified
+> against the code, not against intent.
 >
-> **✅ shipped (verified in code):** #1 learn-from-reverts (`:RevertLesson`, `heal-audit.ts`) · #2
-> alias→extraction (`alias.ts`) · #4 self-growing keywords (`rag/learned-keywords.ts`) · #5 daily
-> pattern auditor (`healers/auditor.ts`) · SQL pre-execution verification, "layer 3" (`sql/sql-judge.ts`) ·
-> skills-layer **MVP** (`skills/procedure|mine|howto`) · agent-memory **step 1** episodic write+recall
-> **and step 2** promotion pipeline (`agent-promotion.ts`) · brain-efficiency **#2** batched UNWIND
-> commit (`database.ts`), **#3** status indexes (`db.ts`), **#4** `/graph` TTL cache (`graph-view.ts`),
-> **#7** dedup near-dup/normalizer (`healers/normalize.ts`, generalized), **#8** CoexistPair/DistinctPair/
-> NonRedundant memo TTL. Also shipped beyond the original plan: **contradiction + reasoner healers**
-> (`healers/contradiction.ts`, `reasoner.ts`) and a **Slack comms connector** (`npm run connect:slack`).
+> The arc in one line: **we have a self-healing graph (≈8.5). The four Tier-1 items turn it into a
+> reasoning system (≈9.0); the Tier-2 items make it adaptable and governable (≈9.5); the product
+> tier makes it something a company can actually deploy.**
 >
-> **🟡 partial:** authority-weighted conflict resolution — the supersession judge now weighs
-> `olderAuthority`/`newerAuthority` on a tie (`llm.ts`), but not yet across every healer · #3's
-> *sargable* rewrite — indexes exist, but a couple `coalesce(n.status,'active')` filters still defeat
-> them.
+> **Update (Tier 1 shipped):** all four Tier-1 capabilities — **causal (§1.1), temporal (§1.2),
+> uncertainty/calibration (§1.3), explainability (§1.4)** — are now implemented (new modules
+> `temporal.ts`, `calibration.ts`, `impact.ts`, `healers/causal.ts`; new endpoints `/explain/:id`,
+> `/timeline`, `/decay`, `/calibration`, `/impact`; `?at=` point-in-time on `/ask` `/query` `/graph`).
+> This puts the architecture at ≈9.0.
 >
-> **⬜ open:** source connector adapters — **structured (class 2)** and **external (class 4)** (no
-> `adapters/` yet) · agent-memory **steps 3–4** (action-boundary fields, scheduler commitments) ·
-> brain-efficiency **#1 per-lane throttle** (still a single global `throttleChain` — this is the exact
-> bottleneck the live soak hit), **#5** multi-hop round-trip collapse, **#6** backoff on failed brain
-> batches (no `next_attempt_at` on `:BrainTask`).
->
-> Treat the per-item text below as *design rationale*; the heading tags are the source of truth.
+> **Honesty caveat (read [TIER1_REASONING.md](TIER1_REASONING.md)):** "shipped" means *built, typechecked,
+> unit-tested, and DB-test-written* — NOT yet validated on the live stack at volume. Explainability,
+> point-in-time/narrative, and impact/blast-radius **work today**. Calibration, causal prediction, and
+> decay-informed confidence are **correct scaffolding whose value is latent** until enough real outcomes
+> accumulate. `INTERVENTION` extraction quality and **causal-judge precision are unproven** and must be
+> validated on real data (the "go all-out" checklist) before trusting the causal layer. Tier 2 and the
+> product tier remain.
 
-## Guiding principle (non-negotiable)
-**The system PROPOSES, a human APPROVES** — for anything that changes behavior (new detector
-patterns, threshold changes, new aliases, new keywords). A self-healing system *mutates the data*, so
-a bad auto-learned rule could quietly corrupt the graph. Every improvement flows through the same
-**atomic / audited / reversible** discipline as the healers themselves.
-
----
-
-## 1. Learn from reverts — the correction loop  *(highest leverage)*  — ✅ SHIPPED
-**Signal:** every heal is audited (`:HealEvent`) and reversible (`revertHeal`). A human **revert** is
-the system admitting "I got this one wrong."
-
-**Feed it back:**
-- Permanently memo the reverted pair as "do not touch" (so the mistake never repeats), **and**
-- Collect reverted cases as **few-shot "past mistakes to avoid"** injected into the judge prompts
-  (`judgeDuplicate` / `judgeSupersession` / `judgeRedundantRelation`).
-
-**Improves:** the judge stops repeating its own errors.
-**Touches:** `heal-audit.ts` (capture revert reason), `llm.ts` (judge prompts), a small revert-feedback
-store (`:RevertLesson` nodes).
+## Guiding principle (non-negotiable, unchanged)
+**The system PROPOSES, a human APPROVES** — for anything that changes behavior or mutates the graph
+(new detector patterns, threshold changes, aliases, keywords, schema/ontology changes, derived
+beliefs). A self-healing system *mutates the data*, so a bad auto-learned rule could quietly corrupt
+the graph. Every new capability below flows through the same **atomic / audited / reversible**
+discipline as the healers themselves: detectors produce *candidates*, a judge confirms semantics, and
+on judge error we **fail safe** (no mutation, no memo).
 
 ---
 
-## 2. Heal → extraction feedback — alias learning  *(makes less mess at the source)*  — ✅ SHIPPED
-**Signal:** every confirmed **dedup merge** teaches a canonical alias (e.g. `IDP → identity_platform`,
-`Auth Gw → auth_gateway`).
+## 0. Foundation — what already shipped
 
-**Feed it back:** maintain a learned **alias table** and inject it into the **extraction** prompt, so
-future extractions reuse the canonical ID from the start.
+These were the prior roadmap's line items. They are **done and verified in code** — they are now the
+substrate everything below builds on. Kept here as a one-line ledger, not as open work.
 
-**Improves:** fewer duplicates *created* → less healing needed → the graph gets cleaner at the source,
-not just patched after.
-**Touches:** `healers/dedup.ts` (record alias on merge), `extractor.ts` (inject aliases into the entity
-reference list), an alias store (`:EntityAlias` nodes).
+| Capability | Status | Where |
+|---|---|---|
+| Learn-from-reverts correction loop | ✅ | `:RevertLesson`, `heal-audit.ts`, judge prompts in `llm.ts` |
+| Heal → extraction **alias learning** | ✅ | `alias.ts`, `healers/dedup.ts` |
+| Self-growing **importance keywords** | ✅ | `rag/learned-keywords.ts`, `rag/importance.ts` |
+| Daily **pattern auditor** (proposes new detectors) | ✅ | `healers/auditor.ts` |
+| **Contradiction + reasoner** healers (beyond original plan) | ✅ | `healers/contradiction.ts`, `healers/reasoner.ts` |
+| **Smart heal loop** — incremental dirty-set + adaptive budget/cadence + oscillation damper | ✅ | `healers/heal-scope.ts`, `heal-damper.ts`, `heal-stats.ts` |
+| SQL agent hardening — read-only + regex guard + **pre-exec judge** | ✅ | `agents/.../sql/sql-guard.ts`, `sql-judge.ts` |
+| **Agent memory** — episodic write + semantic recall + promotion pipeline | ✅ (steps 1–2) | `agent-memory-store.ts`, `agent-promotion.ts` |
+| Brain-efficiency — batched UNWIND commit, status indexes, `/graph` TTL cache, near-dup normalizer, memo TTLs | ✅ (#2/#3/#4/#7/#8) | `database.ts`, `db.ts`, `graph-view.ts`, `healers/normalize.ts` |
+| **Skills layer MVP** — `:Procedure` model, chat mining, how-to resolution | ✅ (MVP) | `skills/procedure.ts`, `mine.ts`, `howto.ts` |
+| Per-fact **provenance + confidence** (source_class/authority/ref, best-source-wins, corroboration) | ✅ | `provenance.ts`, `confidence.ts` |
+| **Slack** comms connector | ✅ | `api/.../connectors/slack`, `npm run connect:slack` |
+| **Control console** — gateway BFF, sealed daemon, hot-reload config, bootstrap runner | ✅ | `packages/gateway`, `packages/console`, `bootstrap.ts` |
 
----
-
-## 4. Self-growing importance keywords — cheaper gate over time  — ✅ SHIPPED
-**Signal:** the hybrid importance gate escalates "borderline, no-keyword" messages to the LLM. When the
-LLM returns *important*, the message contained a durable-fact signal our keyword list missed.
-
-**Feed it back:** mine the new signal word(s) from those messages and add them to the keyword list
-(after a frequency threshold + review).
-
-**Improves:** the cheap heuristic gets smarter; the expensive LLM gate is called **less** over time.
-**Touches:** `rag/importance.ts` (mine + persist learned keywords), a learned-keyword store.
-
----
-
-## 5. Daily pattern auditor — the checklist grows itself  *(detector coverage expands over time)*  — ✅ SHIPPED
-**Problem it solves:** the healer's ceiling is its **fixed detector set** (timeline / dedup / redundancy
-/ integrity). A genuinely *new kind* of inconsistency is invisible because no detector flags it as a
-candidate — exactly like ownership-transfer was, until we added that shape by hand.
-
-**Mechanism:** once per day, an LLM **samples the graph** looking for *uncategorized* weirdness —
-contradictions, impossible relationships, structural anomalies that match none of the existing
-detectors — and **proposes new detector patterns** (described as Cypher shape + rationale) into a
-review queue.
-
-**Improves:** the "checklist" of mess-types the healer can catch **grows itself** instead of waiting for
-us to discover gaps manually.
-**Human-in-the-loop:** proposals are reviewed and, if good, codified into a real detector in
-`healers/`. Never auto-added (a bad auto-detector could mass-mutate the graph).
-**Touches:** new `healers/auditor.ts`, a daily-cadence daemon loop (`LATTICE_AUDIT_INTERVAL_MS` ~24h),
-a `:ProposedPattern` review queue surfaced in `/metrics` or the frontend.
+### Carry-over open items from the foundation (still worth doing)
+- ⬜ **Per-lane throttle** *(verified bottleneck — froze the live soak twice)*. `throttle.ts` is still
+  a SINGLE global chain shared across extraction / judge / embedding lanes, so a free judge or
+  embedding call waits behind the rate-limited extraction lane. **Fix:** split into per-lane chains
+  (extraction stays capped at ~40 RPM; healing + retrieval stay responsive). *Effort: med · Impact: HIGH.*
+- ⬜ **429 backoff on failed brain batches** — `:BrainTask` re-queues with no `next_attempt_at`, so the
+  loop can re-claim a failing batch every tick. Add the exponential backoff the ingest-doc path already has.
+- ⬜ **Sargable rewrite** — a couple of `coalesce(n.status,'active')='active'` filters defeat the status
+  index; rewrite to `WHERE n.status='active'`.
+- ⬜ **Multi-hop retrieval round-trips** — `graphContextMultiHop` does ~4 sequential Cypher round-trips; collapsible.
+- ⬜ **Agent-memory steps 3–4** — action-boundary fields (`safe_to_act_when`/`expires_at`/`avoid`) on
+  promoted memories; commitments via the `Scheduler` for timed follow-ups.
 
 ---
 
-## Suggested build order  — ✅ ALL FOUR SHIPPED
-1. **#1 (learn from reverts)** + **#2 (alias → extraction)** — together they form a true closed loop:
-   the healer fixes messes *and* teaches the extractor to stop making them. Highest impact, mostly
-   reuses existing infra.
-2. **#4 (self-growing keywords)** — small, self-contained efficiency win.
-3. **#5 (daily pattern auditor)** — the biggest new capability; grows the detector checklist over time.
+# Part 1 — Architecture: 8.5 → 9.5
+
+The current 8.5 rests on self-healing with judge gates, bitemporal edges, atomic/audited/reversible
+mutations, confidence-aware execution, and self-improvement loops. The items below are what the next
+tier requires. **All build *on top of* the existing architecture — none replace it.**
+
+## Tier 1 — turns the graph into a reasoning system (target ≈9.0)
+
+### 1.1 Causal reasoning — not just correlational inference  — ✅ SHIPPED
+> **Shipped:** an `INTERVENTION` edge type (`extractor.ts`) captures deliberate changes (who/why/expected
+> outcome in the description). A new judge-gated **causal healer** (`healers/causal.ts` + `judgeCausalLink`)
+> derives a causal subgraph: it links an intervention/retirement on X to a later change in a downstream
+> dependent Y (within `causalWindowDays`), confirmed by a judge, written as a lowest-authority
+> `(:LatticeNode)-[:CAUSES]->(:LatticeNode)` edge — atomic, audited (`kind:'causal'`), reversible. The
+> `:CAUSES` subgraph *is* the observed-outcome dataset. **Impact/blast-radius + prediction + read-only
+> what-if** live in `impact.ts` (`/impact?entity=…[&predict=true][&whatif=remove]`). Causal links are
+> surfaced in `/graph` (`causalEdges`). Runs on its own `causal` daemon loop.
+
+**Was:** the reasoner did transitive/deductive inference ("A owns B, B depends on C → A indirectly
+depends on C") — `healers/reasoner.ts`. The timeline healer recorded *what* changed
+(`Priya → owns → Billing` retired for `Sam → owns → Billing`) but couldn't answer *why* it changed or
+*what downstream effects* it has.
+
+**Target:** answer "if we change X, what happens to Y?" and "why did Z change?" (Pearl's hierarchy:
+observation → intervention → counterfactual; the system today lives entirely at observation).
+
+**Implementation path:**
+- Add an **`INTERVENTION` edge type** to `ALLOWED_EDGE_TYPES` (`extractor.ts`) that records *deliberate*
+  changes (distinct from observed supersessions): who made the change, why (captured from source text),
+  expected outcome.
+- Build a **causal subgraph** layer: when an intervention node is created, trace downstream effects
+  through the graph over time and record observed outcomes — turning the heal audit trail into a
+  causal dataset.
+- Use it for prediction: "the last time we changed system ownership, these 3 things broke; we're
+  changing billing ownership now — here's what's at risk."
+
+**Why it gates 9.0:** without it the brain is a very smart reference librarian; with it the brain
+becomes an advisor that projects forward — the "executable skills file" intent. **Powers product
+feature [D4 Impact analysis](#d4-impact-analysis--change-intelligence--open).**
+
+### 1.2 Temporal reasoning beyond supersession  — ✅ SHIPPED
+> **Shipped:** **point-in-time queries** — an `at=YYYY-MM-DD` param on `/ask`, `/query`, `/graph` filters
+> edges to those valid at that instant (`valid_from ≤ t < valid_to`, string-compare; `retrieve.ts`,
+> `graph-view.ts`, `answer.ts`). A **temporal narrative reconstructor** (`temporal.ts reconstructTimeline`,
+> `/timeline?entity=…`) returns the chronological asserted→retired story (optionally LLM-narrated).
+> **Knowledge-decay statistics** (`runDecayStats` → `:DecayStat`, `decay` daemon loop, `/decay`) measure
+> median fact lifespan per (edge-type, source-class) and feed a **per-type recency half-life** into
+> confidence (`confidence.ts` via `decayHalflifeFor`). Decay stats also power
+> [D1 proactive staleness](#d1-proactive-knowledge-staleness-detection--open).
+
+| Capability | Status |
+|---|---|
+| "What's currently true?" | ✅ `valid_to="Infinity"` |
+| "What was true on March 15?" | ✅ `?at=` point-in-time |
+| "How did ownership of billing change?" (narrative) | ✅ `/timeline?entity=` |
+| "How long does this kind of knowledge last here?" | ✅ `:DecayStat` / `/decay` |
+| "What will likely change next?" | 🟡 via the causal-prediction layer (§1.1 `/impact?predict=true`) |
+
+### 1.3 Uncertainty quantification — calibrated, not ad-hoc  — ✅ SHIPPED
+> **Shipped:** confidence is now **decomposed** (`computeConfidenceBreakdown` → `{source, agreement,
+> recency, raw, calibrated}`, `confidence.ts`) and surfaced on graph/retrieval edges. A **closed-loop
+> calibration curve** (`calibration.ts` → `:CalibrationBin`, `calibration` daemon loop) learns the
+> observed correctness rate per confidence bucket from **ground-truth signals** (a reverted heal = wrong;
+> a heal that survives `calibrationSettleDays` = right), and `calibratedConfidence(raw)` maps raw scores
+> onto it — **guarded** (min samples per bin, bounded ±`calibrationMaxShift`, identity fallback) so it
+> only touches *derived* confidence + the act-vs-defer gate, never graph mutations. A **conformal
+> act-vs-defer gate** (`conformalThresholdFor`) makes the skills layer (`skills/howto.ts`) defer
+> low-confidence procedures to a human instead of acting. Surfaced at `/calibration`.
+
+### 1.4 Explainability traces — not just audit logs  — ✅ SHIPPED
+> **Shipped:** every judge now returns a `JudgeVerdict {verdict, confidence, reasoning, alternatives}`
+> (`llm.ts`, robust JSON parse with fail-safe fallback). `confirmedJudge` carries the trace through the
+> majority vote; `recordHeal` persists it as `reasoning_json` on the `:HealEvent` (all five mutating
+> healers pass it). `GET /explain/:healEventId` returns the full argument trace (verdict/confidence/
+> reasoning/alternatives + before/after); `GET /ask?…&explain=true` returns a reasoning chain with each
+> inferred/retired fact's heal reasoning (`answer.ts`, looked up via `getHealsForEdge`). The judge's
+> self-reported confidence also feeds the calibration loop (§1.3).
+
+## Tier 2 — adaptable, nuanced, governable (target ≈9.5)
+
+### 2.1 Ontology learning / schema evolution  — ⬜ OPEN
+**Current:** `ALLOWED_NODE_TYPES` (Policy/Condition/Action/Person/System/Process) and
+`ALLOWED_EDGE_TYPES` (HAS_RULE/TRIGGERS/RESPONSIBLE_FOR/DEPENDS_ON/OVERRIDES/IS_SUBCOMPONENT_OF) are
+**fixed enums** in `extractor.ts` (closed-world). New kinds of knowledge get forced into a wrong type
+or dropped.
+
+**Implementation path:**
+- Let the **pattern auditor** (`healers/auditor.ts`, already built) also propose new node/edge types —
+  not just new detector patterns.
+- Add an **`:OntologyProposal` review queue** alongside the existing proposal queue.
+- Keep a *core* ontology (fixed, high-confidence) plus a *periphery* ontology (proposed, provisional,
+  flagged). Human-approved before promotion — same propose/approve discipline.
+
+### 2.2 Argumentation frameworks for legitimate conflicts  — ⬜ OPEN
+**Current:** the contradiction healer (`healers/contradiction.ts`) **resolves** by retiring the
+lower-authority/older fact. Many real "conflicts" are *legitimate disagreements* (Eng says REST,
+Platform says gRPC) — retiring one loses information.
+
+**Implementation path:**
+- Add a **`CONTRADICTS` edge type** that *links* conflicting facts instead of retiring one, plus
+  `:Argument {position, reasoning, source}` nodes per side.
+- When a contradiction is detected, the default becomes **link-and-flag**, not retire; a human or a
+  higher-confidence later signal resolves it.
+- **Powers [D5 contradiction awareness](#d5-contradiction-awareness-not-just-resolution--open):** "show
+  me where the company disagrees with itself."
+
+### 2.3 GNN augmentation — structural anomaly detection  — ⬜ OPEN
+**Current:** healers use heuristic detectors + LLM judges. Embeddings are used only for the dedup
+cosine pre-filter, never for structural inference. Neither heuristics nor text-only LLMs see *topology*.
+
+**Implementation path:**
+- Train a lightweight GNN on graph structure → per-node/edge **anomaly score** ("this edge looks
+  structurally unusual vs. similar edges").
+- Feed the score as an *additional signal* to detectors, never as a replacement for the judge.
+- Use GNN link prediction to *suggest* candidate edges for the reasoner ("topology suggests X likely
+  depends on Y, but no edge exists — worth checking?"). *Effort: high · Impact: medium.*
+
+### 2.4 Event-driven architecture — replace polling  — ⬜ OPEN
+**Current:** `Scheduler` (`scheduler.ts`) runs all loops on fixed cadences (60s heal, daily audit,
+etc.) — the daemon starts ~8 non-overlapping polling loops (`daemon.ts`). The brain is always up to
+60s stale.
+
+**Implementation path:**
+- Use Memgraph triggers/streams (or a sidecar) to emit events on graph mutation.
+- Heal triggers fire on relevant mutations (new `owns` edge → immediately check timeline conflicts),
+  not on a timer.
+- Keep the timer as a **catch-up sweep** for anything the event path missed. Makes the brain feel
+  instantaneous.
+
+### 2.5 Formal integrity constraints (SHACL-like)  — ⬜ OPEN
+**Current:** `healers/integrity.ts` checks three **hardcoded** repair kinds (dangling edges, self-loops,
+bad validity windows) in baked-in Cypher.
+
+**Implementation path:**
+- A lightweight constraint language (SHACL-for-property-graphs): "every `owns` edge must have exactly
+  one active edge per system," "every customer-facing `System` must have an owner and an on-call."
+- Store constraints as **`:IntegrityConstraint {rule, severity, created_by}`** nodes; the integrity
+  healer checks all active constraints, not just the hardcoded three. Companies define business rules.
+
+## Architecture score trajectory
+
+| Dimension | Current | After Tier 1 | After Tier 2 |
+|---|---|---|---|
+| Self-healing | 9 | 9 | 9 |
+| Causal reasoning | 3 | 8 | 9 |
+| Temporal reasoning | 5 | 8.5 | 9 |
+| Uncertainty quantification | 5 | 8.5 | 9 |
+| Explainability | 4 | 8 | 9 |
+| Schema evolution | 3 | 3 | 8 |
+| Conflict resolution | 5 | 5 | 8.5 |
+| GNN augmentation | 2 | 2 | 7.5 |
+| Event-driven | 4 | 4 | 8 |
+| Formal constraints | 3 | 3 | 7.5 |
+| **Weighted average** | **8.5** | **~9.0** | **~9.5** |
 
 ---
 
-## Knowledge Sources & Ingestion Adapters  — 🟡 PARTIAL (docs+comms paths + Slack connector shipped; structured & external adapters open)
+# Part 2 — Product: from prototype to deployable company brain
 
-**Principle: separate the *ingestion*, not the *storage*.** Four source classes each need different
-processing — but they feed **ONE unified graph + RAG store**, never four silos. The whole value of a
-brain is the **cross-source links** (a Slack decision → the SOP it outdates → the CRM account it
-affects). Siloing the classes destroys exactly those links. So: **one graph; `source_class` is
-provenance metadata on every node/edge/chunk, not a partition.**
+Three tiers: **table stakes** (no sale without them), **differentiators** (what makes this a *brain*,
+not smart search), and **future-proofing** (12–24 months out). Many differentiators are internal
+architecture we already have that simply needs to be **exposed as a product feature**.
 
-### The four adapters
-| Class | Extraction method | Velocity | Authority | Lifecycle | Maps to today |
-|---|---|---|---|---|---|
-| **1. Docs/wikis** (SOPs, handbooks) | LLM extract + chunk | low / high-signal | **high** (official) | versioned (v2 supersedes v1) | **bulk path** ✅ |
-| **2. Structured** (DB, sheets, CRM) | **schema-map, NOT LLM** | sync/poll | **highest** (system of record) | live/current | **new** |
-| **3. Comms** (Slack/Teams/Gmail/tickets) | LLM extract, batched | high / noisy | **low** (informal) | immutable events | **daily path** ✅ |
-| **4. External** (news, APIs, web) | fetch → filter → extract | streaming | **lowest** (unverified) | ephemeral | **new** |
+## Table stakes — non-negotiable for any customer
 
-Classes **1 and 3 already exist** (bulk backfill = docs, daily stream = comms). The two genuinely new
-adapters are **2 (structured)** and **4 (external)**.
+### T1. Source connectors  — 🟡 PARTIAL (Slack ✅; file agents ✅; live SaaS connectors ⬜)
+The #1 gap between "impressive prototype" and "deployable product." **Architectural principle is
+already right: one graph, `source_class` as provenance, never partitions** — the cross-source links are
+the value.
 
-> ✅ **Shipped:** per-fact provenance (`source_class` / `source_authority` / `source_ref`) on every
-> node/edge/chunk, with **best-source-wins** on conflict, plus **corroboration + confidence scoring**.
-> Both existing paths are tagged (docs=bulk, comms=daily). Since then a **Slack comms connector** also
-> shipped (`npm run connect:slack`), and the supersession judge now **weighs source authority on a tie**
-> (🟡 partial — see build order #1). Remaining below: the two new adapters (structured / external) and
-> extending authority-weighting across all healers.
+| Priority | Source | Status |
+|---|---|---|
+| P0 | **Slack** / Teams | Slack ✅ (`npm run connect:slack`); Teams ⬜ |
+| P0 | **Confluence / Notion / SharePoint** (official knowledge) | ⬜ (bulk path exists, no connector) |
+| P0 | **Gmail / Outlook** | ⬜ (an email *agent* parses files; no live mailbox connector) |
+| P1 | **Jira / Linear / ServiceNow** | ⬜ |
+| P1 | **GitHub / GitLab** (PRs, commits, reviews) | ⬜ |
+| P2 | **Salesforce / HubSpot**, **Drive / OneDrive** | ⬜ (maps to the structured adapter) |
+| P3 | **HRIS** (Workday), **Calendar**, **live DBs** | ⬜ (federation > copying) |
 
-### Two non-obvious design calls
-- **Structured (2) must NOT go through the LLM extractor.** It is already structured — map schema →
-  graph deterministically (field → edge type); running it through an LLM only adds hallucination risk
-  to clean data. For *volatile* fields (deal stage, inventory), prefer **federation over copying**:
-  the brain holds stable relationships, and queries the source **live** for changing values to avoid
-  sync/staleness. **New:** `adapters/structured.ts` (schema-map) + optional live-federation resolver.
-- **External (4) is the prompt-injection front door.** Untrusted web/news text flowing into the LLM
-  extractor can carry "ignore previous instructions" attacks. Needs **trust quarantine** — lowest
-  authority, extra validation, never auto-promoted to a confident fact. **New:** `adapters/external.ts`
-  with a quarantine/validation stage. (Ties to the security item in the production-hardening list.)
+**Don't build all of these.** Build **3** (Slack + one wiki + one email) and make the **connector API
+clean enough that adding a source is configuration, not an engineering project** (`api/.../connectors/types.ts`).
 
-### Build order (remaining)
-1. 🟡 **PARTIAL — Authority-weighted conflict resolution.** The supersession judge now weighs
-   `olderAuthority`/`newerAuthority` to favor the higher-trust source on a tie (`llm.ts`). Remaining:
-   extend authority-weighting consistently across the other healers (dedup/redundancy/contradiction).
-2. ⬜ **OPEN — Structured adapter** (schema-map; federation for volatile fields) — no `adapters/` yet.
-3. ⬜ **OPEN — External adapter** (fetch + quarantine + prompt-injection defense) — no `adapters/` yet.
+**The two genuinely new adapter *classes* (from the source-class model):**
+- ⬜ **Structured (class 2)** must NOT go through the LLM extractor — map schema → graph
+  deterministically; for volatile fields (deal stage, inventory) prefer **federation over copying**
+  (query the source live). New `adapters/structured.ts`.
+- ⬜ **External (class 4)** is the prompt-injection front door — lowest authority, **quarantine +
+  validation**, never auto-promoted. New `adapters/external.ts`. (External *insights* already use the
+  defensive low-trust framing in `insights/external.ts` — generalize it.)
 
----
+### T2. Permissions & access control  — ⬜ OPEN  *(hard blocker for enterprise sales)*
+No security team approves a system where any employee queries any fact from any source. Today
+provenance tracks source authority for *conflict resolution only* — there is **no access control**.
 
-## SQL agent — query-safety hardening (defense in depth)  — ✅ SHIPPED (layer 3: static + judge, `sql/sql-judge.ts`)
+Requirements: per-source visibility · **per-fact visibility inheritance** (a fact from #engineering
+inherits that channel's visibility) · RBAC (admin/editor/viewer) · DLP (never surface PII/financial/HR
+data to unauthorized users, even if the LLM generates it) · query audit log (who saw what, when) ·
+SOC2 / HIPAA / GDPR / PCI-DSS.
 
-The SQL agent queries **real business databases**, so a generated query is the riskiest moment. We
-already have two layers; add a third **verification pass on the SQL *before* it runs**.
+**The hard architectural problem:** when the brain *derives* a fact from sources with different
+visibility, what's the derived fact's visibility? This needs a formal information-flow policy that
+interacts with the provenance model.
 
-**Layers (existing → planned):**
-1. ✅ **Read-only connection** — the engine itself rejects writes (SQLite `readonly`; Postgres
-   `BEGIN TRANSACTION READ ONLY`). The hard backstop.
-2. ✅ **Regex guard** (`sql-guard.ts`) — single statement only, SELECT/CTE only, no write/DDL
-   keywords, enforced row LIMIT.
-3. ✅ **Pre-execution verification** *(shipped — `sql/sql-judge.ts`)* — after the LLM writes the query, check it before running:
-   - **Static first (cheap):** prefer a real **SQL parser/AST** over regex (regex misses comment
-     tricks, stacked statements, quoted keywords). Allowlist statement type; block `;`/comments/
-     multiple statements; optionally an allowlist of tables/columns the agent may touch.
-   - **Judge if needed (semantic):** for anything the static check can't settle, an LLM **judge**
-     inspects the query for *dangerous-but-read-only* intent the regex can't see — e.g. scraping a
-     PII/`salaries` table, resource-exhausting cross joins, or attempts to circumvent scope. Verdict
-     SAFE/UNSAFE; **fail safe** (reject → don't run → ask to rephrase), and on judge error → reject.
-   - Run the judge on its **own lane** (like the healer judge), not the extraction lane, so it never
-     competes for the 40 RPM.
+### T3. Natural language query interface  — 🟡 PARTIAL (API ✅; UI ⬜)
+The graph canvas (`packages/frontend`) is a developer tool. `/ask` and `/query` exist
+(`answer.ts`, `api/.../server.ts`) but there's **no employee-facing search/ask UI**.
 
-**Why both:** static parsing is cheap and catches *syntactic* bypass; the judge catches *semantic*
-risk (a perfectly valid SELECT that exfiltrates sensitive data). The read-only connection still
-backstops everything. **Touches:** new `sql/sql-judge.ts` (+ a SQL parser dep), wired into
-`sql-agent.ts` between generation and `runReadOnly`.
+Needs: a simple query box · multi-turn conversation · faceted results (source/date/team/confidence) ·
+**clickable citations** back to the original Slack message / wiki page · confidence display · entity
+disambiguation · "I don't know, but here's what's related." *(Glean's query UX is the bar to match.)*
 
----
+### T4. Onboarding & time-to-value  — 🟡 PARTIAL (bootstrap runner ✅; guided wizard ⬜)
+The console has a password-gated bootstrap job runner with live progress (`packages/console`,
+`bootstrap.ts`). Still needed: a **guided setup wizard** (connect a source → wait 10 min → ask your
+first question), incremental trust (one source first), pre-built quick-win queries, automatic source
+discovery.
 
-## Agent memory — the missing tier (episodic + procedural)  — 🟡 PARTIAL (steps 1–2 shipped: episodic write+recall + promotion pipeline; steps 3–4 open)
+### T5. Administration & operations dashboard  — 🟡 PARTIAL (`/health` + `/metrics` + config console ✅)
+Today: `/health` (heartbeat/staleness), `/metrics` (per-loop counters), and a config/bootstrap console.
+Still needed: **source health** (is Slack still syncing? last pull?) · ingestion metrics
+(processed/failure rate) · graph health (heal/revert rate, stale-fact count) · model performance (eval
+accuracy, judge agreement, per-lane latency) · **cost tracking** (tokens, $/day) · user analytics ·
+**alerting** ("extraction 429'd for 10 min", "revert rate spiked to 15%").
 
-**The gap in one line:** the brain has excellent memory *about the world* (the self-healing graph), but
-**zero memory about itself**. The agents (PDF/DOCX/XLSX/PPTX/email/SQL) are stateless one-shots — they
-forget everything the moment they finish, so they're "first-day-forever" and never get better at their
-own work. This is the half of memory an *intelligence layer* (automation, multi-step flows) actually
-depends on.
+### T6. Security hardening  — 🟡 PARTIAL (defensive framing + sealed daemon ✅; comprehensive ⬜)
+Have: external-data defensive prompt framing (`insights/external.ts`), sealed daemon behind the gateway
+BFF. Need: **comprehensive prompt-injection defense** (generalize the quarantine pattern to every
+external/user-submitted source) · data-exfiltration prevention · encryption at rest + in transit ·
+on-prem / local-model network isolation · dependency + container scanning · **secrets management**
+(Vault, not `.env`, in production).
 
-### The decision: build it NATIVE on the graph, do NOT bolt on a file-based memory
-We evaluated the OpenClaw memory model (Markdown `MEMORY.md` + daily notes + a "dreaming" consolidation
-pass). Verdict: it targets the right gap, but **~70% of its machinery is a file reimplementation of
-things Lattice already does better** — its "dreaming" ≈ our **healers**, its source/owner trust ≈ our
-**provenance**, its hybrid notes search ≈ **Qdrant**, its promotion gates ≈ our **judge discipline**.
-Adopting it literally would split memory across a self-healing graph *and* a pile of Markdown files that
-share none of that machinery — violating the **"one brain, not silos"** principle. So: **agent memory is
-a subgraph in Memgraph, flowing through the same atomic / judged / audited / reversible discipline as
-every other fact.**
+## Differentiators — what makes this a *brain*, not smart search
 
-### Injection safety (why this doesn't reopen the door we closed)
-Agents are deliberately **read-only** today to deny the classic prompt-injection / SQL-injection
-persistence channel. Letting agents *write* memory reintroduces that risk — a malicious instruction
-could get saved and re-read later. **Resolution (reuses the external-adapter quarantine pattern):** an
-agent-written memory enters as the **lowest-authority source class** — it is *evidence*, never a trusted
-fact. It is quarantined and only earns confidence by passing the existing **judge → confirm → audit**
-pipeline. This preserves the safety property (nothing an agent emits is ever *trusted* unverified) while
-still letting agents learn. Agents stay read-only against the *world* graph; they may only *propose*
-low-authority memories.
+### D1. Proactive knowledge staleness detection  — ⬜ OPEN
+Not "self-heal when a contradiction appears" but "flag knowledge that's *probably* stale before anyone
+notices": "Sam has owned billing 87 days; median tenure for this category is 42 — re-confirm?" · "no
+one has mentioned Legacy Auth in 180 days; maybe deprecated, no retirement edge — investigate?" **This
+is [§1.2 temporal reasoning + knowledge-decay](#12-temporal-reasoning-beyond-supersession--partial)
+exposed as a feature.** Glean/Copilot don't do this.
 
-### Proposed schema (a small subgraph, not a new store)
-- **`:AgentRun {id, agent, request, status, started, finished, source_authority(lowest)}`** — one node
-  per agent invocation. The raw episodic record ("the diary").
-- **`(:AgentRun)-[:PRODUCED]->(:Artifact {kind, path, ok})`** — what the run made (the PDF, the SQL
-  result), for "have I done this before?" recall.
-- **`:Lesson {text, scope, confidence, source_authority}`** — a *distilled* durable takeaway ("the
-  finance team wants dates as DD-MM-YYYY"). Created only when the healer/judge promotes a pattern seen
-  across runs. This is the **procedural** layer.
-- **Action-boundary fields on `:Lesson`** (the one genuinely new idea worth stealing from OpenClaw —
-  for *behavioral* memory, not knowledge): `safe_to_act_when`, `expires_at`, `avoid`. Captures **when it
-  is safe to act on a memory**, not just that it's true (e.g. "don't touch the API from this thread
-  until the migration lands"). Critical for an automation agent.
+### D2. Organizational intelligence — the "meta" layer  — 🟡 PARTIAL
+The brain should know *about its own knowledge*. Today `insights/detectors.ts` has **SPOF**
+(`risk_spof`), **unowned systems** (`risk_unowned`), **ownership conflict**, and **trend-watch**.
+Still open: expertise finding ("who knows most about the billing migration?") · knowledge silos ("Eng
+knows X, CS doesn't") · decision bottlenecks · change velocity ("payment flow changed 4× in 30 days") ·
+information-flow lag between teams. **This is Blomfield's "living map of how a company works."**
 
-### How it works (the loop)
-1. **Write (cheap, always):** every agent run drops an `:AgentRun` episodic record at **lowest
-   authority** — pure evidence, never injected as a trusted instruction.
-2. **Distill (judged, periodic):** the **same healer/judge machinery** (not a parallel "dreaming"
-   subsystem) samples recent runs, and when it finds a durable, repeated pattern, *proposes* a
-   `:Lesson`. A judge confirms; on error → fail safe (no lesson). Promotion writes a `:HealEvent` and is
-   reversible — identical discipline to the rest of the graph. This is **ROADMAP #1 (learn-from-reverts)
-   generalized from healing to agent behavior.**
-3. **Recall (read-only):** before an agent runs, it retrieves relevant `:Lesson`s (high-authority,
-   distilled) and recent `:AgentRun`s for the same task — so it starts informed, not from zero.
+### D3. Executable procedures with live resolution  — 🟡 PARTIAL (MVP) — *the north star / the moat*
+The single most differentiated feature. `:Procedure` nodes with trigger/steps/escalation exist;
+mining-from-chat + human confirmation + freshness (`last_confirmed`) work (`skills/procedure.ts`,
+`mine.ts`, `howto.ts`). **The executor is still stubbed** — the procedure isn't yet *run* with each
+step resolved against the live graph at execution time.
 
-### Also borrowed from OpenClaw (concepts, not code)
-- **Curated-vs-working split** — `:AgentRun` (raw, working) vs `:Lesson` (distilled, durable). Same idea
-  as their daily-notes → `MEMORY.md`, but graph-native and judge-gated.
-- **Commitments / reminders** — short-lived inferred follow-ups ("check back after the deploy") map onto
-  the existing **`Scheduler`**, not a new mechanism. Good fit for multi-step flows.
+Target: "How do I process a $15k refund?" → an **interactive procedure** where each step resolves live
+(*which* account system, the *current* threshold, *who* the account manager is *right now*), drafts the
+approval via the agent layer, and sends it via the connector. **Because it resolves against the live
+graph, it never goes stale even as underlying facts change.** Glean finds the SOP; Copilot summarizes
+it; Lattice *executes* it. Productizing this is the highest-leverage single move.
 
-### Improves
-Agents that learn from their own work (stop repeating mistakes, reuse prior results, respect
-action boundaries) — **without** fragmenting the brain and **without** reopening the injection door.
+### D4. Impact analysis / change intelligence  — ⬜ OPEN
+"Sam just left — here are the 7 systems he owned, 3 procedures referencing him, 2 dependent teams." ·
+"We're deprecating Legacy Auth — here are the 12 dependents and 4 procedures that reference it."
+**This is [§1.1 causal](#11-causal-reasoning--not-just-correlational-inference--open) +
+[§1.2 temporal](#12-temporal-reasoning-beyond-supersession--partial) applied to change management.**
 
-### Touches
-New `:AgentRun`/`:Artifact`/`:Lesson` labels in `database.ts`; a thin write helper the agent runtime
-calls on finish (`packages/agents/src/runtime/`); a recall helper alongside the existing knowledge
-retrieval; a new distillation detector under `healers/` reusing the judge lane; `provenance.ts` (an
-`agent` / lowest-authority source class); `graph-view.ts` (surface the agent subgraph in the frontend).
+### D5. Contradiction awareness (not just resolution)  — ⬜ OPEN
+Surfacing *unresolved* conflicts is as valuable as resolving them: "Eng says REST, Platform says gRPC —
+here's each side." · "Wiki says refunds >$10k need VP approval; last week's Slack thread says the
+threshold dropped to $5k — which is current?" **This is
+[§2.2 argumentation](#22-argumentation-frameworks-for-legitimate-conflicts--open) productized.** *Low
+effort once the `CONTRADICTS` link exists.*
 
-### Explicitly deferred / out of scope
-- Letting agents write to the **world** graph directly (they only ever *propose* low-authority memory).
-- Cross-agent / multi-tenant memory isolation (needs the permissions work, not built yet).
-- A conversational "memory flush before compaction" (that's for chat agents; our agents are task agents).
+### D6. Knowledge gap detection  — 🟡 PARTIAL
+Not "what do we know?" but "what *should* we know that we don't?": "CS asks about the refund process
+3×/week but there's no confirmed procedure" · "the new Payment Gateway has no owner, no on-call, no
+runbook." The insights advisor does *some* of this (`risk_unowned`); productize it as **weekly
+knowledge-gap reports to team leads** — a strong adoption driver.
 
-### Build order
-1. ✅ **Shipped:** episodic write (lowest authority) + semantic recall of similar past runs into agent
-   prompts, across all six agents (SQL also recalls its past queries). *Note: implemented as a separate
-   **Qdrant vector store** (`lattice_agent_memory`) rather than `:AgentRun` graph nodes — faster
-   semantic recall and physically isolated from the brain.*
-2. ✅ **Shipped: Promotion pipeline** — the periodic *promoter → judge-with-reference → commit* path
-   (`agent-promotion.ts`, `promotion` daemon loop) that lets a genuinely brain-worthy agent memory
-   graduate into the world graph at lowest `source_class:'agent'` authority, under the mutation lock.
-   *(The procedural loop.)*
-3. ⬜ Action-boundary fields (`safe_to_act_when` / `expires_at` / `avoid`) on promoted memories.
-4. ⬜ Commitments via the `Scheduler` for timed follow-ups.
+### D7. Self-improvement visibility  — 🟡 PARTIAL (loops run; not user-facing)
+The learn-from-reverts / alias / keyword / auditor loops are internal. **Make them visible:** "this
+week the brain learned 12 aliases, added 3 keywords, proposed 1 detector pattern" · "heal revert rate
+dropped 8%→3%." Builds trust by showing the system is improving and *how*. (Frontend shows the heal
+feed; the *learning* loops have no surface yet.)
+
+## Future-proofing — 12–24 months
+
+- ⬜ **F1. Multi-modal knowledge** — extract facts from architecture diagrams, screenshots, meeting
+  audio/video, spreadsheets-with-formulas, not just text. *Very high effort.*
+- ⬜ **F2. Federated brains** — query across subsidiary/partner graphs with access control (share
+  *some* knowledge, not all). Depends on T2 permissions.
+- ⬜ **F3. Compliance as a graph** — model SOC2/HIPAA/GDPR/PCI-DSS requirements as nodes linked to
+  actual practices ("SOC2 needs quarterly access review; last was 6 months ago — gap"). Turns
+  compliance from a spreadsheet into a live query. *High enterprise value.*
+- ⬜ **F4. Simulation / "what-if"** — on the causal layer: "simulate replacing billing with Stripe —
+  what's the blast radius?" The "digital twin for organizational knowledge."
+- ⬜ **F5. Autonomous maintenance agents** — agents that message owners ("you own billing — still
+  correct?"), watch chat for untracked systems, and re-extract updated wiki pages. (The auditor is a
+  partial seed.)
 
 ---
 
-## Brain efficiency & quality hardening *(from a code audit)*  — 🟡 PARTIAL (#2/#3/#4/#7/#8 shipped; #1/#5/#6 open)
+## Priority matrix
 
-Findings from an audit of the write path, schema, read/heal/sensemaking, and LLM lanes. Two headline
-items were verified directly in code; the rest are credible scan findings to confirm at implementation.
-**Scale caveat:** several of these only bite as the graph grows — at prototype size they're cheap
-insurance, not urgent. Tackle the "matters now" ones first.
-
-### Efficiency / throughput
-1. ⬜ **OPEN — Per-lane throttle *(verified; matters now — this froze the soak, and the live soak again)*.** `throttle.ts` is still a SINGLE global
-   `throttleChain` shared by all three lanes (extraction/NVIDIA, judge/minimax, embedding/Mistral), so a
-   free judge or embedding call waits behind the rate-limited extraction lane and vice versa — the
-   "separate lanes" aren't actually parallel. **Fix:** split into per-lane throttle chains so healing +
-   retrieval + embeddings stay responsive even when extraction is saturated (extraction itself is still
-   capped at 40 RPM). *Effort: med · Impact: HIGH.*
-2. ✅ **DONE — Batch the commit.** `database.ts reconcileAndCommitGraph` now does ONE `UNWIND` upsert for
-   all nodes and ONE for all edges, plus a single `embedBatch` of only the changed labels — lock-hold
-   dropped from seconds to ~100s of ms. *(Originally: N+1 `session.run` per node/edge + sequential
-   `embed()` per label, all under `graphMutationLock`.)*
-3. 🟡 **PARTIAL — Missing indexes ✅ added; non-sargable rewrite ⬜ pending.** `db.ts` now indexes
-   `:LatticeNode(id|type|status|heal_dirty)`, `:IngestDoc(status)`, `:BrainTask(status)`,
-   `:HealEvent(id)`, `:FlapState(target_ref)`. **Still open:** a couple of queries use
-   `coalesce(n.status,'active')='active'`, which **defeats the index** — rewrite to
-   `WHERE n.status='active'` (status is always set on create) before real data volume.
-4. ✅ **DONE — Per-poll full-graph load + recompute-everything loops.** `/graph` now has a short TTL
-   cache (`graphCacheTtlMs`, `graph-view.ts`), and healing is **incremental** — the dirty-set scope
-   (`heal_dirty` flag + scoped detection Cypher) skips work on a settled graph. *(Community summaries
-   still recompute on their own slow cadence — acceptable at low frequency.)*
-5. ⬜ **OPEN — Multi-hop retrieval round-trips *(low; latency at scale)*.** `graphContextMultiHop` does ~4 sequential
-   Cypher round-trips (per-hop BFS + node details + induced edges). Could collapse to fewer queries.
-6. ⬜ **OPEN — 429 backoff on failed brain batches *(low-med)*.** `:BrainTask` re-queues with no
-   `next_attempt_at`, so the loop can re-claim a failing batch every tick (the ingest *doc* path already
-   has exponential backoff; the brain path does not). Add the same exponential backoff. *(The live soak
-   exercised this: brain tasks retried then hit the DLQ under sustained extraction 429s.)*
-
-### Quality / correctness ("better")
-7. ✅ **DONE — Dedup misses near-duplicates.** `healers/normalize.ts` adds a thin, high-precision label
-   normalizer (un-CamelCase/snake, singularize, version/env strip, tiny tech dictionary) **plus** a
-   numeronym detector (`K8s`↔`Kubernetes`, `l10n`↔`Localization`) and near-dup containment — force-pairing
-   equivalents for the judge without lowering the cosine threshold. Generalized well beyond the original
-   `Billing System`/`Acme Billing System` case (confirmed live: merged `l10n`, `auth_service`, etc.).
-8. ✅ **DONE — Timeline COEXIST can stick forever.** `:CoexistPair` (and `:DistinctPair`/`:NonRedundantPair`)
-   memos now carry a **TTL** (`coexistMemoTtlMs` etc., `timeline.ts loadCoexistMemo`) — expired memos drop
-   out so the pair is re-judged, and a still-valid COEXISTS refreshes its `created_at`. A wrong verdict
-   self-corrects instead of being permanent.
-
-### Suggested first bundle
-**#1 (per-lane throttle) + #7 (dedup near-dupes) + #8 (timeline COEXIST)** — fixes observed problems (the
-throughput freeze + correctness the brain already reports on itself), all low-to-medium effort. Hold #3
-(indexes) and #4 (caching) for when there's real volume / the frontend lands.
+| Feature | Tier | Effort | Impact | Status |
+|---|---|---|---|---|
+| Per-lane throttle (carry-over) | foundation | med | HIGH | ⬜ |
+| Slack/Teams connector | table stakes | med | critical | 🟡 (Slack ✅) |
+| Wiki connector (Confluence/Notion) | table stakes | med | critical | ⬜ |
+| Email connector (live mailbox) | table stakes | med | critical | ⬜ |
+| Permissions / access control | table stakes | high | critical (sales blocker) | ⬜ |
+| Natural-language query UI | table stakes | med | high | 🟡 (API only) |
+| Admin dashboard | table stakes | med | high | 🟡 |
+| Security hardening | table stakes | med | critical | 🟡 |
+| Onboarding wizard | table stakes | low-med | high | 🟡 |
+| **Executable procedures (executor)** | **differentiator** | high | **very high** | 🟡 **(the moat)** |
+| Organizational intelligence | differentiator | med | very high | 🟡 |
+| Proactive staleness detection | differentiator | med | high | ⬜ |
+| Impact analysis | differentiator | med | high | ⬜ |
+| Contradiction awareness | differentiator | low | high | ⬜ |
+| Knowledge gap detection | differentiator | low | high | 🟡 |
+| Self-improvement visibility | differentiator | low | med | 🟡 |
+| Causal reasoning | architecture T1 | high | very high | ✅ |
+| Temporal reasoning | architecture T1 | med | high | ✅ |
+| Uncertainty quantification | architecture T1 | med | high | ✅ |
+| Explainability traces | architecture T1 | low-med | high | ✅ |
+| Ontology learning | architecture T2 | med | medium | ⬜ |
+| Argumentation frameworks | architecture T2 | med | medium | ⬜ |
+| GNN augmentation | architecture T2 | high | medium | ⬜ |
+| Event-driven architecture | architecture T2 | med | medium | ⬜ |
+| Formal constraints | architecture T2 | med | medium | ⬜ |
+| Multi-modal / federation / compliance / simulation / maintenance agents | future | high–very high | high | ⬜ |
 
 ---
 
-## Skills layer — executable company procedures *(the north star)*  — ✅ MVP SHIPPED (`skills/procedure|mine|howto`)
+## The bottom line
 
-**The thesis:** everything so far makes the brain know **facts** (declarative: "Sam owns Billing").
-The missing primitive is **skills** — *executable, conditional procedures* that encode **how the company
-actually operates**: *"When a refund request > $10k comes in, loop in the account manager before
-approving."* That's not a document or a fact — it's a trigger → steps → thresholds → exceptions →
-escalation. This is the layer that turns a knowledge base into an **operating system for the company**:
-an agent that doesn't just *answer* "what's the refund policy?" but *acts* — "how do I get this done
-here?" — with the right thresholds and escalation paths baked in.
-
-### The core architectural call: skills sit ON TOP of the fact graph
-A skill does **not** replace the knowledge store — it **resolves against it at execution time.** "Loop in
-the account manager" is only executable because the brain can answer *who is the account manager for this
-account, right now*. So the fact-brain we built is the **live substrate** every procedure runs against;
-the skill is the logic, the graph is the current context. (This is why building the fact-brain first was
-the right order, not a detour.)
-
-### Why we're well-positioned (most of this is plumbing we already have)
-- **Freshness = the trust engine, already built.** A stale skill is *worse than nothing* — agents follow
-  it confidently when it's wrong. Our **self-healing + bitemporal + supersession** already retires a
-  procedure the moment a newer message contradicts it. The hardest stated requirement is largely solved.
-- **Provenance + confidence** → an agent knows when it's safe to *act* on a skill ("confirmed by the
-  support lead 2 weeks ago") vs *defer to a human* (low-confidence, single-source).
-- **Agents** are the **executors** (the "executable" half). **Insights / brain-asks-questions** is the
-  seed of **elicitation**.
-
-### The genuinely new + hard parts (NOT plumbing)
-1. **Procedural representation** — `:Procedure {trigger, steps, thresholds, exceptions, escalation}` as a
-   first-class type, with provenance + confidence + `last_confirmed`, linked into the graph so steps
-   reference real entities/owners.
-2. **Elicitation — the core problem (product *and* process, not just code).** The knowledge lives in
-   people's heads. The brain must be **active**: mine recurring decision patterns from chat ("every time
-   a >$10k refund came up, someone looped in the AM"), propose a candidate procedure, and **ask a human
-   to confirm** ("is this the rule?"). This is the insights/"brain-asks-questions" pattern aimed at
-   *procedures*. The moat is here.
-3. **Procedure mining from chat** — detecting *behavioral patterns*, not statements (different from fact
-   extraction).
-4. **Confident execution or defer** — an agent must hit the thresholds/escalations *and* know when its
-   confidence is too low to act alone.
-5. **Re-confirmation for freshness** — periodically ask "is this still how we do it?" so procedures don't
-   silently rot even when nothing contradicts them.
-
-### Sequencing
-After the **frontend cockpit** — elicitation and procedure-confirmation need a human surface to ask
-questions and confirm (the same UI that captures insight accept/dismiss). The frontend is the
-prerequisite that makes the skills layer's hard half (elicitation) possible.
-
-**Touches:** new `:Procedure` model in `database.ts`; a procedure-mining detector (chat patterns) reusing
-the judge lane; the elicitation/confirmation loop (insights + frontend); an executor path in the agents
-that resolves a procedure's steps against the live graph; freshness via the existing healers.
+- **Architecture 9.0 — reached.** **Causal + temporal + uncertainty + explainability** (Tier 1) are
+  shipped (§1.1–§1.4): the self-healing graph is now a *reasoning system* that projects forward (causal
+  impact/what-if), reasons about time (point-in-time, narrative, decay), calibrates its confidence
+  (closed-loop calibration + conformal gate), and explains itself (judge argument traces + `/explain`).
+- **To reach 9.5:** add **ontology learning, argumentation, GNN, event-driven, formal constraints**
+  (Tier 2) — force-multipliers that make the system adaptable, nuanced, structurally aware, responsive,
+  and governable.
+- **To make it a product:** **3 connectors (Slack + wiki + email), permissions, a query UI, an admin
+  dashboard.** Unglamorous, but the line between "YC demo" and "a company uses this."
+- **Highest-leverage single move:** finish **D3 — executable procedures with live graph resolution.**
+  We have the MVP; the executor is the missing piece. That's the "executable skills file," and it's the
+  moat nobody else has.

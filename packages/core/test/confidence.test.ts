@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { computeConfidence, confidenceLabel } from "../src/confidence.js";
+import { computeConfidence, computeConfidenceBreakdown, confidenceLabel } from "../src/confidence.js";
 
 describe("computeConfidence", () => {
   it("returns the source authority when there's a single source", () => {
@@ -33,6 +33,28 @@ describe("computeConfidence", () => {
     const old = computeConfidence({ sourceAuthority: 0.8, corroboration: 1, ageDays: 365 });
     expect(old).toBeLessThan(fresh);
     expect(computeConfidence({ sourceAuthority: 0.8, ageDays: 0 })).toBeCloseTo(0.8, 5);
+  });
+});
+
+describe("computeConfidenceBreakdown", () => {
+  it("decomposes into source / agreement / recency components", () => {
+    const bd = computeConfidenceBreakdown({ sourceAuthority: 0.6, corroboration: 3 });
+    expect(bd.source).toBeCloseTo(0.6, 5);
+    expect(bd.agreement).toBeCloseTo(0.2, 5); // 0.1 * (3-1)
+    expect(bd.recency).toBe(0); // no ageDays
+    expect(bd.raw).toBeCloseTo(0.8, 5);
+  });
+
+  it("raw == calibrated when no calibration curve is loaded (cold cache => identity)", () => {
+    const bd = computeConfidenceBreakdown({ sourceAuthority: 0.7, corroboration: 1 });
+    expect(bd.calibrated).toBeCloseTo(bd.raw, 5);
+    expect(bd.calibrated).toBeCloseTo(0.7, 5);
+  });
+
+  it("recency pulls raw down for an aged fact (global half-life fallback)", () => {
+    const bd = computeConfidenceBreakdown({ sourceAuthority: 0.8, corroboration: 1, ageDays: 180 });
+    expect(bd.recency).toBeGreaterThan(0);
+    expect(bd.raw).toBeLessThan(0.8);
   });
 });
 

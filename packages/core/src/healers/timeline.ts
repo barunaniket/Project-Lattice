@@ -16,7 +16,7 @@ import { createHash } from "node:crypto";
 import { withSession } from "../db.js";
 import { graphMutationLock } from "../lock.js";
 import { config } from "../config.js";
-import { judgeSupersession } from "../llm.js";
+import { judgeSupersession, type JudgeVerdict } from "../llm.js";
 import { recordHeal, loadRevertedRefs, TimelineBefore } from "../heal-audit.js";
 import { markNodesDirty } from "./heal-scope.js";
 import { fullHealContext, confirmedJudge, type HealContext } from "./heal-context.js";
@@ -146,7 +146,7 @@ async function saveCoexistMemo(key: string): Promise<void> {
 }
 
 /** Atomically retire one stale edge + write its audit record. Returns true if it acted. */
-async function retire(c: Candidate): Promise<boolean> {
+async function retire(c: Candidate, reasoning: JudgeVerdict): Promise<boolean> {
   return graphMutationLock.runExclusive(() =>
     withSession((session) =>
       session.executeWrite(async (tx) => {
@@ -172,11 +172,14 @@ async function retire(c: Candidate): Promise<boolean> {
           document_date: c.olderDate ?? "",
           prevValidTo: config.validToInfinity,
         };
-        await recordHeal(tx, "timeline", `${c.retireSource}-[${c.retireType}]->${c.retireTarget}`, before, {
-          newValidTo: c.newValidFrom,
-          pattern: c.pattern,
-          supersededBy: c.newerLabel,
-        });
+        await recordHeal(
+          tx,
+          "timeline",
+          `${c.retireSource}-[${c.retireType}]->${c.retireTarget}`,
+          before,
+          { newValidTo: c.newValidFrom, pattern: c.pattern, supersededBy: c.newerLabel },
+          reasoning
+        );
         log.info("retired superseded edge (LLM-confirmed)", {
           pattern: c.pattern,
           source: c.retireSource,
@@ -231,9 +234,10 @@ export async function runTimelineHealer(ctx?: HealContext): Promise<number> {
 
     let supersedes: boolean;
     let calls: number;
+    let trace: JudgeVerdict;
     try {
       // Retiring a high-authority fact is high-stakes — escalate to a majority vote.
-      ({ verdict: supersedes, calls } = await confirmedJudge(
+      ({ verdict: supersedes, calls, trace } = await confirmedJudge(
         () =>
           judgeSupersession({
             sourceLabel: c.subjectLabel,
@@ -263,7 +267,7 @@ export async function runTimelineHealer(ctx?: HealContext): Promise<number> {
       continue;
     }
 
-    if (await retire(c)) {
+    if (await retire(c, trace)) {
       retiredKeys.add(edgeKey);
       healed += 1;
     }

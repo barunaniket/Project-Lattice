@@ -14,7 +14,7 @@ import { createHash } from "node:crypto";
 import { withSession } from "../db.js";
 import { graphMutationLock } from "../lock.js";
 import { config } from "../config.js";
-import { judgeRedundantRelation } from "../llm.js";
+import { judgeRedundantRelation, type JudgeVerdict } from "../llm.js";
 import { recordHeal, IntegrityBefore, EdgeSnapshot } from "../heal-audit.js";
 import { markNodesDirty } from "./heal-scope.js";
 import { fullHealContext, type HealContext } from "./heal-context.js";
@@ -98,7 +98,13 @@ async function saveMemo(key: string): Promise<void> {
 }
 
 /** Atomically remove the redundant edge of `removeType`, audited & reversible. */
-async function collapse(source: string, target: string, removeType: string, keepType: string): Promise<boolean> {
+async function collapse(
+  source: string,
+  target: string,
+  removeType: string,
+  keepType: string,
+  reasoning: JudgeVerdict
+): Promise<boolean> {
   return graphMutationLock.runExclusive(() =>
     withSession((session) =>
       session.executeWrite(async (tx) => {
@@ -118,7 +124,8 @@ async function collapse(source: string, target: string, removeType: string, keep
           "integrity",
           `${source}-[${removeType} redundant_with ${keepType}]->${target}`,
           before,
-          { kept: keepType }
+          { kept: keepType },
+          reasoning
         );
 
         await tx.run(
@@ -166,8 +173,9 @@ export async function runRedundancyHealer(ctx?: HealContext): Promise<number> {
         judgeCalls += 1;
 
         let redundant: boolean;
+        let trace: JudgeVerdict;
         try {
-          redundant = await judgeRedundantRelation({
+          trace = await judgeRedundantRelation({
             sourceLabel: g.sourceLabel,
             targetLabel: g.targetLabel,
             typeA: a.type,
@@ -175,6 +183,7 @@ export async function runRedundancyHealer(ctx?: HealContext): Promise<number> {
             typeB: b.type,
             descB: b.desc,
           });
+          redundant = trace.verdict;
         } catch (err) {
           // LLM unreachable -> fail safe: keep both edges, don't memo (retry next cycle).
           log.warn("redundancy judge failed; keeping both edges", { err: (err as Error).message });
@@ -197,7 +206,7 @@ export async function runRedundancyHealer(ctx?: HealContext): Promise<number> {
           drop = a;
         }
 
-        if (await collapse(g.source, g.target, drop.type, keep.type)) {
+        if (await collapse(g.source, g.target, drop.type, keep.type, trace)) {
           await markNodesDirty([g.source, g.target]);
           removed.add(drop.type);
           collapsed += 1;

@@ -12,7 +12,7 @@
 import { withSession } from "../db.js";
 import { graphMutationLock } from "../lock.js";
 import { recordHeal, loadRevertedRefs, type RetireBefore } from "../heal-audit.js";
-import { judgeContradiction } from "../llm.js";
+import { judgeContradiction, type JudgeVerdict } from "../llm.js";
 import { edgeKey } from "../database.js";
 import { markNodesDirty } from "./heal-scope.js";
 import { fullHealContext, confirmedJudge, type HealContext } from "./heal-context.js";
@@ -110,7 +110,11 @@ function chooseVictim(c: Conflict): { source: string; target: string } {
 }
 
 /** Retire one edge of a confirmed contradiction, atomically + audited. */
-async function retire(c: Conflict, victim: { source: string; target: string }): Promise<boolean> {
+async function retire(
+  c: Conflict,
+  victim: { source: string; target: string },
+  reasoning: JudgeVerdict
+): Promise<boolean> {
   const targetRef = edgeKey(victim.source, c.type, victim.target);
   return graphMutationLock.runExclusive(() =>
     withSession((session) =>
@@ -129,7 +133,7 @@ async function retire(c: Conflict, victim: { source: string; target: string }): 
           target: victim.target,
           prevValidTo: config.validToInfinity,
         };
-        await recordHeal(tx, "contradiction", targetRef, before, { kept: `${c.type} (other direction)` });
+        await recordHeal(tx, "contradiction", targetRef, before, { kept: `${c.type} (other direction)` }, reasoning);
         return true;
       })
     )
@@ -172,9 +176,10 @@ export async function runContradictionHealer(ctx?: HealContext): Promise<number>
 
     let verdict: boolean;
     let calls: number;
+    let trace: JudgeVerdict;
     try {
       // High-authority conflicts are high-stakes — escalate to a majority vote before retiring a fact.
-      ({ verdict, calls } = await confirmedJudge(
+      ({ verdict, calls, trace } = await confirmedJudge(
         () =>
           judgeContradiction({
             statementA: `"${c.aLabel}" -[${c.type}]-> "${c.bLabel}": ${c.descAB ?? ""}`,
@@ -196,7 +201,7 @@ export async function runContradictionHealer(ctx?: HealContext): Promise<number>
       memo.add(key);
       continue;
     }
-    if (await retire(c, chooseVictim(c))) retired += 1;
+    if (await retire(c, chooseVictim(c), trace)) retired += 1;
   }
 
   cx.report.judgeCalls = judgeCalls;

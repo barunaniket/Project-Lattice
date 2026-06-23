@@ -9,6 +9,8 @@
  * (tests + ad-hoc callers), so nothing breaks.
  */
 
+import type { JudgeVerdict } from "../llm.js";
+
 /** Telemetry a healer fills in so the controller can adapt next cycle. */
 export interface HealReport {
   candidates: number;
@@ -48,24 +50,39 @@ export function inScope(ctx: HealContext, ...ids: string[]): boolean {
  * judge calls actually made (for budget accounting). Low-stakes candidates cost a single call.
  */
 export async function confirmedJudge(
-  judge: () => Promise<boolean>,
+  judge: () => Promise<JudgeVerdict>,
   highStakes: boolean,
   samples: number
-): Promise<{ verdict: boolean; calls: number }> {
+): Promise<{ verdict: boolean; calls: number; trace: JudgeVerdict }> {
   if (!highStakes || samples <= 1) {
-    return { verdict: await judge(), calls: 1 };
+    const v = await judge();
+    return { verdict: v.verdict, calls: 1, trace: v };
   }
+  const traces: JudgeVerdict[] = [];
   let yes = 0;
   let no = 0;
   let calls = 0;
   const need = Math.floor(samples / 2) + 1;
   for (let i = 0; i < samples; i++) {
     calls += 1;
-    if (await judge()) yes += 1;
+    const v = await judge();
+    traces.push(v);
+    if (v.verdict) yes += 1;
     else no += 1;
     if (yes >= need || no >= need) break; // early majority — don't waste calls
   }
-  return { verdict: yes > no, calls };
+  const verdict = yes > no;
+  // Representative trace: the winning side's reasoning, with mean confidence across agreeing samples.
+  const winning = traces.filter((t) => t.verdict === verdict);
+  const meanConf = winning.length ? winning.reduce((s, t) => s + t.confidence, 0) / winning.length : 0;
+  const rep = winning[0] ?? traces[0];
+  const trace: JudgeVerdict = {
+    verdict,
+    confidence: meanConf,
+    reasoning: rep?.reasoning ?? "",
+    alternatives: rep?.alternatives ?? [],
+  };
+  return { verdict, calls, trace };
 }
 
 interface HealerStat {

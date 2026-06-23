@@ -146,36 +146,113 @@ export function cosineSimilarity(a: number[], b: number[]): number {
 }
 
 /**
- * Ask the judge model whether two labels denote the same concept.
- * Returns true only on an unambiguous MATCH; anything else (incl. errors after retries)
- * is treated as DISTINCT so the healer fails safe (never merges on uncertainty).
+ * A judge's full decision — not just the verdict, but WHY. Every audited heal stores one of these on
+ * its :HealEvent (see heal-audit.ts), turning the audit log into an *argument trace* a human can
+ * evaluate: what the judge decided, how sure it was, its reasoning, and the alternatives it weighed.
  */
-export async function judgeDuplicate(labelA: string, labelB: string): Promise<boolean> {
-  const res = await withRetry("judgeDuplicate", () =>
+export interface JudgeVerdict {
+  /** The boolean decision (positive keyword present, negative absent). */
+  verdict: boolean;
+  /** The judge's self-reported certainty, 0..1 (a calibration signal — see calibration.ts). */
+  confidence: number;
+  /** One-sentence justification for the verdict. */
+  reasoning: string;
+  /** Other interpretations the judge considered and rejected. */
+  alternatives: string[];
+}
+
+function clampConf(x: unknown): number {
+  const n = typeof x === "number" ? x : Number(x);
+  if (!Number.isFinite(n)) return 0.7; // a parsed verdict with no usable confidence: assume moderate
+  return n < 0 ? 0 : n > 1 ? 1 : n;
+}
+
+/** The JSON-output contract appended to every structured judge's system prompt. */
+function jsonInstruction(positive: string, negative: string): string {
+  return (
+    ` Respond with ONLY a JSON object (no other text): ` +
+    `{"verdict": "${positive}" or "${negative}", "confidence": a number 0..1 for how certain you are, ` +
+    `"reasoning": a one-sentence justification, "alternatives": an array of other interpretations you ` +
+    `considered and rejected (may be empty)}.`
+  );
+}
+
+/**
+ * Parse a judge response into a JudgeVerdict. Robust to three shapes: (1) the JSON contract above;
+ * (2) a bare keyword (older/looser models); (3) garbage. On an unparseable response we FAIL SAFE —
+ * verdict:false, confidence:0 — so the caller never mutates on a response it couldn't read. (Network
+ * errors are handled separately: withRetry throws and the healer's try/catch fails safe there.)
+ */
+export function parseVerdict(raw: string, positive: string, negative: string): JudgeVerdict {
+  const text = (raw ?? "").trim();
+  const jsonMatch = text.match(/\{[\s\S]*\}/);
+  if (jsonMatch) {
+    try {
+      const obj = JSON.parse(jsonMatch[0]) as Record<string, unknown>;
+      const decision = String(obj.verdict ?? obj.decision ?? "").toUpperCase();
+      if (decision.includes(positive) || decision.includes(negative)) {
+        return {
+          verdict: decision.includes(positive) && !decision.includes(negative),
+          confidence: clampConf(obj.confidence),
+          reasoning: typeof obj.reasoning === "string" ? obj.reasoning : "",
+          alternatives: Array.isArray(obj.alternatives) ? obj.alternatives.map((a) => String(a)) : [],
+        };
+      }
+    } catch {
+      /* fall through to keyword parse */
+    }
+  }
+  // Bare-keyword fallback (back-compat with models that ignore the JSON ask).
+  const decision = text.toUpperCase();
+  if (decision.includes(positive) || decision.includes(negative)) {
+    return {
+      verdict: decision.includes(positive) && !decision.includes(negative),
+      confidence: 0.7,
+      reasoning: "",
+      alternatives: [],
+    };
+  }
+  // Unparseable -> fail safe (no mutation).
+  return { verdict: false, confidence: 0, reasoning: `unparseable judge output: ${text.slice(0, 120)}`, alternatives: [] };
+}
+
+/** Shared judge call: append the JSON contract, run on the judge lane via withRetry, parse the trace. */
+async function callJudge(
+  label: string,
+  system: string,
+  user: string,
+  positive: string,
+  negative: string
+): Promise<JudgeVerdict> {
+  const res = await withRetry(label, () =>
     judgeClient.chat.completions.create({
       model: config.judgeModel,
       messages: [
-        {
-          role: "system",
-          content:
-            "You are the structural consistency auditor for Project Lattice's memory graph. " +
-            "Determine if two textual descriptions represent the EXACT same systemic condition, " +
-            "component, or policy rule despite phrasing differences. Respond with EXACTLY 'MATCH' " +
-            "or 'DISTINCT'. No other text.",
-        },
-        {
-          role: "user",
-          content: `Do these two entities represent the same system concept?\n1. "${labelA}"\n2. "${labelB}"`,
-        },
+        { role: "system", content: system + jsonInstruction(positive, negative) },
+        { role: "user", content: user },
       ],
       temperature: 0.1,
       stream: false,
     })
   );
+  return parseVerdict(res.choices[0]?.message?.content ?? "", positive, negative);
+}
 
-  const decision = res.choices[0]?.message?.content?.trim().toUpperCase() ?? "";
-  // Require a clean MATCH and absence of DISTINCT to avoid false positives like "DISTINCT MATCHES".
-  return decision.includes("MATCH") && !decision.includes("DISTINCT");
+/**
+ * Ask the judge model whether two labels denote the same concept.
+ * Returns a clean MATCH verdict only on an unambiguous match; anything else (incl. an unparseable
+ * response) is DISTINCT so the healer fails safe (never merges on uncertainty).
+ */
+export async function judgeDuplicate(labelA: string, labelB: string): Promise<JudgeVerdict> {
+  return callJudge(
+    "judgeDuplicate",
+    "You are the structural consistency auditor for Project Lattice's memory graph. " +
+      "Determine if two textual descriptions represent the EXACT same systemic condition, " +
+      "component, or policy rule despite phrasing differences.",
+    `Do these two entities represent the same system concept?\n1. "${labelA}"\n2. "${labelB}"`,
+    "MATCH",
+    "DISTINCT"
+  );
 }
 
 /**
@@ -264,41 +341,27 @@ function authorityNote(a?: number | null): string {
  * retiring multi-valued relations (e.g. a gateway can trigger BOTH logs AND a token).
  * Returns true only on an explicit SUPERSEDES; anything else (incl. errors) -> false (no retire).
  */
-export async function judgeSupersession(ctx: SupersessionContext): Promise<boolean> {
-  const res = await withRetry("judgeSupersession", () =>
-    judgeClient.chat.completions.create({
-      model: config.judgeModel,
-      messages: [
-        {
-          role: "system",
-          content:
-            "You audit a knowledge graph's timeline. A single entity normally has MANY " +
-            "simultaneous, independent relationships, so two relations from the same source are " +
-            "usually BOTH still true. Only answer SUPERSEDES when the newer relation genuinely " +
-            "REPLACES/CONTRADICTS the older one — e.g. a reroute ('to X instead of Y'), a policy " +
-            "override, a changed owner, or an OWNERSHIP HANDOFF/TAKEOVER (the newer text says someone " +
-            "'took over', 'now owns', or 'replaced' the previous holder — the previous relation no " +
-            "longer holds) — making the older relation no longer hold. If both can be true at once " +
-            "(a system legitimately has many owners/dependencies/triggers), answer COEXISTS. When the " +
-            "evidence is genuinely ambiguous (unclear dates, similar wording), prefer the higher " +
-            "source-trust assertion — a high-trust source (an official doc) should outweigh a low-trust " +
-            "one (a chat guess). Respond with EXACTLY 'SUPERSEDES' or 'COEXISTS'.",
-        },
-        {
-          role: "user",
-          content:
-            `Source: "${ctx.sourceLabel}"  (relation type: ${ctx.type})\n` +
-            `OLDER (${ctx.olderDate}): -> "${ctx.olderTargetLabel}"  // ${ctx.olderDesc ?? ""}${authorityNote(ctx.olderAuthority)}\n` +
-            `NEWER (${ctx.newerDate}): -> "${ctx.newerTargetLabel}"  // ${ctx.newerDesc ?? ""}${authorityNote(ctx.newerAuthority)}\n` +
-            `Does the NEWER relation supersede the OLDER one?`,
-        },
-      ],
-      temperature: 0.1,
-      stream: false,
-    })
+export async function judgeSupersession(ctx: SupersessionContext): Promise<JudgeVerdict> {
+  return callJudge(
+    "judgeSupersession",
+    "You audit a knowledge graph's timeline. A single entity normally has MANY " +
+      "simultaneous, independent relationships, so two relations from the same source are " +
+      "usually BOTH still true. Only answer SUPERSEDES when the newer relation genuinely " +
+      "REPLACES/CONTRADICTS the older one — e.g. a reroute ('to X instead of Y'), a policy " +
+      "override, a changed owner, or an OWNERSHIP HANDOFF/TAKEOVER (the newer text says someone " +
+      "'took over', 'now owns', or 'replaced' the previous holder — the previous relation no " +
+      "longer holds) — making the older relation no longer hold. If both can be true at once " +
+      "(a system legitimately has many owners/dependencies/triggers), answer COEXISTS. When the " +
+      "evidence is genuinely ambiguous (unclear dates, similar wording), prefer the higher " +
+      "source-trust assertion — a high-trust source (an official doc) should outweigh a low-trust " +
+      "one (a chat guess).",
+    `Source: "${ctx.sourceLabel}"  (relation type: ${ctx.type})\n` +
+      `OLDER (${ctx.olderDate}): -> "${ctx.olderTargetLabel}"  // ${ctx.olderDesc ?? ""}${authorityNote(ctx.olderAuthority)}\n` +
+      `NEWER (${ctx.newerDate}): -> "${ctx.newerTargetLabel}"  // ${ctx.newerDesc ?? ""}${authorityNote(ctx.newerAuthority)}\n` +
+      `Does the NEWER relation supersede the OLDER one?`,
+    "SUPERSEDES",
+    "COEXIST"
   );
-  const decision = res.choices[0]?.message?.content?.trim().toUpperCase() ?? "";
-  return decision.includes("SUPERSEDES") && !decision.includes("COEXIST");
 }
 
 /**
@@ -373,38 +436,23 @@ export interface RedundancyContext {
  * (e.g. RESPONSIBLE_FOR vs TRIGGERS for "gateway issues token") without destroying genuinely
  * distinct relations (e.g. DEPENDS_ON vs TRIGGERS). Returns true only on a clean REDUNDANT.
  */
-export async function judgeRedundantRelation(ctx: RedundancyContext): Promise<boolean> {
-  const res = await withRetry("judgeRedundantRelation", () =>
-    judgeClient.chat.completions.create({
-      model: config.judgeModel,
-      messages: [
-        {
-          role: "system",
-          content:
-            "You audit a knowledge graph. Two relationships of DIFFERENT types connect the same " +
-            "source to the same target. Decide if they express THE SAME underlying fact (one is " +
-            "a redundant rephrasing of the other) or TWO genuinely distinct facts that can both " +
-            "be true. Guidance: when both describe the SAME production/ownership of the target — e.g. " +
-            "'is responsible for issuing X' and 'triggers/issues/produces X' on the same pair — they " +
-            "are REDUNDANT. But genuinely different relations like 'depends on X' vs 'triggers X' are " +
-            "DISTINCT. Be conservative on truly unclear cases. " +
-            "Respond with EXACTLY 'REDUNDANT' or 'DISTINCT'.",
-        },
-        {
-          role: "user",
-          content:
-            `Source: "${ctx.sourceLabel}"  ->  Target: "${ctx.targetLabel}"\n` +
-            `Relation A [${ctx.typeA}]: ${ctx.descA ?? ""}\n` +
-            `Relation B [${ctx.typeB}]: ${ctx.descB ?? ""}\n` +
-            `Are A and B redundant (same fact)?`,
-        },
-      ],
-      temperature: 0.1,
-      stream: false,
-    })
+export async function judgeRedundantRelation(ctx: RedundancyContext): Promise<JudgeVerdict> {
+  return callJudge(
+    "judgeRedundantRelation",
+    "You audit a knowledge graph. Two relationships of DIFFERENT types connect the same " +
+      "source to the same target. Decide if they express THE SAME underlying fact (one is " +
+      "a redundant rephrasing of the other) or TWO genuinely distinct facts that can both " +
+      "be true. Guidance: when both describe the SAME production/ownership of the target — e.g. " +
+      "'is responsible for issuing X' and 'triggers/issues/produces X' on the same pair — they " +
+      "are REDUNDANT. But genuinely different relations like 'depends on X' vs 'triggers X' are " +
+      "DISTINCT. Be conservative on truly unclear cases.",
+    `Source: "${ctx.sourceLabel}"  ->  Target: "${ctx.targetLabel}"\n` +
+      `Relation A [${ctx.typeA}]: ${ctx.descA ?? ""}\n` +
+      `Relation B [${ctx.typeB}]: ${ctx.descB ?? ""}\n` +
+      `Are A and B redundant (same fact)?`,
+    "REDUNDANT",
+    "DISTINCT"
   );
-  const decision = res.choices[0]?.message?.content?.trim().toUpperCase() ?? "";
-  return decision.includes("REDUNDANT") && !decision.includes("DISTINCT");
 }
 
 export interface InferenceContext {
@@ -425,37 +473,59 @@ export interface InferenceContext {
  * durable company fact — not a vacuous transitive artifact. Returns true only on a clean CONFIRM;
  * anything else (incl. errors, handled by the caller) -> false (no inference committed).
  */
-export async function judgeInference(ctx: InferenceContext): Promise<boolean> {
-  const res = await withRetry("judgeInference", () =>
-    judgeClient.chat.completions.create({
-      model: config.judgeModel,
-      messages: [
-        {
-          role: "system",
-          content:
-            "You audit a company knowledge graph's REASONING. The brain wants to add a DERIVED " +
-            "relationship that was NOT explicitly stated, inferred from existing facts. Confirm it " +
-            "ONLY if BOTH hold: (1) the conclusion genuinely and necessarily follows from the " +
-            "premises, and (2) it is a meaningful, durable fact a person would find useful — not a " +
-            "trivial or vacuous chain (e.g. 'depends on' is transitive and useful; 'is responsible " +
-            "for' is NOT automatically transitive through a sub-component). Be conservative: when in " +
-            "doubt, REJECT. Respond with EXACTLY 'CONFIRM' or 'REJECT'.",
-        },
-        {
-          role: "user",
-          content:
-            `PREMISES:\n${ctx.premises.map((p, i) => `  ${i + 1}. ${p}`).join("\n")}\n\n` +
-            `PROPOSED DERIVED FACT (${ctx.inferenceType}): ` +
-            `"${ctx.subjectLabel}" -[${ctx.relationType}]-> "${ctx.objectLabel}"\n` +
-            `Does this conclusion validly and usefully follow?`,
-        },
-      ],
-      temperature: 0.1,
-      stream: false,
-    })
+export async function judgeInference(ctx: InferenceContext): Promise<JudgeVerdict> {
+  return callJudge(
+    "judgeInference",
+    "You audit a company knowledge graph's REASONING. The brain wants to add a DERIVED " +
+      "relationship that was NOT explicitly stated, inferred from existing facts. Confirm it " +
+      "ONLY if BOTH hold: (1) the conclusion genuinely and necessarily follows from the " +
+      "premises, and (2) it is a meaningful, durable fact a person would find useful — not a " +
+      "trivial or vacuous chain (e.g. 'depends on' is transitive and useful; 'is responsible " +
+      "for' is NOT automatically transitive through a sub-component). Be conservative: when in " +
+      "doubt, REJECT.",
+    `PREMISES:\n${ctx.premises.map((p, i) => `  ${i + 1}. ${p}`).join("\n")}\n\n` +
+      `PROPOSED DERIVED FACT (${ctx.inferenceType}): ` +
+      `"${ctx.subjectLabel}" -[${ctx.relationType}]-> "${ctx.objectLabel}"\n` +
+      `Does this conclusion validly and usefully follow?`,
+    "CONFIRM",
+    "REJECT"
   );
-  const decision = res.choices[0]?.message?.content?.trim().toUpperCase() ?? "";
-  return decision.includes("CONFIRM") && !decision.includes("REJECT");
+}
+
+export interface CausalContext {
+  /** The earlier change (an intervention or a retirement) on the cause entity. */
+  cause: string;
+  /** The later change observed on a downstream dependent. */
+  effect: string;
+  /** How the two entities are connected in the graph (the dependency path). */
+  link: string;
+  /** Days between the cause and the effect. */
+  lagDays: number;
+}
+
+/**
+ * The gate for the causal layer: did an earlier change PLAUSIBLY CAUSE a later downstream change, or are
+ * they merely COINCIDENT (close in time but unrelated)? Conservative — correlation is not causation, so
+ * confirm CAUSES only when there's a credible mechanism via the stated dependency. Returns a clean
+ * CAUSES verdict only; anything else (incl. an unparseable response) -> no causal link.
+ */
+export async function judgeCausalLink(ctx: CausalContext): Promise<JudgeVerdict> {
+  return callJudge(
+    "judgeCausalLink",
+    "You audit a company knowledge graph's CAUSAL reasoning. You are shown an earlier CHANGE and a " +
+      "later CHANGE on a downstream entity that depends on the first, plus the time lag. Decide whether " +
+      "the earlier change PLAUSIBLY CAUSED the later one (there is a credible mechanism via the " +
+      "dependency, and the timing fits), or whether they are merely COINCIDENT (correlated in time but " +
+      "with no real causal link). Correlation is NOT causation — be conservative and answer COINCIDENT " +
+      "when there is no plausible mechanism or the lag is implausible.",
+    `EARLIER CHANGE (cause): ${ctx.cause}\n` +
+      `DEPENDENCY PATH: ${ctx.link}\n` +
+      `LATER CHANGE (effect): ${ctx.effect}\n` +
+      `LAG: ${ctx.lagDays} day(s)\n` +
+      `Did the earlier change cause the later one?`,
+    "CAUSES",
+    "COINCIDENT"
+  );
 }
 
 export interface ContradictionContext {
@@ -471,35 +541,20 @@ export interface ContradictionContext {
  * facts. Conservative: a company normally holds many simultaneous truths, so only answer CONTRADICT
  * on a real logical conflict. Returns true only on a clean CONTRADICT; anything else -> false.
  */
-export async function judgeContradiction(ctx: ContradictionContext): Promise<boolean> {
-  const res = await withRetry("judgeContradiction", () =>
-    judgeClient.chat.completions.create({
-      model: config.judgeModel,
-      messages: [
-        {
-          role: "system",
-          content:
-            "You audit a company knowledge graph for CONTRADICTIONS. Two facts are both currently " +
-            "marked active (true now). Decide if they logically CONFLICT — they cannot both be true " +
-            "at the same time (e.g. 'X is deprecated' vs 'X is the current standard') — or whether " +
-            "they can COEXIST (most pairs do). KEY RULE: for an ASYMMETRIC relation (OVERRIDES, " +
-            "DEPENDS_ON, IS_SUBCOMPONENT_OF), if A relates to B AND B relates to A by the SAME type, " +
-            "that is a CONTRADICTION — they cannot mutually override, mutually depend on, or mutually " +
-            "contain each other. When genuinely ambiguous, prefer COEXIST. " +
-            "Respond with EXACTLY 'CONTRADICT' or 'COEXIST'.",
-        },
-        {
-          role: "user",
-          content:
-            `FACT A:${authorityNote(ctx.authorityA)} ${ctx.statementA}\n` +
-            `FACT B:${authorityNote(ctx.authorityB)} ${ctx.statementB}\n` +
-            `Do A and B contradict each other?`,
-        },
-      ],
-      temperature: 0.1,
-      stream: false,
-    })
+export async function judgeContradiction(ctx: ContradictionContext): Promise<JudgeVerdict> {
+  return callJudge(
+    "judgeContradiction",
+    "You audit a company knowledge graph for CONTRADICTIONS. Two facts are both currently " +
+      "marked active (true now). Decide if they logically CONFLICT — they cannot both be true " +
+      "at the same time (e.g. 'X is deprecated' vs 'X is the current standard') — or whether " +
+      "they can COEXIST (most pairs do). KEY RULE: for an ASYMMETRIC relation (OVERRIDES, " +
+      "DEPENDS_ON, IS_SUBCOMPONENT_OF), if A relates to B AND B relates to A by the SAME type, " +
+      "that is a CONTRADICTION — they cannot mutually override, mutually depend on, or mutually " +
+      "contain each other. When genuinely ambiguous, prefer COEXIST.",
+    `FACT A:${authorityNote(ctx.authorityA)} ${ctx.statementA}\n` +
+      `FACT B:${authorityNote(ctx.authorityB)} ${ctx.statementB}\n` +
+      `Do A and B contradict each other?`,
+    "CONTRADICT",
+    "COEXIST"
   );
-  const decision = res.choices[0]?.message?.content?.trim().toUpperCase() ?? "";
-  return decision.includes("CONTRADICT") && !decision.includes("COEXIST");
 }

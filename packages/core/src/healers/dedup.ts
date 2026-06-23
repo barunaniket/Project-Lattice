@@ -17,7 +17,7 @@
 import { createHash } from "node:crypto";
 import { withSession } from "../db.js";
 import { graphMutationLock } from "../lock.js";
-import { embed, cosineSimilarity, judgeDuplicate } from "../llm.js";
+import { embed, cosineSimilarity, judgeDuplicate, type JudgeVerdict } from "../llm.js";
 import { config } from "../config.js";
 import { recordHeal, DedupBefore, EdgeSnapshot } from "../heal-audit.js";
 import { recordAlias } from "../alias.js";
@@ -234,7 +234,7 @@ export function buildCandidates(nodes: NodeRow[], scope?: Set<string> | null): C
 }
 
 /** Atomically merge `duplicate` into `survivor`: remap edges, tombstone, audit. */
-export async function mergeNodes(survivor: NodeRow, duplicate: NodeRow): Promise<void> {
+export async function mergeNodes(survivor: NodeRow, duplicate: NodeRow, reasoning?: JudgeVerdict | null): Promise<void> {
   await graphMutationLock.runExclusive(() =>
     withSession((session) =>
       session.executeWrite(async (tx) => {
@@ -283,7 +283,8 @@ export async function mergeNodes(survivor: NodeRow, duplicate: NodeRow): Promise
           "dedup",
           `${duplicate.id}->${survivor.id}`,
           before,
-          { survivorId: survivor.id, duplicateId: duplicate.id }
+          { survivorId: survivor.id, duplicateId: duplicate.id },
+          reasoning
         );
 
         // 3. Remap inbound edges (skip would-be self-loops; preserve survivor's existing edges).
@@ -365,11 +366,12 @@ export async function runDedupHealer(ctx?: HealContext): Promise<number> {
 
     let verdict: boolean;
     let calls: number;
+    let trace: JudgeVerdict;
     try {
       // High-stakes merges get a consensus vote: borderline similarity (ambiguous) OR a CROSS-TYPE
       // merge (merging two different entity kinds, e.g. System+Process, is the riskiest merge). A
       // near-certain same-type match (acronym/containment, sim≈0.98) is decided in a single call.
-      ({ verdict, calls } = await confirmedJudge(
+      ({ verdict, calls, trace } = await confirmedJudge(
         () => judgeDuplicate(c.a.label, c.b.label),
         c.sim < 0.92 || c.a.type !== c.b.type,
         cx.escalateSamples
@@ -392,7 +394,7 @@ export async function runDedupHealer(ctx?: HealContext): Promise<number> {
     }
 
     const { survivor, duplicate } = chooseSurvivor(c.a, c.b);
-    await mergeNodes(survivor, duplicate);
+    await mergeNodes(survivor, duplicate, trace);
     // Teach the extractor this alias so it stops creating the duplicate at the source (#2).
     await recordAlias(duplicate.label, survivor.id, survivor.label);
     await markNodesDirty([survivor.id]); // survivor absorbed edges — re-check it next cycle

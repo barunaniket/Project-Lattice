@@ -13,10 +13,11 @@ import { withSession } from "./db.js";
 import { graphMutationLock } from "./lock.js";
 import { bumpFlap } from "./healers/heal-damper.js";
 import { createLogger } from "./logger.js";
+import type { JudgeVerdict } from "./llm.js";
 
 const log = createLogger("heal-audit");
 
-export type HealKind = "timeline" | "dedup" | "integrity" | "inference" | "belief_revision" | "contradiction";
+export type HealKind = "timeline" | "dedup" | "integrity" | "inference" | "belief_revision" | "contradiction" | "causal";
 
 /** Snapshot of one edge for restore-on-revert. */
 export interface EdgeSnapshot {
@@ -62,6 +63,12 @@ export interface RetireBefore {
   prevValidTo: unknown;
 }
 
+/** A causal link was derived; reverting DELETES the :CAUSES edge it asserted. */
+export interface CausalBefore {
+  cause: string;
+  effect: string;
+}
+
 /**
  * Record a heal event inside an active write transaction. Returns the generated event id,
  * which callers also stamp onto the rows they mutate (so a revert can target exactly them).
@@ -71,13 +78,14 @@ export async function recordHeal(
   kind: HealKind,
   targetRef: string,
   before: unknown,
-  after: unknown
+  after: unknown,
+  reasoning?: JudgeVerdict | null
 ): Promise<string> {
   const id = "heal_" + randomUUID();
   await tx.run(
     `CREATE (e:HealEvent {
        id: $id, kind: $kind, target_ref: $targetRef, actor: 'WeaverDaemon',
-       ts: $ts, before_json: $before, after_json: $after, reverted: false
+       ts: $ts, before_json: $before, after_json: $after, reasoning_json: $reasoning, reverted: false
      })`,
     {
       id,
@@ -86,6 +94,7 @@ export async function recordHeal(
       ts: Date.now(),
       before: JSON.stringify(before ?? null),
       after: JSON.stringify(after ?? null),
+      reasoning: reasoning ? JSON.stringify(reasoning) : null,
     }
   );
   // Count this heal against its target_ref; the damper freezes a ref that flaps (atomic with the heal).
@@ -93,10 +102,20 @@ export async function recordHeal(
   return id;
 }
 
-/** Read a heal event by id (null if missing). */
-export async function getHealEvent(
-  id: string
-): Promise<{ id: string; kind: HealKind; before: unknown; reverted: boolean } | null> {
+export interface HealEventRecord {
+  id: string;
+  kind: HealKind;
+  targetRef: string | null;
+  ts: number | null;
+  before: unknown;
+  after: unknown;
+  /** The judge's argument trace (verdict/confidence/reasoning/alternatives), if one was recorded. */
+  reasoning: JudgeVerdict | null;
+  reverted: boolean;
+}
+
+/** Read a heal event by id (null if missing). Includes the full argument trace for /explain. */
+export async function getHealEvent(id: string): Promise<HealEventRecord | null> {
   return withSession(async (session) => {
     const res = await session.run(`MATCH (e:HealEvent { id: $id }) RETURN e`, { id });
     if (res.records.length === 0) return null;
@@ -104,7 +123,11 @@ export async function getHealEvent(
     return {
       id: e.id,
       kind: e.kind,
+      targetRef: e.target_ref ?? null,
+      ts: e.ts != null ? Number(e.ts) : null,
       before: e.before_json ? JSON.parse(e.before_json) : null,
+      after: e.after_json ? JSON.parse(e.after_json) : null,
+      reasoning: e.reasoning_json ? (JSON.parse(e.reasoning_json) as JudgeVerdict) : null,
       reverted: e.reverted === true,
     };
   });
@@ -146,6 +169,9 @@ export async function revertHeal(id: string): Promise<boolean> {
           case "contradiction":
             await revertRetire(tx, event.before as RetireBefore);
             break;
+          case "causal":
+            await revertCausal(tx, event.before as CausalBefore);
+            break;
         }
         // Mark reverted AND record a :RevertLesson keyed by the heal's target_ref — a human revert is
         // the system admitting "I got this one wrong", so the healers must never re-apply it (#1).
@@ -160,6 +186,39 @@ export async function revertHeal(id: string): Promise<boolean> {
       })
     )
   );
+}
+
+/**
+ * Find the most recent heal events that touched a given edge — used to explain why a fact is inferred
+ * or retired. Healers write target_ref in two shapes (timeline: `a-[T]->b`; reasoner/contradiction:
+ * `a|T|b`), so we match both. Returns newest-first, with the full argument trace.
+ */
+export async function getHealsForEdge(
+  source: string,
+  type: string,
+  target: string,
+  limit = 3
+): Promise<HealEventRecord[]> {
+  const refs = [`${source}-[${type}]->${target}`, `${source}|${type}|${target}`];
+  return withSession(async (session) => {
+    const res = await session.run(
+      `MATCH (e:HealEvent) WHERE e.target_ref IN $refs RETURN e ORDER BY e.ts DESC LIMIT ${Math.floor(limit)}`,
+      { refs }
+    );
+    return res.records.map((r) => {
+      const e = r.get("e").properties;
+      return {
+        id: e.id,
+        kind: e.kind,
+        targetRef: e.target_ref ?? null,
+        ts: e.ts != null ? Number(e.ts) : null,
+        before: e.before_json ? JSON.parse(e.before_json) : null,
+        after: e.after_json ? JSON.parse(e.after_json) : null,
+        reasoning: e.reasoning_json ? (JSON.parse(e.reasoning_json) as JudgeVerdict) : null,
+        reverted: e.reverted === true,
+      };
+    });
+  });
 }
 
 /** target_refs of heals a human reverted — healers must NOT re-apply these (the correction loop). */
@@ -218,6 +277,14 @@ async function revertInference(tx: ManagedTransaction, before: InferenceBefore):
      WHERE coalesce(r.inferred, false) = true
      DELETE r`,
     { source: before.source, type: before.type, target: before.target }
+  );
+}
+
+/** Undo a causal derivation: delete the :CAUSES edge the causal healer asserted. */
+async function revertCausal(tx: ManagedTransaction, before: CausalBefore): Promise<void> {
+  await tx.run(
+    `MATCH (a:LatticeNode { id: $cause })-[r:CAUSES]->(b:LatticeNode { id: $effect }) DELETE r`,
+    { cause: before.cause, effect: before.effect }
   );
 }
 

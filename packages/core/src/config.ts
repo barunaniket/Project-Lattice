@@ -256,6 +256,44 @@ const base = {
   healFlapThreshold: envInt("LATTICE_HEAL_FLAP_THRESHOLD", 5),
   healFlapWindowMs: envInt("LATTICE_HEAL_FLAP_WINDOW_MS", 24 * 60 * 60_000),
 
+  // --- Temporal reasoning (knowledge-decay statistics) ---
+  // Low-cadence pass that measures how long facts of each (edge-type, source-class) actually live
+  // (from retired edges) and stores the median as a :DecayStat. Feeds confidence recency + proactive
+  // staleness. Read-only w.r.t. graph facts.
+  decayStatIntervalMs: envInt("LATTICE_DECAY_STAT_INTERVAL_MS", 6 * 60 * 60_000),
+  // Minimum retired-edge samples before a (type,class) decay median is trusted enough to use.
+  decayMinSamples: envInt("LATTICE_DECAY_MIN_SAMPLES", 5),
+  // Fallback recency half-life (days) when no per-(type,class) :DecayStat is available yet.
+  recencyHalflifeDays: envInt("LATTICE_RECENCY_HALFLIFE_DAYS", 180),
+
+  // --- Uncertainty calibration (closed-loop) ---
+  // The confidence scorer's raw output is mapped through an empirical calibration curve built from
+  // ground-truth signals (reverts = wrong; settled heals + eval matches = right). GUARDED: a bin only
+  // adjusts once it has >= calibrationMinBinSamples, the shift is capped at +/- calibrationMaxShift,
+  // and it falls back to identity when sparse — so a thin/bad curve can never distort all confidence.
+  calibrationEnabled: envBool("LATTICE_CALIBRATION_ENABLED", true),
+  calibrationBucketCount: envInt("LATTICE_CALIBRATION_BUCKETS", 10),
+  calibrationMinBinSamples: envInt("LATTICE_CALIBRATION_MIN_BIN_SAMPLES", 20),
+  calibrationMaxShift: envFloat("LATTICE_CALIBRATION_MAX_SHIFT", 0.25),
+  calibrationIntervalMs: envInt("LATTICE_CALIBRATION_INTERVAL_MS", 60 * 60_000),
+  // Days a confirmed (non-reverted) heal must survive before it counts as a "correct" ground-truth point.
+  calibrationSettleDays: envInt("LATTICE_CALIBRATION_SETTLE_DAYS", 7),
+  // Skills act-vs-defer: a procedure executes only when its CALIBRATED confidence clears the conformal
+  // threshold (the smallest cutoff whose empirical error <= target); else it defers to a human.
+  skillConformalThreshold: envFloat("LATTICE_SKILL_CONFORMAL_THRESHOLD", 0.7),
+  conformalTargetErrorRate: envFloat("LATTICE_CONFORMAL_TARGET_ERROR_RATE", 0.1),
+
+  // --- Causal reasoning ---
+  // Derives a causal subgraph: links a change (an INTERVENTION edge or a timeline retirement) to a
+  // later change in a downstream dependent, judge-confirmed, at lowest authority. Same atomic/audited/
+  // reversible discipline as the other healers.
+  causalEnabled: envBool("LATTICE_CAUSAL_ENABLED", true),
+  causalIntervalMs: envInt("LATTICE_CAUSAL_INTERVAL_MS", 10 * 60_000),
+  // A downstream change must occur within this many days AFTER a cause to be a causal-link candidate.
+  causalWindowDays: envInt("LATTICE_CAUSAL_WINDOW_DAYS", 30),
+  // Max causal-judge LLM calls per cycle.
+  causalBudgetPerCycle: envInt("LATTICE_CAUSAL_BUDGET_PER_CYCLE", 15),
+
   // --- Sentinels ---
   // Open-ended validity marker for currently-active edges.
   validToInfinity: "Infinity",
