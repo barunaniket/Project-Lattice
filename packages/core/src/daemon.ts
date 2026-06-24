@@ -22,6 +22,7 @@ import { runAgentMemoryPromotion } from "./agent-promotion.js";
 import { runSkillMining } from "./skills/mine.js";
 import { runDecayStats, ensureDecayCache } from "./temporal.js";
 import { runCalibrationUpdate, ensureCalibrationCache } from "./calibration.js";
+import { ensureCardinalityCache } from "./cardinality.js";
 import { runCausalAnalysis } from "./healers/causal.js";
 import { config } from "./config.js";
 import { loadRuntimeConfig } from "./runtime-config.js";
@@ -42,6 +43,7 @@ export async function startDaemon(): Promise<Scheduler> {
   await refreshPromotedKeywords(); // warm the self-grown importance-keyword cache
   await ensureDecayCache(); // warm the knowledge-decay half-life cache (per-type recency)
   await ensureCalibrationCache(); // warm the empirical confidence-calibration curve
+  await ensureCardinalityCache(); // warm + seed the single-holder cardinality constraints
   await recoverInFlight(); // re-queue anything stuck 'processing' from a previous crash
   await recoverBrainTasks(); // re-queue async brain tasks stuck from a previous crash
 

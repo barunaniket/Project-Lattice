@@ -13,6 +13,7 @@ Start here, then dive into whichever doc matches the task. Keep these current as
 | Doc | What it's for | Read it when |
 |---|---|---|
 | **[VISION.md](VISION.md)** | The product vision — the *why*, the moat, the three layers, the commercial model, the long arc. | You need the big picture / product intent. |
+| **[ARCHITECTURE.md](ARCHITECTURE.md)** | How the platform *actually works* end-to-end — data flow, the two ingestion paths, model lanes, the self-healing engine, reasoning layer, control plane, agents, durability. | You want to understand the running mechanics in depth. |
 | **[README.md](README.md)** | What's built today + how to run it (quick start, API surface, config, honest status). | You're setting up, running, or want the feature inventory. |
 | **CLAUDE.md** (this file) | The engineering map — architecture, invariants, gotchas, key env vars, commands. | Every session. The single source for "how the code works." |
 | **[ROADMAP.md](ROADMAP.md)** | The 8.5→9.5 roadmap from the architecture + product audit: Tier-1/2 reasoning capabilities (causal, temporal, uncertainty, explainability, ontology, argumentation…) and the product tier (connectors, permissions, query UI, admin, executable procedures). Shipped foundation collapsed into §0. | You're picking up roadmap work or want design rationale. |

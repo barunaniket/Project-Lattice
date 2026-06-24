@@ -5,6 +5,7 @@ import { openai } from "./extractor.js";
 import { config } from "./config.js";
 import { Provenance } from "./provenance.js";
 import { markNodesDirty } from "./healers/heal-scope.js";
+import { flagCardinalityBreaches } from "./cardinality.js";
 import { createLogger } from "./logger.js";
 
 const log = createLogger("database");
@@ -187,6 +188,14 @@ export async function reconcileAndCommitGraph(
           sourceAuthority,
           sourceRef,
         }
+      );
+
+      // Event-driven cardinality check: flag any single-holder target this commit pushed over its
+      // limit (e.g. a second RESPONSIBLE_FOR owner). Cheap Cypher only — no LLM inside the lock; the
+      // heal loop resolves the breach (judge + retire) outside the lock next cycle.
+      await flagCardinalityBreaches(
+        session,
+        fragment.edges.map((e) => ({ source: e.source, target: e.target, type: e.type }))
       );
     }
 

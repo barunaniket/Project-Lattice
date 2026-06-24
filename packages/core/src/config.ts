@@ -242,6 +242,14 @@ const base = {
   // Max contradiction-judge LLM calls per heal cycle.
   contradictionBudgetPerCycle: envInt("LATTICE_CONTRADICTION_BUDGET_PER_CYCLE", 20),
 
+  // --- Cardinality constraints (event-driven ownership-transfer detection) ---
+  // Single-holder relations (a System has one RESPONSIBLE_FOR owner) get a structural breach check at
+  // commit time; the heal loop resolves open breaches FIRST every cycle, bypassing the dirty-scope/idle
+  // heuristics so a genuine transfer is never starved. The judge still confirms each retirement.
+  cardinalityEnabled: envBool("LATTICE_CARDINALITY_ENABLED", true),
+  // Max breaches resolved per heal cycle (each may issue a few judge calls). Breaches are rare.
+  cardinalityBudgetPerCycle: envInt("LATTICE_CARDINALITY_BUDGET", 10),
+
   // --- Smarter heal loop ---
   // Incremental healing: only judge regions touched since the last cycle (dirty-set scoping). The
   // graph is still scanned (cheap, in-memory), but scarce LLM judge calls are spent only where the

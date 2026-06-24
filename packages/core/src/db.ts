@@ -62,6 +62,8 @@ export async function initSchema(): Promise<void> {
       // per-cycle dirty scan doesn't full-scan the graph.
       "CREATE INDEX ON :LatticeNode(heal_dirty)",
       "CREATE INDEX ON :FlapState(target_ref)",
+      // Cardinality breaches: the heal loop drains open ones every cycle — index the status filter.
+      "CREATE INDEX ON :CardinalityBreach(status)",
     ];
     for (const stmt of statements) {
       try {
