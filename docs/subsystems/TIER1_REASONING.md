@@ -1,6 +1,6 @@
 # Tier-1 Reasoning Layer — implementation record + test plan
 
-> The four Tier-1 capabilities from [ROADMAP.md](ROADMAP.md) Part 1 — **causal, temporal, uncertainty,
+> The four Tier-1 capabilities from [ROADMAP.md](../roadmap/ROADMAP.md) Part 1 — **causal, temporal, uncertainty,
 > explainability** — that turn the self-healing graph into a *reasoning system*. This doc is the build
 > record, the test plan for when we go all-out on the live stack, and a **brutally honest** assessment of
 > what actually works today vs. what's scaffolding whose value is latent until we run at volume.

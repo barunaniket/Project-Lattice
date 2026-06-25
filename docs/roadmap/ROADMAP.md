@@ -22,7 +22,7 @@ actually requires to be bought and operated).
 > `/timeline`, `/decay`, `/calibration`, `/impact`; `?at=` point-in-time on `/ask` `/query` `/graph`).
 > This puts the architecture at ≈9.0.
 >
-> **Honesty caveat (read [TIER1_REASONING.md](TIER1_REASONING.md)):** "shipped" means *built, typechecked,
+> **Honesty caveat (read [TIER1_REASONING.md](../subsystems/TIER1_REASONING.md)):** "shipped" means *built, typechecked,
 > unit-tested, and DB-test-written* — NOT yet validated on the live stack at volume. Explainability,
 > point-in-time/narrative, and impact/blast-radius **work today**. Calibration, causal prediction, and
 > decay-informed confidence are **correct scaffolding whose value is latent** until enough real outcomes

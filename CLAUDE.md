@@ -8,18 +8,20 @@ Project Lattice — a 24×7 self-healing **hybrid GraphRAG "company brain."** A 
 
 ## Documentation map (read these for context)
 
-Start here, then dive into whichever doc matches the task. Keep these current as the project moves.
+Start here, then dive into whichever doc matches the task. Keep these current as the project moves. The
+full set lives under [`docs/`](docs/README.md) (grouped: `product/`, `architecture/`, `roadmap/`,
+`subsystems/`); only `README.md` and `CLAUDE.md` stay at the repo root.
 
 | Doc | What it's for | Read it when |
 |---|---|---|
-| **[VISION.md](VISION.md)** | The product vision — the *why*, the moat, the three layers, the commercial model, the long arc. | You need the big picture / product intent. |
-| **[ARCHITECTURE.md](ARCHITECTURE.md)** | How the platform *actually works* end-to-end — data flow, the two ingestion paths, model lanes, the self-healing engine, reasoning layer, control plane, agents, durability. | You want to understand the running mechanics in depth. |
+| **[VISION.md](docs/product/VISION.md)** | The product vision — the *why*, the moat, the three layers, the commercial model, the long arc. | You need the big picture / product intent. |
+| **[ARCHITECTURE.md](docs/architecture/ARCHITECTURE.md)** | How the platform *actually works* end-to-end — data flow, the two ingestion paths, model lanes, the self-healing engine, reasoning layer, control plane, agents, durability. | You want to understand the running mechanics in depth. |
 | **[README.md](README.md)** | What's built today + how to run it (quick start, API surface, config, honest status). | You're setting up, running, or want the feature inventory. |
 | **CLAUDE.md** (this file) | The engineering map — architecture, invariants, gotchas, key env vars, commands. | Every session. The single source for "how the code works." |
-| **[ROADMAP.md](ROADMAP.md)** | The 8.5→9.5 roadmap from the architecture + product audit: Tier-1/2 reasoning capabilities (causal, temporal, uncertainty, explainability, ontology, argumentation…) and the product tier (connectors, permissions, query UI, admin, executable procedures). Shipped foundation collapsed into §0. | You're picking up roadmap work or want design rationale. |
-| **[HEALER_IMPROVEMENTS.md](HEALER_IMPROVEMENTS.md)** | The self-healing layer's optimization log + the heal-quality eval (`npm run eval:heal`, suites A–D) and scorecard. | You're touching healers or the heal eval. |
-| **[TIER1_REASONING.md](TIER1_REASONING.md)** | The Tier-1 reasoning layer (causal/temporal/uncertainty/explainability): build record, test plan (incl. the live "go all-out" checklist), and an honest "works-now vs latent vs unproven" assessment. | You're touching the reasoning layer or about to test it on the live stack. |
-| **[CORE_INFRASTRUCTURE_ASSESSMENT.md](CORE_INFRASTRUCTURE_ASSESSMENT.md)** | Honest, no-hype evaluation of the core infra (what's solid, the gaps, priority order). | You want a grounded "where do we really stand" read. |
+| **[ROADMAP.md](docs/roadmap/ROADMAP.md)** | The 8.5→9.5 roadmap from the architecture + product audit: Tier-1/2 reasoning capabilities (causal, temporal, uncertainty, explainability, ontology, argumentation…) and the product tier (connectors, permissions, query UI, admin, executable procedures). Shipped foundation collapsed into §0. | You're picking up roadmap work or want design rationale. |
+| **[HEALER_IMPROVEMENTS.md](docs/subsystems/HEALER_IMPROVEMENTS.md)** | The self-healing layer's optimization log + the heal-quality eval (`npm run eval:heal`, suites A–D) and scorecard. | You're touching healers or the heal eval. |
+| **[TIER1_REASONING.md](docs/subsystems/TIER1_REASONING.md)** | The Tier-1 reasoning layer (causal/temporal/uncertainty/explainability): build record, test plan (incl. the live "go all-out" checklist), and an honest "works-now vs latent vs unproven" assessment. | You're touching the reasoning layer or about to test it on the live stack. |
+| **[CORE_INFRASTRUCTURE_ASSESSMENT.md](docs/architecture/CORE_INFRASTRUCTURE_ASSESSMENT.md)** | Honest, no-hype evaluation of the core infra (what's solid, the gaps, priority order). | You want a grounded "where do we really stand" read. |
 | **[packages/agents/README.md](packages/agents/README.md)** | The agent layer's contract (`agents → core`, one-way) and how to add an agent. | You're working in `packages/agents`. |
 
 `packages/*/src/**/skill/skill.md` files are **functional prompts** the agents load at runtime, not human docs — don't treat them as documentation.

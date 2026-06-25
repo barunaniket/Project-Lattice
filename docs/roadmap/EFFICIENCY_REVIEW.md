@@ -5,8 +5,8 @@ cost actually is**, the **exact files/functions** to read, and a **detailed desc
 (what it is, why it costs, what we observed, and a fix direction). Pair it with the files listed in §3.
 
 > Scope: the *running engine* (ingest → extract → commit → heal → serve). Not the agents, not the UI.
-> Companion reading: [ARCHITECTURE.md](ARCHITECTURE.md) (how it works), [ROADMAP.md](ROADMAP.md)
-> §"Brain efficiency & quality hardening" (the original audit), [CLAUDE.md](CLAUDE.md) (gotchas).
+> Companion reading: [ARCHITECTURE.md](../architecture/ARCHITECTURE.md) (how it works), [ROADMAP.md](ROADMAP.md)
+> §"Brain efficiency & quality hardening" (the original audit), [CLAUDE.md](../../CLAUDE.md) (gotchas).
 
 ---
 

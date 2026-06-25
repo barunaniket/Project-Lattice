@@ -6,7 +6,7 @@
 > **ask, be advised by, and act through.**
 
 This document is the *why* and the *where it's going*. For *what's built and how to run it*, see
-[`README.md`](README.md); for the engineering map, see [`CLAUDE.md`](CLAUDE.md).
+[`README.md`](../../README.md); for the engineering map, see [`CLAUDE.md`](../../CLAUDE.md).
 
 ---
 
@@ -123,7 +123,7 @@ premises.
   and locks down on tampering — protecting both the IP and the customer's data boundary.
 
 *(The productization pieces — source connectors, permissions/multi-tenancy, the license guardian, the
-config UI, multi-user LLM serving — are the commercial roadmap; see [`ROADMAP.md`](ROADMAP.md).)*
+config UI, multi-user LLM serving — are the commercial roadmap; see [`ROADMAP.md`](../roadmap/ROADMAP.md).)*
 
 ---
 

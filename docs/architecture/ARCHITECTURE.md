@@ -2,8 +2,8 @@
 
 A precise, end-to-end walkthrough of the running system — the data flow, the model lanes, the
 self-healing pipeline, the reasoning layer, the control plane, and the agents. This is the *mechanics*
-doc. For the *why*, see [VISION.md](VISION.md); for *what's built + how to run it*, see
-[README.md](README.md); for the terse engineering map + gotchas, see [CLAUDE.md](CLAUDE.md).
+doc. For the *why*, see [VISION.md](../product/VISION.md); for *what's built + how to run it*, see
+[README.md](../../README.md); for the terse engineering map + gotchas, see [CLAUDE.md](../../CLAUDE.md).
 
 ---
 
@@ -261,7 +261,7 @@ The parts that *rent* their intelligence are where it strains, and they're the p
 
 - **The LLM lanes are the throughput ceiling.** The single global throttle can't bound the NVIDIA lane
   independently, so a large bulk burst can saturate both extraction keys, stall, and DLQ documents. The
-  fix is a per-lane extraction cap (see [ROADMAP.md](ROADMAP.md), brain-efficiency #1).
+  fix is a per-lane extraction cap (see [ROADMAP.md](../roadmap/ROADMAP.md), brain-efficiency #1).
 - **The agent runtime is fragile** — a single key, no failover, no 429 retry — so agents hard-fail
   under provider contention even though their logic (retrieve → codegen → self-repair) is sound.
 - **Scale is unproven** (largest run ~75 nodes), and ops is prototype-grade (single-node,

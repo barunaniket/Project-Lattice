@@ -35,11 +35,23 @@ Three layers, built on each other:
   aliases, grows its own importance keywords, and proposes new self-healing detectors for review.
 
 **3. The skills + action layer**
-- **Skills** (`/howto`) — *executable* company procedures ("when a refund > $10k comes in, loop in the
-  account manager") mined from messages, **confirmed by a human**, and **resolved against the live graph**
-  at execution time ("the account manager" → who that is, right now).
+- **Skills** (`/howto`, `/procedures/run`) — *executable* company procedures ("when a refund > $10k comes
+  in, loop in the account manager") mined from messages, **confirmed by a human**, and **resolved against
+  the live graph** at execution time ("the account manager" → who that is, right now). The **executor**
+  runs a procedure step-by-step (INFORM / HUMAN_ACT / AGENT_ACT / VERIFY), re-resolving each step live —
+  so it **never goes stale** — with crash-safe runs, a full audit trail, and a **draft-and-stage** send
+  that fires only on human approval (dry-run by default; real connectors are opt-in).
 - **Agents** — produce real deliverables grounded in the brain: PDF / Word / Excel / PowerPoint documents,
   email drafts, and read-only SQL answers — each with its own episodic memory so it improves over time.
+
+---
+
+## Documentation
+
+Full docs live under **[`docs/`](docs/README.md)**, grouped by purpose:
+[product](docs/product/VISION.md) · [architecture](docs/architecture/ARCHITECTURE.md) ·
+[roadmap](docs/roadmap/ROADMAP.md) · [subsystems](docs/subsystems/HEALER_IMPROVEMENTS.md).
+The engineering map — architecture, invariants, gotchas, commands — is **[CLAUDE.md](CLAUDE.md)**.
 
 ---
 
@@ -81,7 +93,7 @@ incoming doc / message
         │        └ IF IMPORTANT (cheap gate): extract entities → reconcile into the brain
         │                                       (provenance + confidence attached at commit)
         ▼
-  self-healing loop (~60s):  timeline → dedup → redundancy → integrity
+  self-healing loop (~60s):  cardinality → timeline → dedup → redundancy → integrity → contradiction → reasoner
         │   (a cheap detector PROPOSES, an LLM judge CONFIRMS, then it acts — atomic/audited/reversible)
         ▼
   low-cadence loops:  communities (themes) · insights (advice) · auditor (new detectors) · skills (procedures)
@@ -125,7 +137,7 @@ curl localhost:8088/health  # → 200 {"status":"ok"}
 ### 4. Feed it, then ask / advise / how-to
 ```bash
 npm run demo                                       # drop 2 sample dated docs into the durable inbox
-npm run backfill -- ./docs                         # bulk-ingest a folder (the "bootstrap" path)
+npm run backfill -- ./company-export               # bulk-ingest a folder of files (the "bootstrap" path)
 npm run ingest -- "Priya now owns billing." 2026-06-19   # a single dated message
 npm run ask -- "Who owns billing and what depends on it?"
 npm run insights                                   # proactive risks/gaps the brain found
@@ -149,13 +161,14 @@ npm run agent:sql  -- "How many deals closed in Q2?"     # read-only, guarded
 
 | Endpoint | Purpose |
 |---|---|
-| `GET /health` · `GET /metrics` | liveness (all loops fresh) · per-loop counters |
+| `GET /health` · `GET /metrics` | liveness (all loops fresh) · per-loop counters + per-lane LLM telemetry |
 | `GET /graph` | live graph projection (nodes/edges + confidence, heals, queues, counts) — the frontend |
 | `GET /query?q=&k=` | hybrid retrieval: `{ passages, context }` (multi-hop + RAG) |
 | `GET /ask?q=&mode=auto\|local\|global` | a cited, confidence-scored **answer** |
 | `GET /insights` · `/insights/act` | decision-grade proposals · accept/dismiss |
 | `GET /communities` · `/proposed-patterns` | theme summaries · auditor-proposed detectors |
-| `GET /howto?q=` · `/procedures` · `/procedures/act` | execute a procedure · list · confirm/retire |
+| `GET /howto?q=` · `/procedures` · `/procedures/act` | resolve a procedure vs the graph · list · confirm/retire |
+| `POST /procedures/run` · `/run/advance` · `GET /procedures/run/:id` | **execute** a procedure step-by-step (live resolution, human-in-loop) · run audit trail |
 
 ---
 
@@ -190,7 +203,7 @@ packages/core/src/
   rag/       chunk·vectorstore·importance·retrieve·learned-keywords   # RAG + multi-hop + #4
   sensemaking·answer·insights/                  # communities · answer layer · advisor
   alias·heal-audit·agent-memory-store·agent-promotion       # self-improvement loops
-  skills/    procedure·mine·howto               # the skills layer (north star, MVP)
+  skills/    procedure·steps·executor·outbound·mine·howto   # executable procedures (the moat): live-resolving runner + send
 packages/agents/src/   pdf·docx·xlsx·pptx·email·sql + runtime   # the agent layer
 packages/frontend/                              # live React/XYFlow canvas
 ```
@@ -214,7 +227,9 @@ LATTICE_RUN_DB_TESTS=1 LATTICE_BOLT_URL=bolt://localhost:7688 npx vitest run
 
 **Built today:** the self-healing bitemporal brain + RAG, provenance/confidence, multi-hop retrieval, global
 sensemaking, the cited answer layer, the insights advisor, the self-improvement loops, the agent layer + memory,
-and the skills MVP — all atomic / audited / reversible / fail-safe, with a test suite green.
+independently-throttled model lanes with per-lane telemetry, and the skills layer with a **live-resolving
+executable-procedure executor** (crash-safe runs, audit trail, draft-and-stage send behind approval) — all
+atomic / audited / reversible / fail-safe, with a test suite green.
 
 **Planned (the productization layer):**
 - **Source connectors** — today data is fed via CLI; real Slack/Gmail/CRM/doc connectors (the "senses") are next.
