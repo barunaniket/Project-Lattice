@@ -10,12 +10,14 @@ import "dotenv/config";
 import http from "node:http";
 import { startDaemon, closeDriver, createLogger, Scheduler } from "@lattice/core";
 import { startApiServer } from "./server.js";
+import { registerSlackOutbound } from "./connectors/slack/outbound.js";
 
 const log = createLogger("lattice");
 let shuttingDown = false;
 
 async function main(): Promise<void> {
   const scheduler = await startDaemon();
+  registerSlackOutbound(); // wire the outbound Slack hand IF credentials exist; else AGENT_ACT sends stay dry-run
   const server = startApiServer(scheduler);
   registerShutdown(scheduler, server);
   log.info("Lattice running (daemon + API)");

@@ -121,6 +121,43 @@ export type { Procedure, ProcedureStatus } from "./skills/procedure.js";
 export { runSkillMining } from "./skills/mine.js";
 export { answerHowTo } from "./skills/howto.js";
 export type { HowToResult } from "./skills/howto.js";
+export { getProcedure } from "./skills/procedure.js";
+export {
+  setProcedureSteps,
+  loadSteps,
+  resolveSpec,
+  resolveStep,
+  evalCondition,
+  renderText,
+  STEP_MODES,
+} from "./skills/steps.js";
+export type { StepMode, ResolveSpec, EdgeResolve, PropertyResolve, Condition, ActionSpec, StructuredStep, Binding } from "./skills/steps.js";
+export {
+  registerOutboundConnector,
+  getOutboundConnector,
+  outboundConnectorIds,
+  dispatchAction,
+  resetSentActions,
+} from "./skills/outbound.js";
+export type { OutboundConnector, OutboundAction, SendResult } from "./skills/outbound.js";
+export {
+  startRun,
+  advanceRun,
+  abortRun,
+  getRunView,
+  ExecutorError,
+} from "./skills/executor.js";
+export type { RunView, ExecutorErrorCode } from "./skills/executor.js";
+export {
+  createRun,
+  saveRun,
+  getRun,
+  listRuns,
+  recoverProcedureRuns,
+  procedureRunCounts,
+  resetProcedureRuns,
+} from "./skills/execution-store.js";
+export type { RunRecord, RunStatus, RunHistoryEntry, StagedAction } from "./skills/execution-store.js";
 export { flagFactChunks } from "./rag/flag.js";
 export { backfillDoc, backfillDocs } from "./ingest-bulk.js";
 export type { BulkDoc, BulkResult } from "./ingest-bulk.js";

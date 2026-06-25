@@ -80,6 +80,14 @@ function rowToProcedure(n: Record<string, unknown>): Procedure {
   };
 }
 
+/** Fetch a single procedure by name (the executor's entry lookup). Null if absent. */
+export async function getProcedure(name: string): Promise<Procedure | null> {
+  return withSession(async (s) => {
+    const r = await s.run(`MATCH (pr:Procedure { name: $name }) RETURN pr LIMIT 1`, { name });
+    return r.records.length ? rowToProcedure(r.records[0].get("pr").properties) : null;
+  });
+}
+
 export async function listProcedures(status?: ProcedureStatus): Promise<Procedure[]> {
   return withSession(async (s) => {
     const r = await s.run(

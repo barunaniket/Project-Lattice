@@ -32,6 +32,14 @@ import {
   type ProcedureStatus,
   runSkillMining,
   answerHowTo,
+  startRun,
+  advanceRun,
+  abortRun,
+  getRunView,
+  listRuns,
+  procedureRunCounts,
+  ExecutorError,
+  type RunStatus,
   runInsightsPass,
   listInsights,
   setInsightStatus,
@@ -379,6 +387,78 @@ export function startApiServer(scheduler: Scheduler): http.Server {
       return;
     }
 
+    // Procedure EXECUTOR (the moat): run a confirmed procedure, resolving each step against the live graph.
+    //   POST /procedures/run            { name, context?, triggeredBy? } -> start a run; drive to first pause
+    //   POST /procedures/run/advance    { runId, input? }               -> advance a paused run one tick
+    //   POST /procedures/run/abort      { runId }                       -> abort a run
+    //   GET  /procedures/runs[?status=]                                 -> list runs (observability)
+    //   GET  /procedures/run/:id                                        -> run detail (audit trail + ask)
+    const mapExecErr = (err: unknown): { status: number; body: unknown } => {
+      if (err instanceof ExecutorError) {
+        const status = err.code === "not_found" ? 404 : err.code === "bad_state" ? 409 : 422;
+        return { status, body: { error: err.code, message: err.message } };
+      }
+      return { status: 500, body: { error: "executor failed", message: (err as Error).message } };
+    };
+    if (url.pathname === "/procedures/run" && req.method === "POST") {
+      readJsonBody(req)
+        .then((body) => {
+          const name = String(body?.name ?? "");
+          if (!name) return sendJson(res, 400, { error: "need { name }" });
+          const context = body?.context && typeof body.context === "object" ? body.context : {};
+          return startRun(name, context, body?.triggeredBy ? String(body.triggeredBy) : undefined).then((v) =>
+            sendJson(res, 200, v)
+          );
+        })
+        .catch((err) => {
+          const { status, body } = mapExecErr(err);
+          sendJson(res, status, body);
+        });
+      return;
+    }
+    if (url.pathname === "/procedures/run/advance" && req.method === "POST") {
+      readJsonBody(req)
+        .then((body) => {
+          const runId = String(body?.runId ?? "");
+          if (!runId) return sendJson(res, 400, { error: "need { runId }" });
+          return advanceRun(runId, body?.input != null ? String(body.input) : undefined).then((v) =>
+            sendJson(res, 200, v)
+          );
+        })
+        .catch((err) => {
+          const { status, body } = mapExecErr(err);
+          sendJson(res, status, body);
+        });
+      return;
+    }
+    if (url.pathname === "/procedures/run/abort" && req.method === "POST") {
+      readJsonBody(req)
+        .then((body) => {
+          const runId = String(body?.runId ?? "");
+          if (!runId) return sendJson(res, 400, { error: "need { runId }" });
+          return abortRun(runId).then((v) => sendJson(res, 200, v));
+        })
+        .catch((err) => {
+          const { status, body } = mapExecErr(err);
+          sendJson(res, status, body);
+        });
+      return;
+    }
+    if (url.pathname === "/procedures/runs" && req.method === "GET") {
+      const status = url.searchParams.get("status") as RunStatus | null;
+      listRuns(status ?? undefined)
+        .then((runs) => sendJson(res, 200, { runs }))
+        .catch((err) => sendJson(res, 500, { error: "runs failed", message: (err as Error).message }));
+      return;
+    }
+    const runMatch = url.pathname.match(/^\/procedures\/run\/(run_[A-Za-z0-9-]+)$/);
+    if (runMatch && req.method === "GET") {
+      getRunView(runMatch[1])
+        .then((v) => (v ? sendJson(res, 200, v) : sendJson(res, 404, { error: "not_found", runId: runMatch[1] })))
+        .catch((err) => sendJson(res, 500, { error: "run view failed", message: (err as Error).message }));
+      return;
+    }
+
     // Pattern auditor (read-only proposals for human review).
     //   GET /proposed-patterns[?status=open]        -> list
     //   GET /proposed-patterns/refresh              -> run one audit sweep now
@@ -578,7 +658,10 @@ export function startApiServer(scheduler: Scheduler): http.Server {
       const lanes = Object.fromEntries(
         (Object.keys(stats) as Array<keyof typeof stats>).map((k) => [k, { ...stats[k], intervalMs: intervals[k] }])
       );
-      sendJson(res, 200, { now, loops: heartbeats, lanes });
+      // Procedure-run counts are a quick DB count; fold them in but never let them break /metrics.
+      procedureRunCounts()
+        .then((procedureRuns) => sendJson(res, 200, { now, loops: heartbeats, lanes, procedureRuns }))
+        .catch(() => sendJson(res, 200, { now, loops: heartbeats, lanes }));
       return;
     }
 
@@ -595,7 +678,10 @@ export function startApiServer(scheduler: Scheduler): http.Server {
 
     sendJson(res, 404, {
       error: "not found",
-      routes: ["/health", "/metrics", "/graph", "/query?q=", "/ask?q=", "/communities", "/insights", "/config"],
+      routes: [
+        "/health", "/metrics", "/graph", "/query?q=", "/ask?q=", "/communities", "/insights", "/config",
+        "/howto?q=", "/procedures", "POST /procedures/run", "POST /procedures/run/advance", "/procedures/runs", "/procedures/run/:id",
+      ],
     });
   });
 

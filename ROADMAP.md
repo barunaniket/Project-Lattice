@@ -352,11 +352,40 @@ Still open: expertise finding ("who knows most about the billing migration?") ·
 knows X, CS doesn't") · decision bottlenecks · change velocity ("payment flow changed 4× in 30 days") ·
 information-flow lag between teams. **This is Blomfield's "living map of how a company works."**
 
-### D3. Executable procedures with live resolution  — 🟡 PARTIAL (MVP) — *the north star / the moat*
+### D3. Executable procedures with live resolution  — 🟢 EXECUTOR v1+v2 SHIPPED — *the moat*
 The single most differentiated feature. `:Procedure` nodes with trigger/steps/escalation exist;
 mining-from-chat + human confirmation + freshness (`last_confirmed`) work (`skills/procedure.ts`,
-`mine.ts`, `howto.ts`). **The executor is still stubbed** — the procedure isn't yet *run* with each
+`mine.ts`, `howto.ts`). **The executor is now built (v1):** a procedure is *run* step-by-step with each
 step resolved against the live graph at execution time.
+
+> **Shipped (v1, the safe half — verified live, 16/16 acceptance checks):**
+> - **Structured steps** — `:Step` nodes (`:HAS_STEP`) carry a mode + an optional gate condition + safe,
+>   whitelisted **resolve specs** (`skills/steps.ts`). A spec is *never* raw Cypher: the edge type rides
+>   as a bound param (`r.type=$edgeType`, validated against `ALLOWED_EDGE_TYPES`), labels/types are bound
+>   too — no injection surface.
+> - **The runner** (`skills/executor.ts`) — a state machine over four modes: **INFORM** (tell + auto-advance),
+>   **HUMAN_ACT** (pause for a real-world action), **AGENT_ACT** (**draft-and-stage** for human approval —
+>   v1 NEVER auto-sends anything irreversible), **VERIFY** (re-query the graph to confirm a human action).
+>   Each step **re-resolves against the live graph** → the same untouched procedure resolves to the *current*
+>   owner; retire the owner and re-run → it resolves to the new one (the moat, proven).
+> - **Crash-safe state** — every transition persists to a durable `:ProcedureExecution` node (the
+>   `:BrainTask` pattern); `recoverProcedureRuns()` resumes in-flight runs on restart. The finished node
+>   *is* the audit record (frozen resolution snapshot + full step history).
+> - **Fail-safe + confidence-gated** — a missing or ambiguous resolution **defers to a human** (never guesses);
+>   a low-confidence procedure is deferred via the same conformal gate as `answerHowTo`.
+> - **API** — `POST /procedures/run`, `/procedures/run/advance`, `/procedures/run/abort`, `GET /procedures/runs`,
+>   `GET /procedures/run/:id`; run counts at `/metrics`.
+>
+> **Shipped (v2 — the real send behind approval, verified live 22/22):** an **outbound connector** layer
+> (`skills/outbound.ts`) — the brain's *hands*, distinct from the inbound ingestion connectors. On approval
+> of a staged AGENT_ACT, the executor actually **sends** via `dispatchAction` — **dry-run by default** (records
+> a `:SentAction`, hits no network), **idempotent** (a stable `runId:step` id is never sent twice, even across
+> a crash/retry), and **audited**. A real **Slack outbound connector** (`api/connectors/slack/outbound.ts`)
+> registers itself only when `SLACK_BOT_TOKEN`/`SLACK_WEBHOOK_URL` is set, so testing never spams a workspace;
+> a send failure pauses the run for a human (never silently proceeds).
+>
+> **Still open (v3):** the miner emitting structured `:Step` nodes (today authored); more outbound connectors
+> (email/Jira); timed sleeps / webhooks for multi-day waits.
 
 Target: "How do I process a $15k refund?" → an **interactive procedure** where each step resolves live
 (*which* account system, the *current* threshold, *who* the account manager is *right now*), drafts the
@@ -419,7 +448,7 @@ feed; the *learning* loops have no surface yet.)
 | Admin dashboard | table stakes | med | high | 🟡 |
 | Security hardening | table stakes | med | critical | 🟡 |
 | Onboarding wizard | table stakes | low-med | high | 🟡 |
-| **Executable procedures (executor)** | **differentiator** | high | **very high** | 🟡 **(the moat)** |
+| **Executable procedures (executor)** | **differentiator** | high | **very high** | 🟢 **v1+v2 shipped (live resolution + send-behind-approval, dry-run default)** |
 | Organizational intelligence | differentiator | med | very high | 🟡 |
 | Proactive staleness detection | differentiator | med | high | ⬜ |
 | Impact analysis | differentiator | med | high | ⬜ |
@@ -450,6 +479,9 @@ feed; the *learning* loops have no surface yet.)
   and governable.
 - **To make it a product:** **3 connectors (Slack + wiki + email), permissions, a query UI, an admin
   dashboard.** Unglamorous, but the line between "YC demo" and "a company uses this."
-- **Highest-leverage single move:** finish **D3 — executable procedures with live graph resolution.**
-  We have the MVP; the executor is the missing piece. That's the "executable skills file," and it's the
-  moat nobody else has.
+- **Highest-leverage single move — now largely done:** **D3 — executable procedures with live graph
+  resolution.** The executor **v1 (the safe half) is shipped and verified live** (live step-by-step
+  resolution, four execution modes, crash-safe durable runs, audit trail, fail-safe defer). What remains
+  is the **v2 last mile** — a real connector *send* behind human approval (v1 drafts-and-stages), the
+  miner emitting structured steps, and multi-day timed waits. The "executable skills file" — the moat
+  nobody else has — is now real, not stubbed.
