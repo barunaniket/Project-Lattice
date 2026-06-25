@@ -28,11 +28,14 @@ const LAT_CAP = 500;
 const blank = (): LaneAcc => ({ calls: 0, errors: 0, rateLimited: 0, opMsTotal: 0, waitMsTotal: 0, latencies: [], lastCallAt: 0 });
 const acc: Record<Lane, LaneAcc> = { extraction: blank(), embedding: blank(), judge: blank() };
 
-/** Map a withRetry/extraction call label to its lane. Embedding + extraction are explicit; the rest
- * (judge*, chatComplete, reasonComplete, importance/flag gates) run on the judge lane. */
+/** Map a withRetry/extraction call label to the lane whose PROVIDER (and rate limit) it hits — this is
+ * what the per-lane throttle paces on, so it must follow the endpoint, not the call's purpose.
+ * Embedding + extraction are explicit; `reasonComplete` is a reasoning call but runs on the NVIDIA
+ * extraction client (insights advisor), so it shares the extraction lane; the rest (judge*,
+ * chatComplete, importance/flag gates) hit the separate judge endpoint. */
 export function laneFor(label: string): Lane {
   if (label === "embed" || label === "embedBatch") return "embedding";
-  if (label.startsWith("extract")) return "extraction";
+  if (label.startsWith("extract") || label === "reasonComplete") return "extraction";
   return "judge";
 }
 

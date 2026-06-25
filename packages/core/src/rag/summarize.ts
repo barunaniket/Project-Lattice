@@ -15,7 +15,9 @@ const log = createLogger("rag:summarize");
 async function summarizeOne(text: string): Promise<string> {
   for (let attempt = 0; attempt <= config.llmMaxRetries; attempt++) {
     try {
-      await throttle();
+      // Summarization hits the NVIDIA `openai` client (summaryModel), so it shares the extraction
+      // lane's rate limit — pace it on that chain, not its own.
+      await throttle("extraction");
       const res = await openai.chat.completions.create({
         model: config.summaryModel,
         messages: [

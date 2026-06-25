@@ -18,6 +18,7 @@ export type { ConfigState, ConfigTier, ConfigType, Knob, UpdateResult } from "./
 export { createLogger, log } from "./logger.js";
 export { getDriver, newSession, withSession, initSchema, closeDriver } from "./db.js";
 export { Mutex, graphMutationLock } from "./lock.js";
+export { throttle, laneIntervals, isRateLimit } from "./throttle.js";
 export { Scheduler } from "./scheduler.js";
 export type { Heartbeat } from "./scheduler.js";
 export { startDaemon } from "./daemon.js";

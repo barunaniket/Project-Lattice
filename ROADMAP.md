@@ -58,9 +58,9 @@ entry below.
 | **D7 — Self-improvement visibility** | low | Surface the already-running learning loops ("this week the brain learned 12 aliases, revert rate dropped 8%→3%"). Builds trust cheaply. | [§D7](#d7-self-improvement-visibility--partial-loops-run-not-user-facing) |
 | **Per-lane telemetry** *(prereq for efficiency work)* | low | Add per-lane LLM counters (calls / latency / 429s / cost) to `/metrics`. You can't optimize the throttle/judge spend without it. Feeds [§T5](#t5-administration--operations-dashboard--partial-health--metrics--config-console-). | `api/.../server.ts`, `throttle.ts`, `llm.ts` |
 
-> The genuinely *hard* but high-impact items remain separate: **per-lane throttle** (med, the throughput
-> ceiling), **permissions** (high, sales blocker), and **the executable-procedures executor** (high, the
-> moat). Those are not quick wins — see the priority matrix.
+> The genuinely *hard* but high-impact items remain separate: ~~per-lane throttle~~ (✅ shipped — the
+> throughput ceiling is lifted), **permissions** (high, sales blocker), and **the executable-procedures
+> executor** (high, the moat). Those last two are not quick wins — see the priority matrix.
 
 ---
 
@@ -86,10 +86,13 @@ substrate everything below builds on. Kept here as a one-line ledger, not as ope
 | **Control console** — gateway BFF, sealed daemon, hot-reload config, bootstrap runner | ✅ | `packages/gateway`, `packages/console`, `bootstrap.ts` |
 
 ### Carry-over open items from the foundation (still worth doing)
-- ⬜ **Per-lane throttle** *(verified bottleneck — froze the live soak twice)*. `throttle.ts` is still
-  a SINGLE global chain shared across extraction / judge / embedding lanes, so a free judge or
-  embedding call waits behind the rate-limited extraction lane. **Fix:** split into per-lane chains
-  (extraction stays capped at ~40 RPM; healing + retrieval stay responsive). *Effort: med · Impact: HIGH.*
+- ✅ **Per-lane throttle** *(shipped — was the verified bottleneck that froze the live soak twice)*.
+  `throttle.ts` now keeps **three independent promise chains**, one per lane (extraction / embedding /
+  judge), each with its own spacing (`LATTICE_EXTRACTION_MIN_INTERVAL_MS` default 800ms ≈ 75 RPM —
+  NVIDIA-safe; judge/embedding default to the global 350ms). A free judge or embedding call no longer
+  queues behind the rate-limited extraction lane; extraction is bounded architecturally instead of by
+  manual pacing. Per-lane spacing + measured latency/wait/429s surface at `GET /metrics` (`lanes`).
+  Built on the per-lane telemetry below. *Effort: med · Impact: HIGH.*
 - ✅ **429 backoff on failed brain batches** *(already done)* — `markBrainTaskFailureOrRetry`
   (`rag/brain-queue.ts`) sets `next_attempt_at = now + ingestBackoffBaseMs * 2^attempts` and the claim
   query filters `coalesce(t.next_attempt_at,0) <= $now`, so a failing task backs off exponentially.
@@ -407,7 +410,7 @@ feed; the *learning* loops have no surface yet.)
 
 | Feature | Tier | Effort | Impact | Status |
 |---|---|---|---|---|
-| Per-lane throttle (carry-over) | foundation | med | HIGH | ⬜ |
+| Per-lane throttle (carry-over) | foundation | med | HIGH | ✅ |
 | Slack/Teams connector | table stakes | med | critical | 🟡 (Slack ✅) |
 | Wiki connector (Confluence/Notion) | table stakes | med | critical | ⬜ |
 | Email connector (live mailbox) | table stakes | med | critical | ⬜ |

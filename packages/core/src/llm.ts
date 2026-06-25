@@ -61,9 +61,9 @@ export async function withRetry<T>(label: string, op: () => Promise<T>): Promise
     let tCall = 0;
     let waited = 0;
     try {
-      await throttle();
+      await throttle(lane);
       tCall = Date.now();
-      waited = tCall - tQueue; // how long this call sat blocked behind the shared throttle
+      waited = tCall - tQueue; // how long this call sat blocked behind its lane's throttle
       const result = await withTimeout(op(), config.llmTimeoutMs, label);
       recordLaneCall(lane, Date.now() - tCall, waited, false, true);
       return result;

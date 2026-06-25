@@ -185,7 +185,7 @@ export async function callWithRetry<T>(
     let tCall = 0;
     let waited = 0;
     try {
-      await throttle();
+      await throttle("extraction");
       tCall = Date.now();
       waited = tCall - tQueue;
       const result = await fn(clients[clientIdx % n]);

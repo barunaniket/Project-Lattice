@@ -31,6 +31,10 @@ function envBool(name: string, fallback: boolean): boolean {
   return /^(1|true|yes|on)$/i.test(raw.trim());
 }
 
+// Global default request spacing (ms). Kept as the fallback the three PER-LANE intervals inherit when
+// their own env var is unset, so `LATTICE_LLM_MIN_INTERVAL_MS` alone still tunes every lane at once.
+const llmMinInterval = envInt("LATTICE_LLM_MIN_INTERVAL_MS", 350);
+
 const base = {
   // --- Database (Memgraph over the Bolt protocol) ---
   boltUrl: envStr("LATTICE_BOLT_URL", "bolt://localhost:7687"),
@@ -74,9 +78,26 @@ const base = {
   llmMaxRetries: envInt("LATTICE_LLM_MAX_RETRIES", 4),
   llmTimeoutMs: envInt("LATTICE_LLM_TIMEOUT_MS", 60_000),
   llmBackoffBaseMs: envInt("LATTICE_LLM_BACKOFF_BASE_MS", 1_000),
-  // Global minimum spacing between ANY two LLM/embedding requests. Serializes calls to respect
-  // provider rate limits (NVIDIA free tier 429s easily under bursty heal/extraction load).
-  llmMinIntervalMs: envInt("LATTICE_LLM_MIN_INTERVAL_MS", 350),
+  // Global minimum spacing between two requests, used as the per-lane DEFAULT below. Historically this
+  // was ONE shared chain across all lanes, so a free judge/embedding call queued behind the
+  // rate-limited extraction lane (verified: froze the soak twice). The throttle is now split into three
+  // independent per-lane chains (`throttle.ts`) — each lane below has its own spacing.
+  llmMinIntervalMs: llmMinInterval,
+  // --- Per-lane request spacing (ms). The throttle (`throttle.ts`) keeps one independent chain per
+  // lane, so each lane is paced for ITS provider and no lane blocks another. ---
+  // Extraction = NVIDIA (~80 RPM, the ONLY rate-limited lane). 800ms ≈ 75 RPM keeps a single key safely
+  // under the cap; the 2-key failover (extractor.ts) absorbs bursts. NOTE: this is deliberately slower
+  // than the global default — when the lanes shared one chain, extraction was only a FRACTION of total
+  // traffic, so an independent extraction chain at 350ms could burst to ~170 RPM and 429. 800ms bounds
+  // the lane architecturally (the fix for "a 119-task burst caused 50 failovers + 2 DLQs").
+  extractionMinIntervalMs: envInt("LATTICE_EXTRACTION_MIN_INTERVAL_MS", Math.max(llmMinInterval, 800)),
+  // Judge = Ollama/minimax on its OWN endpoint. Its ~6s call latency self-paces it, so spacing only
+  // guards a cloud judge's RPM; defaults to the global so healing stays responsive (no longer stuck
+  // behind extraction). Lower it (toward 0) for a local Ollama with no RPM limit.
+  judgeMinIntervalMs: envInt("LATTICE_JUDGE_MIN_INTERVAL_MS", llmMinInterval),
+  // Embedding = Mistral/Ollama/NVIDIA. embedBatch packs 64 inputs/call so call volume is low; defaults
+  // to the global. Mistral free tier is ~1 req/s — set LATTICE_EMBEDDING_MIN_INTERVAL_MS=1100 there.
+  embeddingMinIntervalMs: envInt("LATTICE_EMBEDDING_MIN_INTERVAL_MS", llmMinInterval),
 
   // --- Loop cadences (ms) ---
   ingestIntervalMs: envInt("LATTICE_INGEST_INTERVAL_MS", 5_000),
