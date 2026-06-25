@@ -13,6 +13,7 @@ import { openai } from "./extractor.js";
 import { config } from "./config.js";
 import { createLogger } from "./logger.js";
 import { sleep, throttle, isRateLimit } from "./throttle.js";
+import { laneFor, recordLaneCall } from "./llm-telemetry.js";
 
 const log = createLogger("llm");
 
@@ -53,12 +54,21 @@ function embedExtras(inputType: "passage" | "query"): Record<string, unknown> {
  * Deterministic backoff (no jitter) keeps it test-friendly.
  */
 export async function withRetry<T>(label: string, op: () => Promise<T>): Promise<T> {
+  const lane = laneFor(label);
   let lastErr: unknown;
   for (let attempt = 0; attempt <= config.llmMaxRetries; attempt++) {
+    const tQueue = Date.now();
+    let tCall = 0;
+    let waited = 0;
     try {
-      await throttle();
-      return await withTimeout(op(), config.llmTimeoutMs, label);
+      await throttle(lane);
+      tCall = Date.now();
+      waited = tCall - tQueue; // how long this call sat blocked behind its lane's throttle
+      const result = await withTimeout(op(), config.llmTimeoutMs, label);
+      recordLaneCall(lane, Date.now() - tCall, waited, false, true);
+      return result;
     } catch (err) {
+      recordLaneCall(lane, tCall ? Date.now() - tCall : 0, waited, isRateLimit(err), false);
       lastErr = err;
       if (attempt < config.llmMaxRetries) {
         // Rate-limit errors get extra backoff so we stop hammering a throttled endpoint.

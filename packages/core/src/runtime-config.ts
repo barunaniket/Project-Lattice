@@ -73,8 +73,11 @@ export const TUNABLES: readonly Knob[] = [
   { key: "retrieveHops", group: "Retrieval", label: "Graph hops", type: "int", tier: "live", min: 1, max: 5, description: "Hops out from seed entities when assembling the subgraph." },
   { key: "retrieveMaxNodes", group: "Retrieval", label: "Max nodes", type: "int", tier: "live", min: 5, max: 500, description: "Hard cap on collected subgraph nodes." },
 
-  // --- LLM throttle (live) ---
-  { key: "llmMinIntervalMs", group: "LLM", label: "Min request spacing", type: "int", tier: "live", min: 0, max: 10_000, description: "Global minimum spacing between any two LLM/embedding calls (ms)." },
+  // --- LLM throttle (live, per lane — independent chains so no lane blocks another) ---
+  { key: "llmMinIntervalMs", group: "LLM", label: "Min request spacing", type: "int", tier: "live", min: 0, max: 10_000, description: "Global default spacing the per-lane intervals inherit when unset (ms)." },
+  { key: "extractionMinIntervalMs", group: "LLM", label: "Extraction spacing", type: "int", tier: "live", min: 0, max: 10_000, description: "NVIDIA extraction lane spacing (ms). ~800 ≈ 75 RPM, safely under the limit." },
+  { key: "judgeMinIntervalMs", group: "LLM", label: "Judge spacing", type: "int", tier: "live", min: 0, max: 10_000, description: "Judge lane (Ollama/minimax) spacing (ms). Self-paced by call latency; lower for local Ollama." },
+  { key: "embeddingMinIntervalMs", group: "LLM", label: "Embedding spacing", type: "int", tier: "live", min: 0, max: 10_000, description: "Embedding lane spacing (ms). Set ~1100 for Mistral free tier (~1 req/s)." },
   { key: "extractionSamples", group: "LLM", label: "Extraction samples", type: "int", tier: "live", min: 1, max: 5, description: "Self-consistency samples per extraction (majority vote)." },
 
   // --- Restart-required (captured once at startup) ---

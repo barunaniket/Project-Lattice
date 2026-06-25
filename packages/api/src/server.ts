@@ -61,6 +61,8 @@ import {
   computeImpact,
   predictImpact,
   whatIf,
+  laneStats,
+  laneIntervals,
   config,
   createLogger,
 } from "@lattice/core";
@@ -569,7 +571,14 @@ export function startApiServer(scheduler: Scheduler): http.Server {
     }
 
     if (req.url === "/metrics") {
-      sendJson(res, 200, { now, loops: heartbeats });
+      // Fold each lane's configured throttle spacing in next to its measured stats, so the dashboard
+      // can show "judge paced at Xms, actually waited Yms" — the per-lane-throttle feedback loop.
+      const stats = laneStats();
+      const intervals = laneIntervals();
+      const lanes = Object.fromEntries(
+        (Object.keys(stats) as Array<keyof typeof stats>).map((k) => [k, { ...stats[k], intervalMs: intervals[k] }])
+      );
+      sendJson(res, 200, { now, loops: heartbeats, lanes });
       return;
     }
 

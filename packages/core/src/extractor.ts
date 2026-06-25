@@ -4,6 +4,7 @@ import { zodToJsonSchema } from "zod-to-json-schema";
 import "dotenv/config";
 import { config } from "./config.js";
 import { throttle, isRateLimit, sleep } from "./throttle.js";
+import { recordLaneCall } from "./llm-telemetry.js";
 import { loadAliases, formatAliasHint } from "./alias.js";
 import { createLogger } from "./logger.js";
 
@@ -180,13 +181,21 @@ export async function callWithRetry<T>(
   const triedKeys = new Set<number>();
   const n = clients.length;
   for (let attempt = 0; attempt <= config.llmMaxRetries; attempt++) {
+    const tQueue = Date.now();
+    let tCall = 0;
+    let waited = 0;
     try {
-      await throttle();
-      return await fn(clients[clientIdx % n]);
+      await throttle("extraction");
+      tCall = Date.now();
+      waited = tCall - tQueue;
+      const result = await fn(clients[clientIdx % n]);
+      recordLaneCall("extraction", Date.now() - tCall, waited, false, true);
+      return result;
     } catch (err) {
       lastErr = err;
-      if (attempt >= config.llmMaxRetries) break;
       const rl = isRateLimit(err);
+      recordLaneCall("extraction", tCall ? Date.now() - tCall : 0, waited, rl, false);
+      if (attempt >= config.llmMaxRetries) break;
       if (rl && n > 1) {
         triedKeys.add(clientIdx % n);
         if (triedKeys.size < n) {
