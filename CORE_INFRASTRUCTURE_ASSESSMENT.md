@@ -16,6 +16,26 @@
 
 ---
 
+## Scorecard (1–10)
+
+> **As of 2026-06-25**, after the healer optimization (timeline single-holder filter + event-driven cardinality-breach engine), three fresh-dataset live runs (Northwind / Meridian / Skyhaul), and a paced 15-minute "no-429" drip run. Honest, dimension by dimension.
+
+| Dimension | Score | Why |
+|---|---|---|
+| **Correctness discipline** | **9** | Every mutation atomic / audited (`:HealEvent`) / reversible / judge-gated / fail-safe. Verified repeatedly; the design is production-quality thinking. |
+| **Self-healing decision quality** | **8.5** | **11/11 heal scenarios correct on a third, fresh dataset, live**; both ownership transfers resolved through the new cardinality-breach engine; 0 reverts across all runs; conservative review queue instead of over-merging. |
+| **Durability / crash safety** | **8** | Snapshots + WAL (SIGKILL-verified), idempotent durable queues, DLQ. The clean run finished with **0 errors / 0 DLQ / 0 reverts**. |
+| **Reasoning layer** | **7.5** | Temporal, decay, calibration, causal/impact, sensemaking all present and active. Knock: the reasoner can amplify an extraction error (at lowest authority, judge-gated, but still noise). |
+| **Control plane / ops** | **6.5** | Sealed daemon + gateway BFF + hot-reload config = genuinely good design. Still single-node, single-operator, password-auth, prototype code. |
+| **Rate-limit handling / throughput** | **6** | A *paced drip* hit ~0 429s (2 transient, absorbed) — but only by **manual pacing**. The single global throttle still can't bound the NVIDIA lane architecturally, so naive bulk load still saturates (a 119-task burst caused 50 failovers + 2 DLQs). |
+| **Observability** | **6** | `/heal/stats` + `/metrics` loop heartbeats are good. **No per-lane LLM telemetry** (calls / latency / 429s / cost) — you can't yet measure the thing you most need to optimize. |
+| **Agent layer robustness** | **6** | Produces real brain-grounded artifacts with a working self-repair loop. Knock: single-key, no-retry runtime fragility (mitigated only by an external probe-and-route wrapper, not in the runtime) + an over-conservative SQL safety judge that false-rejects plain aggregates. |
+| **Scale** | **5** | Still unproven. Largest run ~75 nodes; O(n²) candidate-gen + full scans are *structurally* improved (dirty-set scoping) but untested at 10⁴–10⁶. |
+
+**Composite: ~7/10 as whole infrastructure.** The differentiated core (self-healing + correctness + durability) is an **8.5–9**; it's dragged to ~7 by the rented-lane throughput ceiling, thin observability, unproven scale, and agent fragility. The encouraging part: the **8.5–9 is the hard, novel part that already works**, and every item holding the number down is finite, well-understood engineering (per-lane throttle, telemetry, scale proof, agent failover) — not a flaw in the idea.
+
+---
+
 ## What's genuinely solid (the design is real)
 
 - **Correctness discipline.** Every graph mutation is atomic, audited (`:HealEvent`), reversible (`revertHeal`), judge-gated, and fail-safe. Provenance + bitemporal edges (`valid_from`/`valid_to`/`doc_ts`) + best-source-wins are properly modeled. Verified live. As a *design*, this is production-quality thinking.

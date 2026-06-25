@@ -40,6 +40,30 @@ on judge error we **fail safe** (no mutation, no memo).
 
 ---
 
+## Quick wins — the easy parts (start here)
+
+Low / low-med effort items collected from across this roadmap (and three things the live runs just
+surfaced). High value-to-effort; good for knocking out before the big rocks. Each links to its full
+entry below.
+
+| Quick win | Effort | Why it's worth it | Where |
+|---|---|---|---|
+| **Sargable status filter** | trivial | `coalesce(n.status,'active')='active'` defeats the `:LatticeNode(status)` index on the hottest reads. Rewrite to `WHERE n.status='active'`. | `graph-view.ts`, `impact.ts` |
+| **Embed-before-lock** *(live-run finding)* | low | The Mistral embed network call runs **inside `graphMutationLock`**, blocking all healers for its latency. Compute vectors before taking the lock. | `database.ts reconcileAndCommitGraph` (lock at `ingest.ts:314`, `brain-drain.ts:39`) |
+| **Agent 2-key failover + retry** *(live-run finding)* | low | Agents use a single NVIDIA key with no retry → hard-fail on 429. Give the runtime the probe-and-route / 2-key awareness the extractor already has. (Worked as an external wrapper in the Skyhaul run.) | `agents/.../runtime/llm.ts` |
+| **Loosen the SQL safety judge** *(live-run finding)* | low | The layer-3 judge false-rejected a plain `SELECT COUNT(*)` **twice** across runs. Sharpen the prompt or add a cheap static allowlist for COUNT/SUM-style read-only aggregates. | `agents/.../sql/sql-judge.ts` |
+| **Multi-hop round-trip collapse** | low-med | `graphContextMultiHop` does ~4 sequential Cypher round-trips per `/ask`; collapse to a variable-length query. | `rag/retrieve.ts` |
+| **D5 — Contradiction awareness** | low | *Surface* unresolved conflicts ("Eng says REST, Platform says gRPC") instead of only resolving them. Cheap once a `CONTRADICTS` link exists. High impact. | [§D5](#d5-contradiction-awareness-not-just-resolution--open), §2.2 |
+| **D6 — Knowledge-gap reports** | low | Productize the existing `risk_unowned` detector into weekly "what should we know that we don't" reports to team leads. Strong adoption driver. | [§D6](#d6-knowledge-gap-detection--partial) |
+| **D7 — Self-improvement visibility** | low | Surface the already-running learning loops ("this week the brain learned 12 aliases, revert rate dropped 8%→3%"). Builds trust cheaply. | [§D7](#d7-self-improvement-visibility--partial-loops-run-not-user-facing) |
+| **Per-lane telemetry** *(prereq for efficiency work)* | low | Add per-lane LLM counters (calls / latency / 429s / cost) to `/metrics`. You can't optimize the throttle/judge spend without it. Feeds [§T5](#t5-administration--operations-dashboard--partial-health--metrics--config-console-). | `api/.../server.ts`, `throttle.ts`, `llm.ts` |
+
+> The genuinely *hard* but high-impact items remain separate: **per-lane throttle** (med, the throughput
+> ceiling), **permissions** (high, sales blocker), and **the executable-procedures executor** (high, the
+> moat). Those are not quick wins — see the priority matrix.
+
+---
+
 ## 0. Foundation — what already shipped
 
 These were the prior roadmap's line items. They are **done and verified in code** — they are now the
@@ -66,8 +90,9 @@ substrate everything below builds on. Kept here as a one-line ledger, not as ope
   a SINGLE global chain shared across extraction / judge / embedding lanes, so a free judge or
   embedding call waits behind the rate-limited extraction lane. **Fix:** split into per-lane chains
   (extraction stays capped at ~40 RPM; healing + retrieval stay responsive). *Effort: med · Impact: HIGH.*
-- ⬜ **429 backoff on failed brain batches** — `:BrainTask` re-queues with no `next_attempt_at`, so the
-  loop can re-claim a failing batch every tick. Add the exponential backoff the ingest-doc path already has.
+- ✅ **429 backoff on failed brain batches** *(already done)* — `markBrainTaskFailureOrRetry`
+  (`rag/brain-queue.ts`) sets `next_attempt_at = now + ingestBackoffBaseMs * 2^attempts` and the claim
+  query filters `coalesce(t.next_attempt_at,0) <= $now`, so a failing task backs off exponentially.
 - ⬜ **Sargable rewrite** — a couple of `coalesce(n.status,'active')='active'` filters defeat the status
   index; rewrite to `WHERE n.status='active'`.
 - ⬜ **Multi-hop retrieval round-trips** — `graphContextMultiHop` does ~4 sequential Cypher round-trips; collapsible.
