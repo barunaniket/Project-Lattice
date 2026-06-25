@@ -16,8 +16,9 @@ import { createHash } from "node:crypto";
 import { withSession } from "../db.js";
 import { graphMutationLock } from "../lock.js";
 import { config } from "../config.js";
-import { judgeSupersession } from "../llm.js";
+import { judgeSupersession, type JudgeVerdict } from "../llm.js";
 import { recordHeal, loadRevertedRefs, TimelineBefore } from "../heal-audit.js";
+import { loadOpenBreaches, closeBreach, activeHoldersInto } from "../cardinality.js";
 import { markNodesDirty } from "./heal-scope.js";
 import { fullHealContext, confirmedJudge, type HealContext } from "./heal-context.js";
 import { createLogger } from "../logger.js";
@@ -60,6 +61,25 @@ function coexistKey(c: Candidate): string {
  *     "Anna owns the car", later "Ben owns the car"). The older source's edge is the retire target.
  * Both are only CANDIDATES; judgeSupersession confirms SUPERSEDES vs COEXISTS before any retirement.
  */
+
+/**
+ * Relation types that are SINGLE-HOLDER on the TARGET side — a given target should have at most one
+ * active source of this type (a system has one responsible owner). Only these generate "source"
+ * (same-target / different-source) supersession candidates, i.e. ownership transfers.
+ *
+ * WHY this filter exists: without it, the source pattern treats EVERY pair of edges into a shared
+ * target as a possible takeover. On a hub node (e.g. an EHR that ~everything DEPENDS_ON), that is a
+ * combinatorial flood of pairs that are ALL legitimately COEXIST (many dependents, many triggers) —
+ * which drowns the judge budget and starves the one genuine ownership transfer for many cycles.
+ * Multi-valued-into-a-target types (DEPENDS_ON, TRIGGERS, HAS_RULE, IS_SUBCOMPONENT_OF — a parent has
+ * many children) must NEVER be source-pattern candidates; a second one is normal, not a takeover.
+ *
+ * This is the cheap, hardcoded version of a per-(target_type, edge_type) cardinality constraint;
+ * the judge still confirms (a legit primary+backup owner -> COEXISTS), so this only controls which
+ * pairs reach the judge, never the verdict. (Future: graduate to data-driven :CardinalityConstraint.)
+ */
+const SINGLE_HOLDER_TARGET_TYPES = ["RESPONSIBLE_FOR"];
+
 async function detect(scope?: Set<string> | null): Promise<Candidate[]> {
   // Push the dirty-scope into Cypher (instead of a JS post-filter) so a settled graph isn't scanned
   // end to end every cycle — Memgraph starts from the scoped node ids via the id index.
@@ -91,6 +111,7 @@ async function detect(scope?: Set<string> | null): Promise<Candidate[]> {
       MATCH (src1:LatticeNode)-[r1:CONNECTION]->(dest:LatticeNode),
             (src2:LatticeNode)-[r2:CONNECTION]->(dest)
       WHERE r1.type = r2.type
+        AND r1.type IN $singleHolder
         AND r1.valid_to = $inf AND r2.valid_to = $inf
         AND coalesce(r1.inferred, false) = false AND coalesce(r2.inferred, false) = false
         AND r1.doc_ts < r2.doc_ts
@@ -102,7 +123,7 @@ async function detect(scope?: Set<string> | null): Promise<Candidate[]> {
              r1.source_authority AS olderAuthority, r2.source_authority AS newerAuthority,
              r2.valid_from AS newValidFrom
       `,
-      { inf: config.validToInfinity, scope: scopeArr }
+      { inf: config.validToInfinity, scope: scopeArr, singleHolder: SINGLE_HOLDER_TARGET_TYPES }
     );
 
     const map = (pattern: "target" | "source") => (r: any): Candidate => ({
@@ -146,7 +167,7 @@ async function saveCoexistMemo(key: string): Promise<void> {
 }
 
 /** Atomically retire one stale edge + write its audit record. Returns true if it acted. */
-async function retire(c: Candidate): Promise<boolean> {
+async function retire(c: Candidate, reasoning: JudgeVerdict): Promise<boolean> {
   return graphMutationLock.runExclusive(() =>
     withSession((session) =>
       session.executeWrite(async (tx) => {
@@ -172,11 +193,14 @@ async function retire(c: Candidate): Promise<boolean> {
           document_date: c.olderDate ?? "",
           prevValidTo: config.validToInfinity,
         };
-        await recordHeal(tx, "timeline", `${c.retireSource}-[${c.retireType}]->${c.retireTarget}`, before, {
-          newValidTo: c.newValidFrom,
-          pattern: c.pattern,
-          supersededBy: c.newerLabel,
-        });
+        await recordHeal(
+          tx,
+          "timeline",
+          `${c.retireSource}-[${c.retireType}]->${c.retireTarget}`,
+          before,
+          { newValidTo: c.newValidFrom, pattern: c.pattern, supersededBy: c.newerLabel },
+          reasoning
+        );
         log.info("retired superseded edge (LLM-confirmed)", {
           pattern: c.pattern,
           source: c.retireSource,
@@ -231,9 +255,10 @@ export async function runTimelineHealer(ctx?: HealContext): Promise<number> {
 
     let supersedes: boolean;
     let calls: number;
+    let trace: JudgeVerdict;
     try {
       // Retiring a high-authority fact is high-stakes — escalate to a majority vote.
-      ({ verdict: supersedes, calls } = await confirmedJudge(
+      ({ verdict: supersedes, calls, trace } = await confirmedJudge(
         () =>
           judgeSupersession({
             sourceLabel: c.subjectLabel,
@@ -263,7 +288,7 @@ export async function runTimelineHealer(ctx?: HealContext): Promise<number> {
       continue;
     }
 
-    if (await retire(c)) {
+    if (await retire(c, trace)) {
       retiredKeys.add(edgeKey);
       healed += 1;
     }
@@ -272,5 +297,96 @@ export async function runTimelineHealer(ctx?: HealContext): Promise<number> {
   cx.report.judgeCalls = judgeCalls;
   cx.report.mutations = healed;
   if (judgeCalls > 0) log.info("timeline pass complete", { candidates: candidates.length, judgeCalls, healed });
+  return healed;
+}
+
+/**
+ * Resolve open cardinality breaches (event-driven ownership-transfer detection — see `cardinality.ts`).
+ * Runs FIRST in the heal cycle, UNCONDITIONALLY: a breach is a hard structural signal raised at commit
+ * time, so it must bypass the dirty-scope/idle heuristics that govern the periodic scan (those can
+ * defer a genuine transfer for many cycles on a hub node). Reuses the SAME supersession judge + atomic
+ * retire as the periodic pass, so the detect -> judge -> mutate discipline is identical; only the
+ * DETECTION is different (a count at commit vs a hub-wide pair scan).
+ */
+export async function resolveCardinalityBreaches(): Promise<number> {
+  if (!config.cardinalityEnabled) return 0;
+  const breaches = await loadOpenBreaches(config.cardinalityBudgetPerCycle);
+  if (breaches.length === 0) return 0;
+
+  const coexistMemo = await loadCoexistMemo();
+  const revertedRefs = await loadRevertedRefs();
+  let healed = 0;
+
+  for (const breach of breaches) {
+    const holders = await activeHoldersInto(breach.targetId, breach.edgeType); // oldest first
+    if (holders.length <= breach.maxActive) {
+      await closeBreach(breach.key, "resolved");
+      continue;
+    }
+    // The newest holder is the presumed current one; judge each older holder against it.
+    const newest = holders[holders.length - 1];
+    for (let i = 0; i < holders.length - 1; i++) {
+      const older = holders[i];
+      const c: Candidate = {
+        retireSource: older.srcId,
+        retireType: breach.edgeType,
+        retireTarget: breach.targetId,
+        newValidFrom: newest.validFrom,
+        pattern: "source",
+        subjectLabel: newest.destLabel,
+        type: breach.edgeType,
+        olderLabel: older.srcLabel,
+        olderDesc: older.desc,
+        olderDate: older.date,
+        newerLabel: newest.srcLabel,
+        newerDesc: newest.desc,
+        newerDate: newest.date,
+        olderAuthority: older.authority,
+        newerAuthority: newest.authority,
+      };
+      const auditRef = `${c.retireSource}-[${c.retireType}]->${c.retireTarget}`;
+      if (revertedRefs.has(auditRef)) continue;
+      const memo = coexistKey(c);
+      if (coexistMemo.has(memo)) continue;
+
+      let supersedes: boolean;
+      let trace: JudgeVerdict;
+      try {
+        ({ verdict: supersedes, trace } = await confirmedJudge(
+          () =>
+            judgeSupersession({
+              sourceLabel: c.subjectLabel,
+              type: c.type,
+              olderTargetLabel: c.olderLabel,
+              olderDesc: c.olderDesc,
+              olderDate: c.olderDate,
+              newerTargetLabel: c.newerLabel,
+              newerDesc: c.newerDesc,
+              newerDate: c.newerDate,
+              olderAuthority: c.olderAuthority,
+              newerAuthority: c.newerAuthority,
+            }),
+          Math.max(c.olderAuthority ?? 0, c.newerAuthority ?? 0) >= 0.8,
+          config.healEscalateSamples
+        ));
+      } catch (err) {
+        log.warn("breach supersession judge failed; leaving holders active", { err: (err as Error).message });
+        continue;
+      }
+
+      if (supersedes) {
+        if (await retire(c, trace)) healed += 1;
+      } else {
+        await saveCoexistMemo(memo);
+        coexistMemo.add(memo);
+      }
+    }
+    // Close the breach: 'resolved' if back within the limit, else 'coexist' (the remaining holders were
+    // judged to legitimately co-hold — don't keep reprocessing them; a future commit re-opens if needed).
+    const remaining = await activeHoldersInto(breach.targetId, breach.edgeType);
+    await closeBreach(breach.key, remaining.length <= breach.maxActive ? "resolved" : "coexist");
+  }
+
+  if (healed > 0) log.info("cardinality breaches resolved", { healed, breaches: breaches.length });
   return healed;
 }

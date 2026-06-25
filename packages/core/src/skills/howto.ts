@@ -10,11 +10,16 @@
 import { listProcedures } from "./procedure.js";
 import { retrieve, type RetrievalResult } from "../rag/retrieve.js";
 import { chatComplete } from "../llm.js";
+import { calibratedConfidence, conformalThresholdFor } from "../calibration.js";
 
 export interface HowToResult {
   found: boolean;
   answer: string;
   procedures: string[];
+  /** Confirmed procedures held back because their calibrated confidence was below the conformal gate. */
+  deferred?: string[];
+  /** The conformal act-vs-defer threshold that was applied. */
+  actThreshold?: number;
 }
 
 const SYSTEM =
@@ -37,9 +42,26 @@ function factsBlock(r: RetrievalResult): string {
 
 /** Answer "how do I do X here?" by matching a confirmed procedure and resolving it against the graph. */
 export async function answerHowTo(question: string): Promise<HowToResult> {
-  const procs = await listProcedures("confirmed");
-  if (procs.length === 0) {
+  const all = await listProcedures("confirmed");
+  if (all.length === 0) {
     return { found: false, answer: "No confirmed procedure covers that yet — mine and confirm one first.", procedures: [] };
+  }
+
+  // Confident-execution-or-defer: only ACT on procedures whose CALIBRATED confidence clears the conformal
+  // threshold (the cutoff whose empirical error <= target). Below it, defer to a human rather than guess.
+  const actThreshold = conformalThresholdFor();
+  const procs = all.filter((p) => calibratedConfidence(p.confidence) >= actThreshold);
+  const deferred = all.filter((p) => calibratedConfidence(p.confidence) < actThreshold).map((p) => p.name);
+  if (procs.length === 0) {
+    return {
+      found: false,
+      answer:
+        `A matching procedure exists, but its confidence is below the action threshold ` +
+        `(${actThreshold.toFixed(2)}). Confirm with a human before acting: ${deferred.join(", ")}.`,
+      procedures: all.map((p) => p.name),
+      deferred,
+      actThreshold,
+    };
   }
 
   const procList = procs
@@ -53,5 +75,11 @@ export async function answerHowTo(question: string): Promise<HowToResult> {
     { temperature: 0.2, maxTokens: 400 }
   );
 
-  return { found: true, answer: answer || "(could not generate an answer)", procedures: procs.map((p) => p.name) };
+  return {
+    found: true,
+    answer: answer || "(could not generate an answer)",
+    procedures: procs.map((p) => p.name),
+    deferred: deferred.length ? deferred : undefined,
+    actThreshold,
+  };
 }

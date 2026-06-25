@@ -20,6 +20,10 @@ import { refreshPromotedKeywords } from "./rag/learned-keywords.js";
 import { runPatternAudit } from "./healers/auditor.js";
 import { runAgentMemoryPromotion } from "./agent-promotion.js";
 import { runSkillMining } from "./skills/mine.js";
+import { runDecayStats, ensureDecayCache } from "./temporal.js";
+import { runCalibrationUpdate, ensureCalibrationCache } from "./calibration.js";
+import { ensureCardinalityCache } from "./cardinality.js";
+import { runCausalAnalysis } from "./healers/causal.js";
 import { config } from "./config.js";
 import { loadRuntimeConfig } from "./runtime-config.js";
 import { createLogger } from "./logger.js";
@@ -37,6 +41,9 @@ export async function startDaemon(): Promise<Scheduler> {
   await ensureCollection(); // RAG vector store (no-op/disabled if Qdrant is down)
   await ensureCommunities(); // community-summaries collection for global sensemaking
   await refreshPromotedKeywords(); // warm the self-grown importance-keyword cache
+  await ensureDecayCache(); // warm the knowledge-decay half-life cache (per-type recency)
+  await ensureCalibrationCache(); // warm the empirical confidence-calibration curve
+  await ensureCardinalityCache(); // warm + seed the single-holder cardinality constraints
   await recoverInFlight(); // re-queue anything stuck 'processing' from a previous crash
   await recoverBrainTasks(); // re-queue async brain tasks stuck from a previous crash
 
@@ -60,6 +67,12 @@ export async function startDaemon(): Promise<Scheduler> {
   scheduler.startLoop("promotion", () => config.agentPromotionIntervalMs, async () => ({ items: await runAgentMemoryPromotion() }));
   // Skills mining: low-cadence read-only sweep proposing decision-rule procedures for confirm.
   scheduler.startLoop("skills", () => config.skillsMiningIntervalMs, async () => ({ items: await runSkillMining() }));
+  // Knowledge-decay stats: low-cadence pass measuring per-type fact lifespans (feeds confidence recency).
+  scheduler.startLoop("decay", () => config.decayStatIntervalMs, async () => ({ items: await runDecayStats() }));
+  // Calibration: ingest ground-truth outcomes (reverts/settled heals) and refresh the confidence curve.
+  scheduler.startLoop("calibration", () => config.calibrationIntervalMs, async () => ({ items: await runCalibrationUpdate() }));
+  // Causal analysis: derive a causal subgraph (intervention -> downstream change), judge-gated, lowest authority.
+  scheduler.startLoop("causal", () => config.causalIntervalMs, async () => ({ items: await runCausalAnalysis() }));
 
   log.info("daemon loops running");
   return scheduler;

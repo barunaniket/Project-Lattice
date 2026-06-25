@@ -3,9 +3,12 @@ import { withSession, initSchema, closeDriver } from "../src/db.js";
 import { runTimelineHealer } from "../src/healers/timeline.js";
 import { runIntegrityHealer } from "../src/healers/integrity.js";
 import { mergeNodes } from "../src/healers/dedup.js";
-import { revertHeal } from "../src/heal-audit.js";
+import { revertHeal, recordHeal, getHealEvent, getHealsForEdge } from "../src/heal-audit.js";
 import { reconcileAndCommitGraph } from "../src/database.js";
 import { provenanceFor } from "../src/provenance.js";
+import { reconstructTimeline, runDecayStats, loadDecayStats } from "../src/temporal.js";
+import { runCausalAnalysis } from "../src/healers/causal.js";
+import { computeImpact } from "../src/impact.js";
 
 /**
  * DB-backed tests. Gated behind LATTICE_RUN_DB_TESTS=1 (needs a live throwaway Memgraph).
@@ -22,6 +25,9 @@ async function cleanup(): Promise<void> {
   await withSession((s) => s.run(`MATCH (n:LatticeNode) WHERE n.id STARTS WITH 'test_' DETACH DELETE n`));
   await withSession((s) => s.run(`MATCH (e:HealEvent) WHERE e.target_ref CONTAINS 'test_' DELETE e`));
   await withSession((s) => s.run(`MATCH (p:CoexistPair) DELETE p`));
+  await withSession((s) => s.run(`MATCH (d:DecayStat) WHERE d.key STARTS WITH 'TEST_' DELETE d`));
+  await withSession((s) => s.run(`MATCH (p:NonCausalPair) WHERE p.key CONTAINS 'test_' DELETE p`));
+  await withSession((s) => s.run(`MATCH (pr:Procedure) WHERE pr.name STARTS WITH 'test_' DETACH DELETE pr`));
 }
 
 describe.skipIf(!runDb)("healers (integration)", () => {
@@ -58,6 +64,37 @@ describe.skipIf(!runDb)("healers (integration)", () => {
       s.run(`MATCH (:LatticeNode { id:'test_src' })-[r:CONNECTION]->() RETURN r.valid_to AS validTo`)
     );
     expect(both.records.every((r) => r.get("validTo") === "Infinity")).toBe(true);
+  });
+
+  it("recordHeal persists the judge argument trace; getHealEvent + getHealsForEdge return it", async () => {
+    const trace = {
+      verdict: true,
+      confidence: 0.83,
+      reasoning: "the newer message reassigns ownership to Sam",
+      alternatives: ["the two could coexist as co-owners"],
+    };
+    let id = "";
+    await withSession((s) =>
+      s.executeWrite(async (tx) => {
+        id = await recordHeal(
+          tx,
+          "timeline",
+          "test_exp_src-[RESPONSIBLE_FOR]->test_exp_tgt",
+          { source: "test_exp_src" },
+          { supersededBy: "Sam" },
+          trace
+        );
+      })
+    );
+
+    const ev = await getHealEvent(id);
+    expect(ev?.reasoning?.confidence).toBeCloseTo(0.83, 5);
+    expect(ev?.reasoning?.reasoning).toContain("ownership");
+    expect(ev?.reasoning?.alternatives).toHaveLength(1);
+
+    // Look-up by edge (matches both target_ref shapes) — what /ask?explain=true uses.
+    const byEdge = await getHealsForEdge("test_exp_src", "RESPONSIBLE_FOR", "test_exp_tgt", 1);
+    expect(byEdge[0]?.reasoning?.verdict).toBe(true);
   });
 
   it("revertHeal re-opens a retired edge (timeline revert path, no LLM)", async () => {
@@ -207,5 +244,103 @@ describe.skipIf(!runDb)("healers (integration)", () => {
     // comms only -> stays 0.4.
     expect(comms.get("sc")).toBe("comms");
     expect(Number(comms.get("sa"))).toBeCloseTo(0.4);
+  });
+
+  it("reconstructTimeline returns the chronological asserted+retired events for an entity", async () => {
+    // Billing owned by Priya (Jan), then retired and reassigned to Sam (March).
+    await withSession((s) =>
+      s.run(`
+        MERGE (b:LatticeNode { id:'test_billing' }) SET b.type='System', b.label='Billing', b.status='active', b.created_at=1
+        MERGE (p:LatticeNode { id:'test_priya' })   SET p.type='Person', p.label='Priya', p.status='active', p.created_at=1
+        MERGE (sa:LatticeNode { id:'test_sam' })     SET sa.type='Person', sa.label='Sam', sa.status='active', sa.created_at=1
+        MERGE (p)-[r1:CONNECTION { type:'RESPONSIBLE_FOR' }]->(b)
+          SET r1.valid_from='2026-01-01', r1.valid_to='2026-03-01', r1.document_date='2026-01-01'
+        MERGE (sa)-[r2:CONNECTION { type:'RESPONSIBLE_FOR' }]->(b)
+          SET r2.valid_from='2026-03-01', r2.valid_to='Infinity', r2.document_date='2026-03-01'
+      `)
+    );
+
+    const t = await reconstructTimeline("test_billing");
+    // Events: Priya asserted (Jan), Priya retired (Mar), Sam asserted (Mar) — chronological.
+    expect(t.events.length).toBeGreaterThanOrEqual(3);
+    expect(t.events[0]).toMatchObject({ date: "2026-01-01", kind: "asserted", source: "test_priya" });
+    const samCurrent = t.events.find((e) => e.source === "test_sam" && e.kind === "asserted");
+    expect(samCurrent?.current).toBe(true);
+    const priyaRetired = t.events.find((e) => e.source === "test_priya" && e.kind === "retired");
+    expect(priyaRetired?.date).toBe("2026-03-01");
+  });
+
+  it("runDecayStats computes a median lifespan per (type, source class) from retired edges", async () => {
+    // Three retired RESPONSIBLE_FOR/comms edges with 10/20/30-day lifespans -> median 20.
+    await withSession((s) =>
+      s.run(`
+        UNWIND [['2026-01-01','2026-01-11'],['2026-01-01','2026-01-21'],['2026-01-01','2026-01-31']] AS span
+        CREATE (a:LatticeNode { id: 'test_decay_a_' + span[1] })
+        CREATE (b:LatticeNode { id: 'test_decay_b_' + span[1] })
+        CREATE (a)-[r:CONNECTION { type:'TEST_DECAY' }]->(b)
+        SET r.valid_from=span[0], r.valid_to=span[1], r.source_class='comms'
+      `)
+    );
+    await runDecayStats();
+    const stats = await loadDecayStats();
+    const row = stats.find((x) => x.type === "TEST_DECAY" && x.sourceClass === "comms");
+    expect(row).toBeDefined();
+    expect(row?.medianDays).toBeCloseTo(20, 0);
+    // cleanup the bespoke decay nodes/edges
+    await withSession((s) => s.run(`MATCH (n:LatticeNode) WHERE n.id STARTS WITH 'test_decay_' DETACH DELETE n`));
+    await withSession((s) => s.run(`MATCH (d:DecayStat { key:'TEST_DECAY|comms' }) DELETE d`));
+  });
+
+  it("causal healer FAILS SAFE: asserts no :CAUSES link when the causal judge is unreachable", async () => {
+    // An intervention on X, a downstream dependent Y (Y DEPENDS_ON X), and a later change on Y in-window.
+    await withSession((s) =>
+      s.run(
+        `
+        MERGE (actor:LatticeNode { id:'test_cz_actor' }) SET actor.type='Person', actor.label='Lead', actor.status='active', actor.created_at=1
+        MERGE (x:LatticeNode { id:'test_cz_x' }) SET x.type='System', x.label='Billing', x.status='active', x.created_at=1
+        MERGE (y:LatticeNode { id:'test_cz_y' }) SET y.type='System', y.label='Checkout', y.status='active', y.created_at=1
+        MERGE (w:LatticeNode { id:'test_cz_w' }) SET w.type='Process', w.label='Refund Flow', w.status='active', w.created_at=1
+        MERGE (actor)-[iv:CONNECTION { type:'INTERVENTION' }]->(x)
+          SET iv.valid_to='Infinity', iv.document_date='2026-02-01', iv.doc_ts=$ivTs, iv.description='migrated billing to Stripe'
+        MERGE (y)-[dep:CONNECTION { type:'DEPENDS_ON' }]->(x)
+          SET dep.valid_to='Infinity', dep.document_date='2026-01-01', dep.doc_ts=$depTs
+        MERGE (y)-[chg:CONNECTION { type:'TRIGGERS' }]->(w)
+          SET chg.valid_to='Infinity', chg.document_date='2026-02-10', chg.doc_ts=$chgTs, chg.description='new refund step'
+        `,
+        { ivTs: ms("2026-02-01"), depTs: ms("2026-01-01"), chgTs: ms("2026-02-10") }
+      )
+    );
+
+    const linked = await runCausalAnalysis();
+    expect(linked).toBe(0); // judge unreachable -> never asserts a causal link (safety)
+    const causes = await withSession((s) => s.run(`MATCH (:LatticeNode { id:'test_cz_x' })-[r:CAUSES]->() RETURN count(r) AS n`));
+    expect(Number(causes.records[0].get("n"))).toBe(0);
+  });
+
+  it("computeImpact returns the blast radius: dependents, owners, and referencing procedures", async () => {
+    await withSession((s) =>
+      s.run(`
+        MERGE (x:LatticeNode { id:'test_im_x' }) SET x.type='System', x.label='LegacyAuth', x.status='active', x.created_at=1
+        MERGE (y:LatticeNode { id:'test_im_y' }) SET y.type='System', y.label='Gateway', y.status='active', y.created_at=1
+        MERGE (z:LatticeNode { id:'test_im_z' }) SET z.type='System', z.label='Portal', z.status='active', z.created_at=1
+        MERGE (p:LatticeNode { id:'test_im_owner' }) SET p.type='Person', p.label='Dana', p.status='active', p.created_at=1
+        MERGE (y)-[d1:CONNECTION { type:'DEPENDS_ON' }]->(x) SET d1.valid_to='Infinity'
+        MERGE (z)-[d2:CONNECTION { type:'DEPENDS_ON' }]->(y) SET d2.valid_to='Infinity'
+        MERGE (p)-[o:CONNECTION { type:'RESPONSIBLE_FOR' }]->(x) SET o.valid_to='Infinity'
+        MERGE (pr:Procedure { name:'test_auth_rotation' })
+          SET pr.status='confirmed', pr.trigger='when rotating LegacyAuth keys', pr.steps=['notify Dana'], pr.escalation='', pr.confidence=0.9
+      `)
+    );
+
+    const impact = await computeImpact("test_im_x");
+    expect(impact.label).toBe("LegacyAuth");
+    // Gateway (1 hop) and Portal (2 hops, via Gateway) both depend on LegacyAuth transitively.
+    const depIds = impact.dependents.map((d) => d.id);
+    expect(depIds).toContain("test_im_y");
+    expect(depIds).toContain("test_im_z");
+    // Owner of the entity is in the blast radius.
+    expect(impact.owners.map((o) => o.id)).toContain("test_im_owner");
+    // The confirmed procedure that mentions "LegacyAuth" is surfaced.
+    expect(impact.procedures.map((p) => p.name)).toContain("test_auth_rotation");
   });
 });

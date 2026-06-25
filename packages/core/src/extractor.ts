@@ -19,6 +19,7 @@ export const ALLOWED_EDGE_TYPES = z.enum([
   "DEPENDS_ON",
   "OVERRIDES",
   "IS_SUBCOMPONENT_OF",
+  "INTERVENTION",
 ]);
 
 export const NodeSchema = z.object({
@@ -121,6 +122,11 @@ CRITICAL EDGE TYPE SEMANTICS — pick the NARROWEST type that the text actually 
 - HAS_RULE:        a Policy or System is governed by a Condition / rule.
 - OVERRIDES:       a Policy or Action supersedes another Policy or Action.
 - IS_SUBCOMPONENT_OF: a System/Process is a part of a larger System/Process.
+- INTERVENTION:    a DELIBERATE change/decision made TO a System/Process/Policy — a migration, decommission,
+                   reorg, config change, rollout, or policy change. (Person|Process -> System|Process|Policy)
+                   Use ONLY when the text states an intentional action that CHANGES the target, and put the
+                   WHY + the expected outcome in the description (e.g. "migrated billing to Stripe to cut fees").
+                   Use sparingly — this is for explicit change events, not ordinary ownership or dependency.
 
 CRITICAL: OWNERSHIP TRANSFERS ARE NOT PERSON-TO-PERSON EDGES.
 When the text says one person hands off / transfers / takes over a system or process FROM another

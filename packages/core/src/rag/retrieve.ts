@@ -8,11 +8,18 @@
 
 import { search, SearchHit } from "./vectorstore.js";
 import { withSession } from "../db.js";
-import { computeConfidence } from "../confidence.js";
+import { computeConfidence, computeConfidenceBreakdown } from "../confidence.js";
 import { config } from "../config.js";
 import { createLogger } from "../logger.js";
 
 const log = createLogger("rag:retrieve");
+
+const DAY_MS = 24 * 60 * 60_000;
+function ageDaysOf(documentDate: string | null): number | null {
+  if (!documentDate) return null;
+  const t = Date.parse(documentDate);
+  return Number.isFinite(t) ? Math.max(0, (Date.now() - t) / DAY_MS) : null;
+}
 
 export interface ContextEntity {
   id: string;
@@ -60,7 +67,8 @@ export interface RetrievalResult {
 async function graphContextMultiHop(
   seedIds: string[],
   hops: number,
-  maxNodes: number
+  maxNodes: number,
+  at: string | null = null
 ): Promise<{ entities: ContextEntity[]; relationships: ContextEdge[] }> {
   if (seedIds.length === 0) return { entities: [], relationships: [] };
 
@@ -118,17 +126,21 @@ async function graphContextMultiHop(
       };
     });
 
-    // Induced subgraph: edges whose BOTH endpoints are in the collected set.
+    // Induced subgraph: edges whose BOTH endpoints are in the collected set. When `at` is given, keep
+    // only edges that were VALID at that instant (valid_from <= at < valid_to) — a point-in-time view.
+    // "Infinity" sorts after any YYYY-MM-DD string, so the string comparison is correct for live edges.
     const edgesRes = await session.run(
       `
       MATCH (a:LatticeNode)-[r:CONNECTION]->(b:LatticeNode)
       WHERE a.id IN $ids AND b.id IN $ids
+        AND ($at IS NULL OR (coalesce(r.valid_from, '') <= $at AND $at < r.valid_to))
       RETURN a.id AS source, b.id AS target, r.type AS type, r.description AS description,
-             r.valid_to AS validTo, r.source_authority AS authority,
+             r.valid_to AS validTo, r.source_authority AS authority, r.source_class AS sourceClass,
+             r.document_date AS documentDate,
              coalesce(r.corroboration, 0) AS corroboration,
              coalesce(r.inferred, false) AS inferred, r.inference_type AS inferenceType
       `,
-      { ids }
+      { ids, at }
     );
     const relationships: ContextEdge[] = [];
     const seenEdge = new Set<string>();
@@ -141,14 +153,23 @@ async function graphContextMultiHop(
       seenEdge.add(key);
       const authority = rec.get("authority") != null ? Number(rec.get("authority")) : null;
       const corroboration = Number(rec.get("corroboration") ?? 0);
+      const sourceClass = rec.get("sourceClass") ?? null;
+      const bd = computeConfidenceBreakdown({
+        sourceAuthority: authority,
+        corroboration,
+        type,
+        sourceClass,
+        ageDays: ageDaysOf(rec.get("documentDate") ?? null),
+      });
       relationships.push({
         source,
         target,
         type,
         description: rec.get("description") ?? null,
-        active: rec.get("validTo") === config.validToInfinity,
+        // In a point-in-time view every returned edge was valid at `at`, so it's "active as of then".
+        active: at != null ? true : rec.get("validTo") === config.validToInfinity,
         corroboration,
-        confidence: computeConfidence({ sourceAuthority: authority, corroboration }),
+        confidence: bd.calibrated,
         inferred: rec.get("inferred") === true,
         inferenceType: rec.get("inferenceType") ?? null,
       });
@@ -158,15 +179,22 @@ async function graphContextMultiHop(
   });
 }
 
-/** Retrieve passages for a question, enriched with a bounded multi-hop brain subgraph when available. */
-export async function retrieve(question: string, k = config.retrieveTopK): Promise<RetrievalResult> {
+/**
+ * Retrieve passages for a question, enriched with a bounded multi-hop brain subgraph when available.
+ * `opts.at` (YYYY-MM-DD) restricts graph facts to those valid at that instant — a point-in-time view.
+ */
+export async function retrieve(
+  question: string,
+  k = config.retrieveTopK,
+  opts: { at?: string } = {}
+): Promise<RetrievalResult> {
   const hits: SearchHit[] = await search(question, k);
 
   const entityIds = [...new Set(hits.flatMap((h) => h.entityIds))];
   let context = { entities: [] as ContextEntity[], relationships: [] as ContextEdge[] };
   try {
     if (entityIds.length > 0) {
-      context = await graphContextMultiHop(entityIds, config.retrieveHops, config.retrieveMaxNodes);
+      context = await graphContextMultiHop(entityIds, config.retrieveHops, config.retrieveMaxNodes, opts.at ?? null);
     }
   } catch (err) {
     log.warn("graph enrichment failed; returning passages only", { err: (err as Error).message });

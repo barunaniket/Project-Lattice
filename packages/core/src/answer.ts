@@ -15,6 +15,7 @@ import { routeQuery, retrieveGlobal, type QueryMode } from "./sensemaking.js";
 import { chatComplete } from "./llm.js";
 import { confidenceLabel } from "./confidence.js";
 import { config } from "./config.js";
+import { getHealsForEdge } from "./heal-audit.js";
 
 export interface Citation {
   n: number;
@@ -26,6 +27,26 @@ export interface Citation {
   snippet: string;
 }
 
+/** One fact's contribution to an answer, with the heal reasoning behind it if it was inferred/retired. */
+export interface ExplainFact {
+  fact: string;
+  status: "active" | "inferred" | "retired";
+  confidence: number;
+  /** The judge's argument trace from the heal that created/retired this edge, if any. */
+  reasoning?: { kind: string; verdict: boolean; confidence: number; reasoning: string; alternatives: string[] } | null;
+}
+
+/** The reasoning chain behind an answer (only populated when explain=true). */
+export interface ExplainTrace {
+  mode: QueryMode;
+  /** Point-in-time the graph was read at, if a temporal query (YYYY-MM-DD). */
+  at?: string | null;
+  /** Seed entities the multi-hop retrieval expanded from. */
+  seeds: string[];
+  passagesUsed: number;
+  facts: ExplainFact[];
+}
+
 export interface Answer {
   question: string;
   mode: QueryMode;
@@ -34,6 +55,8 @@ export interface Answer {
   confidenceLabel: "high" | "medium" | "low";
   citations: Citation[];
   usedGraph: boolean;
+  /** Present only when the caller asked for explain=true. */
+  explain?: ExplainTrace;
 }
 
 /**
@@ -79,8 +102,13 @@ const SYSTEM_GLOBAL =
   "You are the company brain. Answer this high-level QUESTION using ONLY the THEME SUMMARIES provided. " +
   "Cite the themes you use inline as [n]. If they don't cover the question, say so. Be concise.";
 
-async function answerLocal(question: string, mode: QueryMode, k: number): Promise<Answer> {
-  const r = await retrieve(question, k);
+async function answerLocal(
+  question: string,
+  mode: QueryMode,
+  k: number,
+  opts: { explain?: boolean; at?: string } = {}
+): Promise<Answer> {
+  const r = await retrieve(question, k, { at: opts.at });
   if (r.passages.length === 0 && r.context.entities.length === 0) return refusal(question, mode);
 
   const citations: Citation[] = r.passages.map((p, i) => ({
@@ -119,6 +147,8 @@ async function answerLocal(question: string, mode: QueryMode, k: number): Promis
     : r.context.entities.map((e) => ({ confidence: e.confidence }));
   const confidence = aggregateConfidence(evidence);
 
+  const explain = opts.explain ? await buildExplainTrace(mode, r, opts.at ?? null) : undefined;
+
   return {
     question,
     mode,
@@ -127,6 +157,50 @@ async function answerLocal(question: string, mode: QueryMode, k: number): Promis
     confidenceLabel: confidenceLabel(confidence),
     citations,
     usedGraph: r.usedGraph,
+    explain,
+  };
+}
+
+/**
+ * Build the reasoning chain behind a local answer: which facts were used, their status, and — for
+ * inferred or retired edges — the judge's argument trace from the heal that produced them. Best-effort
+ * (a missing heal just yields a null reasoning); never throws into the answer path.
+ */
+async function buildExplainTrace(
+  mode: QueryMode,
+  r: Awaited<ReturnType<typeof retrieve>>,
+  at: string | null
+): Promise<ExplainTrace> {
+  const facts: ExplainFact[] = await Promise.all(
+    r.context.relationships.map(async (rel) => {
+      const status: ExplainFact["status"] = rel.inferred ? "inferred" : rel.active ? "active" : "retired";
+      let reasoning: ExplainFact["reasoning"] = null;
+      if (rel.inferred || !rel.active) {
+        try {
+          const heals = await getHealsForEdge(rel.source, rel.type, rel.target, 1);
+          const h = heals[0];
+          if (h?.reasoning) {
+            reasoning = {
+              kind: h.kind,
+              verdict: h.reasoning.verdict,
+              confidence: h.reasoning.confidence,
+              reasoning: h.reasoning.reasoning,
+              alternatives: h.reasoning.alternatives,
+            };
+          }
+        } catch {
+          /* explain is best-effort */
+        }
+      }
+      return { fact: `${rel.source} -[${rel.type}]-> ${rel.target}`, status, confidence: rel.confidence, reasoning };
+    })
+  );
+  return {
+    mode,
+    at,
+    seeds: r.context.entities.filter((e) => e.hops === 0).map((e) => e.id),
+    passagesUsed: r.passages.length,
+    facts,
   };
 }
 
@@ -167,11 +241,11 @@ async function answerGlobal(question: string, k: number): Promise<Answer> {
  */
 export async function answerQuestion(
   question: string,
-  opts: { mode?: QueryMode; k?: number } = {}
+  opts: { mode?: QueryMode; k?: number; explain?: boolean; at?: string } = {}
 ): Promise<Answer> {
   const q = question.trim();
   if (!q) return refusal(question, "local");
   const k = opts.k ?? config.retrieveTopK;
   const mode = opts.mode ?? (await routeQuery(q));
-  return mode === "global" ? answerGlobal(q, k) : answerLocal(q, mode, k);
+  return mode === "global" ? answerGlobal(q, k) : answerLocal(q, mode, k, { explain: opts.explain, at: opts.at });
 }

@@ -24,7 +24,7 @@ import {
   type InferenceBefore,
   type RetireBefore,
 } from "../heal-audit.js";
-import { judgeInference } from "../llm.js";
+import { judgeInference, type JudgeVerdict } from "../llm.js";
 import { edgeKey, docTimestamp } from "../database.js";
 import { provenanceFor } from "../provenance.js";
 import { markNodesDirty } from "./heal-scope.js";
@@ -169,7 +169,7 @@ async function memoizeReject(key: string): Promise<void> {
  * active and no edge of that type exists yet, CREATE the inferred edge at lowest authority, and
  * audit it in the same transaction. Returns true if an edge was actually created.
  */
-async function commitInference(c: Candidate): Promise<boolean> {
+async function commitInference(c: Candidate, reasoning: JudgeVerdict): Promise<boolean> {
   const prov = provenanceFor("inferred", `inference:${c.inferenceType}`);
   const documentDate = todayIso();
   return graphMutationLock.runExclusive(() =>
@@ -212,10 +212,14 @@ async function commitInference(c: Candidate): Promise<boolean> {
           }
         );
         const before: InferenceBefore = { source: c.source, type: c.relationType, target: c.target };
-        await recordHeal(tx, "inference", c.targetRef, before, {
-          inferenceType: c.inferenceType,
-          derivedFrom: c.derivedFrom,
-        });
+        await recordHeal(
+          tx,
+          "inference",
+          c.targetRef,
+          before,
+          { inferenceType: c.inferenceType, derivedFrom: c.derivedFrom },
+          reasoning
+        );
         return true;
       })
     )
@@ -326,9 +330,10 @@ export async function runReasonerHealer(ctx?: HealContext): Promise<number> {
 
     let verdict: boolean;
     let calls: number;
+    let trace: JudgeVerdict;
     try {
       // Derived edges are the riskiest mutation in the system — always judge with escalation.
-      ({ verdict, calls } = await confirmedJudge(
+      ({ verdict, calls, trace } = await confirmedJudge(
         () =>
           judgeInference({
             subjectLabel: cand.sourceLabel,
@@ -351,7 +356,7 @@ export async function runReasonerHealer(ctx?: HealContext): Promise<number> {
       rejected.add(cand.targetRef);
       continue;
     }
-    if (await commitInference(cand)) inferred += 1;
+    if (await commitInference(cand, trace)) inferred += 1;
   }
 
   c.report.judgeCalls = judgeCalls;

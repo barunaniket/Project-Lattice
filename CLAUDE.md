@@ -13,10 +13,12 @@ Start here, then dive into whichever doc matches the task. Keep these current as
 | Doc | What it's for | Read it when |
 |---|---|---|
 | **[VISION.md](VISION.md)** | The product vision — the *why*, the moat, the three layers, the commercial model, the long arc. | You need the big picture / product intent. |
+| **[ARCHITECTURE.md](ARCHITECTURE.md)** | How the platform *actually works* end-to-end — data flow, the two ingestion paths, model lanes, the self-healing engine, reasoning layer, control plane, agents, durability. | You want to understand the running mechanics in depth. |
 | **[README.md](README.md)** | What's built today + how to run it (quick start, API surface, config, honest status). | You're setting up, running, or want the feature inventory. |
 | **CLAUDE.md** (this file) | The engineering map — architecture, invariants, gotchas, key env vars, commands. | Every session. The single source for "how the code works." |
-| **[ROADMAP.md](ROADMAP.md)** | Design docs for planned/in-flight work (connectors, agent memory, SQL hardening, skills, brain-efficiency audit). | You're picking up roadmap work or want design rationale. |
+| **[ROADMAP.md](ROADMAP.md)** | The 8.5→9.5 roadmap from the architecture + product audit: Tier-1/2 reasoning capabilities (causal, temporal, uncertainty, explainability, ontology, argumentation…) and the product tier (connectors, permissions, query UI, admin, executable procedures). Shipped foundation collapsed into §0. | You're picking up roadmap work or want design rationale. |
 | **[HEALER_IMPROVEMENTS.md](HEALER_IMPROVEMENTS.md)** | The self-healing layer's optimization log + the heal-quality eval (`npm run eval:heal`, suites A–D) and scorecard. | You're touching healers or the heal eval. |
+| **[TIER1_REASONING.md](TIER1_REASONING.md)** | The Tier-1 reasoning layer (causal/temporal/uncertainty/explainability): build record, test plan (incl. the live "go all-out" checklist), and an honest "works-now vs latent vs unproven" assessment. | You're touching the reasoning layer or about to test it on the live stack. |
 | **[CORE_INFRASTRUCTURE_ASSESSMENT.md](CORE_INFRASTRUCTURE_ASSESSMENT.md)** | Honest, no-hype evaluation of the core infra (what's solid, the gaps, priority order). | You want a grounded "where do we really stand" read. |
 | **[packages/agents/README.md](packages/agents/README.md)** | The agent layer's contract (`agents → core`, one-way) and how to add an agent. | You're working in `packages/agents`. |
 
@@ -58,7 +60,16 @@ Single supervised process: `packages/core/src/daemon.ts`. It starts non-overlapp
 - **ingest-brain** (`ingest.ts` → `drainBrainBatchOnce`) — collects `ready_brain` docs of the **same `document_date`** and extracts them in **one call per batch** (hybrid flush on `dailyBatchSize` or `dailyBatchMaxWaitMs`). This is what keeps the daily path off a one-call-per-message backlog.
 - **brain** (`brain-drain.ts`) — async extraction of fact-bearing chunks flagged by the bulk path (`:BrainTask` queue).
 - **heal** (`healers/index.ts` → `runAllHealers`) — every 60s runs **timeline → dedup → redundancy → integrity**, in that order.
-- **health** (`health.ts`) — `/health`, `/metrics`, `/graph`, `/query?q=` on port `8088`. The frontend polls `/graph`.
+- **causal** (`healers/causal.ts` → `runCausalAnalysis`) — derives a causal subgraph: links an intervention/retirement on X to a later change in a downstream dependent Y, judge-gated, written as a lowest-authority `(:LatticeNode)-[:CAUSES]->(:LatticeNode)`.
+- **decay** (`temporal.ts` → `runDecayStats`) — measures median fact lifespan per (edge-type, source-class) → `:DecayStat`; feeds a per-type recency half-life into confidence.
+- **calibration** (`calibration.ts` → `runCalibrationUpdate`) — learns the empirical confidence curve (`:CalibrationBin`) from reverts (wrong) + settled heals (right); `calibratedConfidence` maps raw→calibrated, guarded.
+- **health** (`api/src/server.ts`) — `/health`, `/metrics`, `/graph`, `/query?q=`, `/ask?q=` on port `8088`. The frontend polls `/graph`.
+
+**Tier-1 reasoning layer (the "reasoning system" capabilities, all judge-gated/audited where they mutate):**
+- **Explainability** — judges return `JudgeVerdict {verdict, confidence, reasoning, alternatives}` (`llm.ts`); stored as `reasoning_json` on `:HealEvent`. `GET /explain/:id`, `GET /ask?…&explain=true`.
+- **Temporal** — point-in-time `?at=YYYY-MM-DD` on `/ask` `/query` `/graph` (filters `valid_from ≤ t < valid_to`); narrative `GET /timeline?entity=` (`temporal.ts`); decay stats `GET /decay`.
+- **Uncertainty** — `computeConfidenceBreakdown` (source/agreement/recency); closed-loop calibration (`/calibration`); conformal act-vs-defer gate in `skills/howto.ts`.
+- **Causal/impact** — `INTERVENTION` edge type; `impact.ts` blast-radius + prediction + read-only what-if (`GET /impact?entity=…[&predict=true][&whatif=remove]`); `:CAUSES` links surfaced in `/graph` as `causalEdges`.
 
 **Two ingestion paths, one brain + one RAG store:**
 - *Daily stream*: `enqueueDocument` → `:IngestDoc` → index + gate → batched brain extraction.
@@ -95,4 +106,4 @@ Test on the **live stack** and watch it in the frontend. Start each run with `np
 
 ## Key env vars (all in `config.ts`)
 
-`LATTICE_BOLT_URL` (7687) · `LATTICE_QDRANT_URL` (6333) · `LATTICE_HEALTH_PORT` (8088) · `LATTICE_EXTRACTION_MODEL` (kimi-k2.6) · `LATTICE_JUDGE_MODEL` / `LATTICE_JUDGE_BASE_URL` (minimax / Ollama) · `LATTICE_EMBEDDING_PROVIDER` · `LATTICE_HEAL_INTERVAL_MS` (60000) · `LATTICE_DAILY_BATCH_SIZE` (15) / `LATTICE_DAILY_BATCH_MAX_WAIT_MS` (30000) · `LATTICE_IMPORTANCE_MODE` (hybrid) · `LATTICE_CHUNK_CHARS` (800). Secrets live in `.env` (`NVIDIA_API_KEY`, `MISTRAL_API_KEY`, `GEMINI_API_KEY`) — reference names, never values.
+`LATTICE_BOLT_URL` (7687) · `LATTICE_QDRANT_URL` (6333) · `LATTICE_HEALTH_PORT` (8088) · `LATTICE_EXTRACTION_MODEL` (kimi-k2.6) · `LATTICE_JUDGE_MODEL` / `LATTICE_JUDGE_BASE_URL` (minimax / Ollama) · `LATTICE_EMBEDDING_PROVIDER` · `LATTICE_HEAL_INTERVAL_MS` (60000) · `LATTICE_DAILY_BATCH_SIZE` (15) / `LATTICE_DAILY_BATCH_MAX_WAIT_MS` (30000) · `LATTICE_IMPORTANCE_MODE` (hybrid) · `LATTICE_CHUNK_CHARS` (800). **Tier-1 reasoning:** `LATTICE_DECAY_STAT_INTERVAL_MS` (6h) · `LATTICE_RECENCY_HALFLIFE_DAYS` (180, fallback) · `LATTICE_CALIBRATION_ENABLED` (true) / `LATTICE_CALIBRATION_MIN_BIN_SAMPLES` (20) / `LATTICE_CALIBRATION_MAX_SHIFT` (0.25) / `LATTICE_CALIBRATION_INTERVAL_MS` (1h) · `LATTICE_SKILL_CONFORMAL_THRESHOLD` (0.7) / `LATTICE_CONFORMAL_TARGET_ERROR_RATE` (0.1) · `LATTICE_CAUSAL_ENABLED` (true) / `LATTICE_CAUSAL_WINDOW_DAYS` (30) / `LATTICE_CAUSAL_INTERVAL_MS` (10m) / `LATTICE_CAUSAL_BUDGET_PER_CYCLE` (15). Secrets live in `.env` (`NVIDIA_API_KEY`, `MISTRAL_API_KEY`, `GEMINI_API_KEY`) — reference names, never values.

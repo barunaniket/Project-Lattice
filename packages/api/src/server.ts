@@ -51,6 +51,16 @@ import {
   unfreezeRef,
   healStats,
   type HealProposalStatus,
+  getHealEvent,
+  reconstructTimeline,
+  loadDecayStats,
+  runDecayStats,
+  loadCalibrationCurve,
+  conformalThresholdFor,
+  runCalibrationUpdate,
+  computeImpact,
+  predictImpact,
+  whatIf,
   config,
   createLogger,
 } from "@lattice/core";
@@ -77,6 +87,12 @@ function sendJson(res: http.ServerResponse, status: number, body: unknown): void
     "access-control-allow-headers": "authorization, content-type",
   });
   res.end(JSON.stringify(body, null, 2));
+}
+
+/** Validate a `?at=YYYY-MM-DD` point-in-time param; returns the string if well-formed, else null. */
+function parseIsoDate(raw: string | null): string | undefined {
+  if (!raw) return undefined;
+  return /^\d{4}-\d{2}-\d{2}$/.test(raw) && !Number.isNaN(Date.parse(raw)) ? raw : undefined;
 }
 
 /** Read and JSON-parse a request body (empty/invalid -> {}). */
@@ -143,14 +159,15 @@ export function startApiServer(scheduler: Scheduler): http.Server {
       }
       const k = Number(url.searchParams.get("k")) || config.retrieveTopK;
       const requested = (url.searchParams.get("mode") ?? "auto").toLowerCase();
+      const at = parseIsoDate(url.searchParams.get("at"));
       (async () => {
         const mode: QueryMode = requested === "auto" ? await routeQuery(q) : (requested as QueryMode);
         if (mode === "global") {
           const communities = await retrieveGlobal(q, k);
           return { mode, communities };
         }
-        const result = await retrieve(q, k);
-        return { mode, ...result };
+        const result = await retrieve(q, k, { at });
+        return { mode, at: at ?? null, ...result };
       })()
         .then((result) => sendJson(res, 200, result))
         .catch((err) => {
@@ -170,12 +187,97 @@ export function startApiServer(scheduler: Scheduler): http.Server {
       const requested = (url.searchParams.get("mode") ?? "auto").toLowerCase();
       const mode = requested === "auto" ? undefined : (requested as QueryMode);
       const k = Number(url.searchParams.get("k")) || config.retrieveTopK;
-      answerQuestion(q, { mode, k })
+      const explain = url.searchParams.get("explain") === "true";
+      const at = parseIsoDate(url.searchParams.get("at"));
+      answerQuestion(q, { mode, k, explain, at })
         .then((a) => sendJson(res, 200, a))
         .catch((err) => {
           log.error("answer failed", { err });
           sendJson(res, 500, { error: "answer failed", message: (err as Error).message });
         });
+      return;
+    }
+
+    // GET /explain/:healEventId -> the full argument trace behind a heal (verdict/confidence/reasoning/
+    // alternatives + before/after snapshots). This is the audit log promoted to an *explainable* trace.
+    const explainMatch = url.pathname.match(/^\/explain\/([\w-]+)$/);
+    if (explainMatch && req.method === "GET") {
+      getHealEvent(explainMatch[1])
+        .then((event) => sendJson(res, event ? 200 : 404, event ?? { error: "heal event not found", id: explainMatch[1] }))
+        .catch((err) => sendJson(res, 500, { error: "explain failed", message: (err as Error).message }));
+      return;
+    }
+
+    // GET /timeline?entity=<id>[&narrate=true] -> the chronological story of an entity's relationships.
+    if (url.pathname === "/timeline") {
+      const entity = url.searchParams.get("entity") ?? "";
+      if (entity.trim() === "") {
+        sendJson(res, 400, { error: "missing query param ?entity=" });
+        return;
+      }
+      reconstructTimeline(entity, { narrate: url.searchParams.get("narrate") === "true" })
+        .then((t) => sendJson(res, 200, t))
+        .catch((err) => sendJson(res, 500, { error: "timeline failed", message: (err as Error).message }));
+      return;
+    }
+
+    // GET /impact?entity=<id>[&predict=true][&whatif=remove|transfer|change]
+    //   default       -> blast radius (dependents, owners, referencing procedures)
+    //   &predict=true -> + a forward projection from the derived causal subgraph + decay stats
+    //   &whatif=<op>  -> a read-only simulation combining both into a projection (no mutation)
+    if (url.pathname === "/impact") {
+      const entity = url.searchParams.get("entity") ?? "";
+      if (entity.trim() === "") {
+        sendJson(res, 400, { error: "missing query param ?entity=" });
+        return;
+      }
+      const whatifOp = url.searchParams.get("whatif");
+      const wantPredict = url.searchParams.get("predict") === "true";
+      (async () => {
+        if (whatifOp) return whatIf(entity, whatifOp as "remove" | "transfer" | "change");
+        const impact = await computeImpact(entity);
+        return wantPredict ? { ...impact, prediction: await predictImpact(entity) } : impact;
+      })()
+        .then((r) => sendJson(res, 200, r))
+        .catch((err) => sendJson(res, 500, { error: "impact failed", message: (err as Error).message }));
+      return;
+    }
+
+    // GET /decay -> measured knowledge-decay stats (median fact lifespan per type/source class).
+    // GET /decay/refresh -> recompute now.
+    if (url.pathname === "/decay") {
+      loadDecayStats()
+        .then((stats) => sendJson(res, 200, { stats }))
+        .catch((err) => sendJson(res, 500, { error: "decay failed", message: (err as Error).message }));
+      return;
+    }
+    if (url.pathname === "/decay/refresh") {
+      runDecayStats()
+        .then((written) => sendJson(res, 200, { written }))
+        .catch((err) => sendJson(res, 500, { error: "decay refresh failed", message: (err as Error).message }));
+      return;
+    }
+
+    // GET /calibration -> the empirical confidence-calibration curve + the active conformal threshold.
+    // GET /calibration/refresh -> ingest new ground-truth outcomes (reverts/settled heals) and rebuild it.
+    if (url.pathname === "/calibration") {
+      loadCalibrationCurve()
+        .then((curve) =>
+          sendJson(res, 200, {
+            enabled: config.calibrationEnabled,
+            minBinSamples: config.calibrationMinBinSamples,
+            maxShift: config.calibrationMaxShift,
+            conformalThreshold: conformalThresholdFor(),
+            curve,
+          })
+        )
+        .catch((err) => sendJson(res, 500, { error: "calibration failed", message: (err as Error).message }));
+      return;
+    }
+    if (url.pathname === "/calibration/refresh") {
+      runCalibrationUpdate()
+        .then((recorded) => sendJson(res, 200, { recorded, conformalThreshold: conformalThresholdFor() }))
+        .catch((err) => sendJson(res, 500, { error: "calibration refresh failed", message: (err as Error).message }));
       return;
     }
 
@@ -471,9 +573,10 @@ export function startApiServer(scheduler: Scheduler): http.Server {
       return;
     }
 
-    if (req.url === "/graph") {
-      getGraphView()
-        .then((view) => sendJson(res, 200, view))
+    if (url.pathname === "/graph") {
+      const at = parseIsoDate(url.searchParams.get("at"));
+      getGraphView(25, at ?? null)
+        .then((view) => sendJson(res, 200, { ...view, at: at ?? null }))
         .catch((err) => {
           log.error("graph view failed", { err });
           sendJson(res, 500, { error: "graph view failed", message: (err as Error).message });

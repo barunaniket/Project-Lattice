@@ -13,7 +13,7 @@
  * damper froze, and escalates high-stakes mutations to a majority vote.
  */
 
-import { runTimelineHealer } from "./timeline.js";
+import { runTimelineHealer, resolveCardinalityBreaches } from "./timeline.js";
 import { runDedupHealer } from "./dedup.js";
 import { runRedundancyHealer } from "./redundancy.js";
 import { runIntegrityHealer } from "./integrity.js";
@@ -55,13 +55,21 @@ type HealerFn = (ctx: HealContext) => Promise<number>;
 export async function runAllHealers(): Promise<HealSummary> {
   controller.beginCycle();
 
+  // Cardinality breaches are HARD structural signals raised at commit time — resolve them FIRST,
+  // unconditionally, BEFORE the dirty-scope idle fast-path can skip the cycle. A genuine ownership
+  // transfer must never be starved by the incremental/idle heuristics (which clear dirty flags each
+  // cycle and can skip an idle healer on the very cycle the relevant node was dirty).
+  const breachHeals = await resolveCardinalityBreaches();
+
   const { scope, dirty } = config.healIncrementalEnabled
     ? await computeDirtyScope()
     : { scope: null as Set<string> | null, dirty: [] as string[] };
 
-  // Idle fast-path: incremental on and nothing changed since last cycle -> skip the whole loop.
+  // Idle fast-path: incremental on and nothing changed since last cycle -> skip the rest of the loop
+  // (but the breach resolution above still ran).
   if (config.healIncrementalEnabled && scope !== null && scope.size === 0) {
-    return ZERO;
+    if (breachHeals > 0) log.info("heal cycle applied changes", { ...ZERO, timeline: breachHeals, total: breachHeals });
+    return { ...ZERO, timeline: breachHeals, total: breachHeals };
   }
 
   const frozen = await loadFrozenRefs();
@@ -93,13 +101,13 @@ export async function runAllHealers(): Promise<HealSummary> {
   if (config.healIncrementalEnabled && dirty.length > 0) await clearDirty(dirty);
 
   const summary: HealSummary = {
-    timeline,
+    timeline: timeline + breachHeals,
     dedup,
     redundancy,
     integrity,
     contradiction,
     reasoner,
-    total: timeline + dedup + redundancy + integrity + contradiction + reasoner,
+    total: timeline + breachHeals + dedup + redundancy + integrity + contradiction + reasoner,
   };
   if (summary.total > 0) log.info("heal cycle applied changes", { ...summary });
   return summary;
