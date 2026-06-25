@@ -61,6 +61,7 @@ import {
   computeImpact,
   predictImpact,
   whatIf,
+  laneStats,
   config,
   createLogger,
 } from "@lattice/core";
@@ -569,7 +570,7 @@ export function startApiServer(scheduler: Scheduler): http.Server {
     }
 
     if (req.url === "/metrics") {
-      sendJson(res, 200, { now, loops: heartbeats });
+      sendJson(res, 200, { now, loops: heartbeats, lanes: laneStats() });
       return;
     }
 
