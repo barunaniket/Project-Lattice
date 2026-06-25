@@ -71,6 +71,11 @@ Single supervised process: `packages/core/src/daemon.ts`. It starts non-overlapp
 - **Uncertainty** — `computeConfidenceBreakdown` (source/agreement/recency); closed-loop calibration (`/calibration`); conformal act-vs-defer gate in `skills/howto.ts`.
 - **Causal/impact** — `INTERVENTION` edge type; `impact.ts` blast-radius + prediction + read-only what-if (`GET /impact?entity=…[&predict=true][&whatif=remove]`); `:CAUSES` links surfaced in `/graph` as `causalEdges`.
 
+**Skills layer — executable procedures (the moat, executor v1):**
+- A `:Procedure` (trigger/steps/escalation, mined + human-confirmed; `skills/procedure.ts`, `mine.ts`, `howto.ts`) becomes *runnable* when it has structured `:Step` nodes (`skills/steps.ts`).
+- **The executor** (`skills/executor.ts`) runs it as a state machine over four modes — **INFORM / HUMAN_ACT / AGENT_ACT / VERIFY**. Each step **re-resolves its variables against the live graph** at execution time (the moat: the same untouched procedure resolves to whoever owns the system *now*). **Gotchas:** resolve specs are *whitelisted/parameterized* (`r.type=$edgeType` validated vs `ALLOWED_EDGE_TYPES`) — never raw Cypher. **AGENT_ACT drafts-and-stages, then SENDS only on human approval** via the outbound layer (`skills/outbound.ts`, `dispatchAction`) — **dry-run by default** (records a `:SentAction`, no network), **idempotent** (`runId:step` id never sent twice), audited; a real Slack send (`api/connectors/slack/outbound.ts`) activates only with `SLACK_BOT_TOKEN`/`SLACK_WEBHOOK_URL`. A missing/ambiguous resolution **defers to a human** (never guesses); low-confidence procedures defer via the same conformal gate as `howto.ts`.
+- **Crash-safe:** every transition persists to a durable `:ProcedureExecution` node (the `:BrainTask` pattern); `recoverProcedureRuns()` resumes in-flight runs on restart; the finished node is the audit record. API: `POST /procedures/run` `/procedures/run/advance` `/procedures/run/abort`, `GET /procedures/runs` `/procedures/run/:id`.
+
 **Two ingestion paths, one brain + one RAG store:**
 - *Daily stream*: `enqueueDocument` → `:IngestDoc` → index + gate → batched brain extraction.
 - *Bulk backfill*: `cli-backfill` → `ingest-bulk.ts` → chunk + embed everything (searchable immediately) + flag fact-bearing chunks (`rag/flag.ts`) → `:BrainTask` → `brain-drain.ts`.

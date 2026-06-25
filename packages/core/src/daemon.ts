@@ -20,6 +20,7 @@ import { refreshPromotedKeywords } from "./rag/learned-keywords.js";
 import { runPatternAudit } from "./healers/auditor.js";
 import { runAgentMemoryPromotion } from "./agent-promotion.js";
 import { runSkillMining } from "./skills/mine.js";
+import { recoverProcedureRuns } from "./skills/execution-store.js";
 import { runDecayStats, ensureDecayCache } from "./temporal.js";
 import { runCalibrationUpdate, ensureCalibrationCache } from "./calibration.js";
 import { ensureCardinalityCache } from "./cardinality.js";
@@ -46,6 +47,7 @@ export async function startDaemon(): Promise<Scheduler> {
   await ensureCardinalityCache(); // warm + seed the single-holder cardinality constraints
   await recoverInFlight(); // re-queue anything stuck 'processing' from a previous crash
   await recoverBrainTasks(); // re-queue async brain tasks stuck from a previous crash
+  await recoverProcedureRuns(); // resume procedure runs left mid-tick by a previous crash
 
   const scheduler = new Scheduler();
 
