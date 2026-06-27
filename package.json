@@ -29,7 +29,9 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "eval": "tsx --env-file=.env packages/core/eval/score.ts",
-    "eval:heal": "tsx --env-file=.env packages/core/eval/heal-quality.ts"
+    "eval:heal": "tsx --env-file=.env packages/core/eval/heal-quality.ts",
+    "scale": "tsx --env-file=.env packages/core/eval/scale-harness.ts",
+    "scale:judge": "tsx packages/core/eval/fake-judge.ts"
   },
   "devDependencies": {
     "@types/node": "^25.9.3",

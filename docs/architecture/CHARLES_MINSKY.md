@@ -745,3 +745,23 @@ lock.
 > **compound the unproven-scale risk**. This is the central reason the sequencing note at the top defers
 > most of Charles Minsky until scale is proven. See
 > [CORE_INFRASTRUCTURE_ASSESSMENT.md](CORE_INFRASTRUCTURE_ASSESSMENT.md).
+
+## 12. What this still needs to refine (open items)
+
+This document defines the *shape* of the cognitive layer; several things must be worked out before any of
+it ships. Tracked here, not yet resolved:
+
+- **Speed / scale.** The biggest one: Charles Minsky must make the *whole* process faster-or-equal at
+  volume, not slower. Every mechanism needs to be incrementally scoped (process only what *changed* or
+  what's *hot via salience*), sub-quadratic (no all-pairs — see the ~18h@100k dedup finding in
+  [../subsystems/SCALE.md](../subsystems/SCALE.md)), and measured on the scale harness before it's on by
+  default. A cognitive layer that drags the brain back under the scale wall is a regression, however clever.
+- **Empirical calibration of every threshold.** The defaults (hypothesis win/lead margins, salience
+  weights, speciation persistence windows, frame failure-mode timers) are guesses — they need tuning on
+  real data, not hardcoding.
+- **Validation needs real multi-source data.** Metamemory, speciation, and competitive hypotheses can't
+  be meaningfully evaluated until live connectors feed real, divergent, multi-team data at volume.
+- **Frame catalog growth without sprawl.** How many frames, who authors/approves them, and how the pattern
+  auditor proposes them without turning into a maintenance burden.
+- **Salience feedback loops.** Confirm the per-node-per-hour cap + decay actually prevent runaway
+  attention (hot → more queries → hotter) under real traffic.

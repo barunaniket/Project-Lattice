@@ -30,7 +30,7 @@
 | **Rate-limit handling / throughput** | **6→7** | A *paced drip* hit ~0 429s (2 transient, absorbed) — previously only by **manual pacing**. **Now fixed architecturally:** the throttle is split into three independent per-lane chains, with the NVIDIA extraction lane bounded at ~75 RPM by default (`throttle.ts`), so a free judge/embedding call no longer queues behind it and naive bulk load can't saturate the way the 119-task burst did (50 failovers + 2 DLQs). *Shipped + unit-tested; the 7 is pending a live soak at volume to confirm.* |
 | **Observability** | **6→7** | `/heal/stats` + `/metrics` loop heartbeats, plus **per-lane LLM telemetry** now at `/metrics` (`lanes`: calls / latency avg+p50+p95 / 429s / throttle-wait / configured spacing). You can now measure the lane you most need to optimize. Still missing: cost ($/token) tracking and alerting. |
 | **Agent layer robustness** | **6** | Produces real brain-grounded artifacts with a working self-repair loop. Knock: single-key, no-retry runtime fragility (mitigated only by an external probe-and-route wrapper, not in the runtime) + an over-conservative SQL safety judge that false-rejects plain aggregates. |
-| **Scale** | **5** | Still unproven. Largest run ~75 nodes; O(n²) candidate-gen + full scans are *structurally* improved (dirty-set scoping) but untested at 10⁴–10⁶. |
+| **Scale** | **5→5.5** | Still unproven *at volume* (largest real run ~75 nodes), but no longer *unmeasured*: a free scale harness (`npm run scale`, see [SCALE.md](../subsystems/SCALE.md)) now quantifies the graph algorithms with synthetic data + a fake judge — no LLM/dataset/rate-limit needed. It pinned the dedup `buildCandidates` O(n²) wall (~18h@100k) and the precompute hotspot was fixed exactly (~5–9×, ~18h→~2–4h). The half-point is for *measurability + one exact fix*; the rest waits on sub-quadratic blocking + a real run at 10⁴–10⁶. |
 
 **Composite: ~7/10 as whole infrastructure.** The differentiated core (self-healing + correctness + durability) is an **8.5–9**; it's dragged to ~7 by the rented-lane throughput ceiling, thin observability, unproven scale, and agent fragility. The encouraging part: the **8.5–9 is the hard, novel part that already works**, and every item holding the number down is finite, well-understood engineering (per-lane throttle, telemetry, scale proof, agent failover) — not a flaw in the idea.
 
@@ -57,7 +57,7 @@ For a company brain, this is the whole ballgame. A brain that forgets everything
 ## Scale: untested, with visible walls
 
 - Largest graph ever run: **~42 nodes** (heal-quality suite D). A real company brain is 10⁴–10⁶+ nodes. We have **zero** evidence it holds up at volume.
-- `buildCandidates` (dedup) is **O(n²)** all-pairs cosine; the reasoner and several detectors do **full-graph Cypher scans**. Incremental healing caps the *judge* calls per cycle, but candidate generation and detection still scan everything.
+- `buildCandidates` (dedup) is **O(n²)** all-pairs cosine; the reasoner and several detectors do **full-graph Cypher scans**. Incremental healing caps the *judge* calls per cycle, but candidate generation and detection still scan everything. **Update:** the scale harness now measures this (~18h for a full pass @100k); the per-pair normalization hotspot is fixed exactly (~5–9×), but the all-pairs cosine remains O(n²) — sub-quadratic blocking is the next step. See [SCALE.md](../subsystems/SCALE.md).
 - No partitioning, no sharding — single-node everything.
 
 ---
