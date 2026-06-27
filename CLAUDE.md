@@ -22,6 +22,7 @@ full set lives under [`docs/`](docs/README.md) (grouped: `product/`, `architectu
 | **[HEALER_IMPROVEMENTS.md](docs/subsystems/HEALER_IMPROVEMENTS.md)** | The self-healing layer's optimization log + the heal-quality eval (`npm run eval:heal`, suites A–D) and scorecard. | You're touching healers or the heal eval. |
 | **[TIER1_REASONING.md](docs/subsystems/TIER1_REASONING.md)** | The Tier-1 reasoning layer (causal/temporal/uncertainty/explainability): build record, test plan (incl. the live "go all-out" checklist), and an honest "works-now vs latent vs unproven" assessment. | You're touching the reasoning layer or about to test it on the live stack. |
 | **[CORE_INFRASTRUCTURE_ASSESSMENT.md](docs/architecture/CORE_INFRASTRUCTURE_ASSESSMENT.md)** | Honest, no-hype evaluation of the core infra (what's solid, the gaps, priority order). | You want a grounded "where do we really stand" read. |
+| **[CHARLES_MINSKY.md](docs/architecture/CHARLES_MINSKY.md)** *(proposed)* | The next-generation cognitive stratum — frames, competitive hypotheses, dreaming, salience, metamemory, speciation. **Not implemented**; gated on scale + connectors. | You're thinking about the long-term cognitive layer (post-foundation). |
 | **[packages/agents/README.md](packages/agents/README.md)** | The agent layer's contract (`agents → core`, one-way) and how to add an agent. | You're working in `packages/agents`. |
 
 `packages/*/src/**/skill/skill.md` files are **functional prompts** the agents load at runtime, not human docs — don't treat them as documentation.

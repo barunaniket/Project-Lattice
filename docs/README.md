@@ -17,6 +17,7 @@ links onward to the others.
 |---|---|
 | [architecture/ARCHITECTURE.md](architecture/ARCHITECTURE.md) | How the platform *actually works* end-to-end — data flow, the two ingestion paths, model lanes, the self-healing engine, the reasoning layer, the control plane, agents, durability. |
 | [architecture/CORE_INFRASTRUCTURE_ASSESSMENT.md](architecture/CORE_INFRASTRUCTURE_ASSESSMENT.md) | Honest, no-hype evaluation of the core infrastructure — what's solid, the gaps, the 1–10 scorecard, and the priority order. |
+| [architecture/CHARLES_MINSKY.md](architecture/CHARLES_MINSKY.md) | **Proposed — not implemented.** The next-generation cognitive stratum: six mechanisms (frames, competitive hypotheses, dreaming, dynamic salience, metamemory, knowledge speciation) layered on the current architecture. Gated on scale + connectors; the blueprint for after the foundation is proven. |
 
 ## Roadmap
 | Doc | What it's for |
