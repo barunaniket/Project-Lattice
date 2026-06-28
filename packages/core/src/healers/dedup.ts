@@ -24,6 +24,7 @@ import { recordAlias } from "../alias.js";
 import { markNodesDirty } from "./heal-scope.js";
 import { proposeMerge } from "./review-queue.js";
 import { normalizeLabel, isNumeronymPair } from "./normalize.js";
+import { annCandidatePairs } from "./dedup-ann.js";
 import { fullHealContext, confirmedJudge, type HealContext } from "./heal-context.js";
 import { createLogger } from "../logger.js";
 
@@ -192,7 +193,7 @@ interface Candidate {
  * of times (the scale-harness finding: ~18h for a full pass at 100k). These same forms are the BLOCKING
  * keys (bucketKeys) so we only compare plausible pairs instead of every pair.
  */
-interface Prepped {
+export interface Prepped {
   node: NodeRow;
   norm: string; // normalizeLabel(label) — for normEqual + near-dup tokens
   tokens: string[]; // non-generic tokens of `norm` — for near-dup containment + token blocking
@@ -260,17 +261,20 @@ function numeronymMatch(a: Prepped, b: Prepped): boolean {
  * (a pure-cosine pair with no lexical/structural overlap could be missed) — tracked as the next step in
  * docs/subsystems/SCALE.md, not folded silently into this exact fix.
  */
-export function buildCandidates(nodes: NodeRow[], scope?: Set<string> | null): Candidate[] {
+export function buildCandidates(nodes: NodeRow[], scope?: Set<string> | null, opts?: { ann?: boolean }): Candidate[] {
+  // `opts.ann` forces the full-pass strategy (used by the scale harness + recall test to compare both
+  // deterministically); production omits it and reads the config flag.
+  const useAnn = opts?.ann ?? config.dedupAnnEnabled;
   const prepped = nodes.filter((n) => n.embedding !== null).map(prep);
   const candidates: Candidate[] = [];
   const seen = new Set<string>();
   const pairKey = (a: NodeRow, b: NodeRow) => (a.id < b.id ? `${a.id}|${b.id}` : `${b.id}|${a.id}`);
 
-  const consider = (a: Prepped, b: Prepped): void => {
-    if (a.node.id === b.node.id) return;
-    const key = pairKey(a.node, b.node);
-    if (seen.has(key)) return; // both ends scoped -> seen from both loops; count once
-    seen.add(key);
+  // The cosine + structural confirm. No dedup HERE: only the scoped loop can reach a pair twice (from
+  // both endpoints), so it dedups inline. The full + ANN paths each yield every pair exactly once, so
+  // they skip the `seen` Set entirely — CRITICAL at scale: a `seen` over all O(n²) pairs is ~2GB at 10k
+  // and OOMs at 100k (a soak finding). Candidate output is unchanged (seen never filtered those paths).
+  const evaluate = (a: Prepped, b: Prepped): void => {
     const sim = cosineSimilarity(a.node.embedding as number[], b.node.embedding as number[]);
     const threshold = a.node.type === b.node.type ? config.simThreshold : config.crossTypeSimThreshold;
     // All flags use PRECOMPUTED per-node forms (same semantics as isAcronymPair / isNearDuplicate /
@@ -285,12 +289,25 @@ export function buildCandidates(nodes: NodeRow[], scope?: Set<string> | null): C
   };
 
   if (scope && scope.size > 0) {
-    // Incremental: only compare pairs that TOUCH a changed node. O(|scope| x n) cosines instead of
-    // the full O(n^2) — the key scale win, since on a settled graph only a handful of nodes are dirty.
+    // Incremental: only compare pairs that TOUCH a changed node. O(|scope| x n) cosines instead of the
+    // full O(n^2) — the key scale win, since on a settled graph only a handful of nodes are dirty. A pair
+    // with BOTH ends in scope is reached from both loops, so this path (and ONLY this path) dedups via
+    // `seen` (bounded by O(|scope|·n), small). (Already sub-quadratic, so ANN is not applied here.)
     const scoped = prepped.filter((p) => scope.has(p.node.id));
-    for (const a of scoped) for (const b of prepped) consider(a, b);
+    for (const a of scoped) for (const b of prepped) {
+      if (a.node.id === b.node.id) continue;
+      const key = pairKey(a.node, b.node);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      evaluate(a, b);
+    }
+  } else if (useAnn) {
+    // OPT-IN sub-quadratic full pass: LSH + lexical blocking proposes plausible pairs (already unique);
+    // `evaluate` still confirms each with the exact cosine + structural check. Approximate by design.
+    for (const [i, j] of annCandidatePairs(prepped)) evaluate(prepped[i], prepped[j]);
   } else {
-    for (let i = 0; i < prepped.length; i++) for (let j = i + 1; j < prepped.length; j++) consider(prepped[i], prepped[j]);
+    // Default: exact full O(n^2) all-pairs pass. i<j visits each pair exactly once — no dedup Set needed.
+    for (let i = 0; i < prepped.length; i++) for (let j = i + 1; j < prepped.length; j++) evaluate(prepped[i], prepped[j]);
   }
   candidates.sort((x, y) => y.sim - x.sim);
   return candidates;

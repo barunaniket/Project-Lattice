@@ -71,6 +71,7 @@ import {
   whatIf,
   laneStats,
   laneIntervals,
+  laneAlerts,
   config,
   createLogger,
 } from "@lattice/core";
@@ -645,8 +646,13 @@ export function startApiServer(scheduler: Scheduler): http.Server {
 
     if (req.url === "/health") {
       const checks = heartbeats.map((hb) => ({ ...hb, fresh: isFresh(hb, now) }));
-      const healthy = checks.length > 0 && checks.every((c) => c.fresh);
-      sendJson(res, healthy ? 200 : 503, { status: healthy ? "ok" : "degraded", now, loops: checks });
+      const loopsFresh = checks.length > 0 && checks.every((c) => c.fresh);
+      // A failing LLM lane (esp. the judge) doesn't fail liveness — the daemon is up — but it DOES mean
+      // the brain has quietly stopped healing. Surface it so the freeze isn't silent. Liveness (HTTP
+      // status) still tracks loop freshness; lane outages mark the body "degraded" without paging a blip.
+      const alerts = laneAlerts();
+      const status = !loopsFresh ? "degraded" : alerts.length > 0 ? "degraded" : "ok";
+      sendJson(res, loopsFresh ? 200 : 503, { status, now, loops: checks, alerts });
       return;
     }
 
@@ -658,10 +664,20 @@ export function startApiServer(scheduler: Scheduler): http.Server {
       const lanes = Object.fromEntries(
         (Object.keys(stats) as Array<keyof typeof stats>).map((k) => [k, { ...stats[k], intervalMs: intervals[k] }])
       );
+      // Process memory (rss/heap, MB) so the soak driver + an ops dashboard can watch growth over time —
+      // a leak in the heal-code (memo maps, controller state) shows up here as a climbing RSS.
+      const mu = process.memoryUsage();
+      const memory = {
+        rssMb: +(mu.rss / 1048576).toFixed(1),
+        heapUsedMb: +(mu.heapUsed / 1048576).toFixed(1),
+        heapTotalMb: +(mu.heapTotal / 1048576).toFixed(1),
+        externalMb: +(mu.external / 1048576).toFixed(1),
+      };
+      const alerts = laneAlerts(); // ongoing lane outages (judge down => brain silently not healing)
       // Procedure-run counts are a quick DB count; fold them in but never let them break /metrics.
       procedureRunCounts()
-        .then((procedureRuns) => sendJson(res, 200, { now, loops: heartbeats, lanes, procedureRuns }))
-        .catch(() => sendJson(res, 200, { now, loops: heartbeats, lanes }));
+        .then((procedureRuns) => sendJson(res, 200, { now, loops: heartbeats, lanes, memory, alerts, procedureRuns }))
+        .catch(() => sendJson(res, 200, { now, loops: heartbeats, lanes, memory, alerts }));
       return;
     }
 

@@ -36,11 +36,12 @@ export {
   withRetry,
 } from "./llm.js";
 export type { InferenceContext, ContradictionContext, JudgeVerdict } from "./llm.js";
-export { laneStats } from "./llm-telemetry.js";
-export type { LaneStat, Lane } from "./llm-telemetry.js";
+export { laneStats, laneAlerts } from "./llm-telemetry.js";
+export type { LaneStat, LaneAlert, Lane } from "./llm-telemetry.js";
 
 export {
   reconcileAndCommitGraph,
+  precomputeFragmentEmbeddings,
   getExistingSystemEntities,
   generateNodeMarkdownSummary,
   docTimestamp,
