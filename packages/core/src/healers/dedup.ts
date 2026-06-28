@@ -24,6 +24,7 @@ import { recordAlias } from "../alias.js";
 import { markNodesDirty } from "./heal-scope.js";
 import { proposeMerge } from "./review-queue.js";
 import { normalizeLabel, isNumeronymPair } from "./normalize.js";
+import { annCandidatePairs } from "./dedup-ann.js";
 import { fullHealContext, confirmedJudge, type HealContext } from "./heal-context.js";
 import { createLogger } from "../logger.js";
 
@@ -187,47 +188,126 @@ interface Candidate {
 }
 
 /**
+ * Per-node forms, precomputed ONCE (O(n)) so the candidate loop never re-derives them — the original
+ * code called normalizeLabel inside the O(n²) pair loop, so a single label was re-normalized thousands
+ * of times (the scale-harness finding: ~18h for a full pass at 100k). These same forms are the BLOCKING
+ * keys (bucketKeys) so we only compare plausible pairs instead of every pair.
+ */
+export interface Prepped {
+  node: NodeRow;
+  norm: string; // normalizeLabel(label) — for normEqual + near-dup tokens
+  tokens: string[]; // non-generic tokens of `norm` — for near-dup containment + token blocking
+  acrKey: string | null; // single-word letters (2–6) — the acronym side of an acronym match
+  initKey: string | null; // multi-word initials — the full-name side
+  numTokenSigs: string[]; // signatures of numeronym-shaped tokens (k8s -> "k:8:s")
+  fullWordSigs: string[]; // signatures a numeronym could match (kubernetes -> "k:8:s")
+}
+
+const acrInitials = (s: string) => s.trim().split(/\s+/).filter(Boolean).map((w) => w[0]).join("").toUpperCase();
+const acrLetters = (s: string) => s.replace(/[^a-z0-9]/gi, "").toUpperCase();
+
+function prep(node: NodeRow): Prepped {
+  const norm = normalizeLabel(node.label);
+  const tokens = norm.split(/\s+/).filter((t) => t && !GENERIC_LABEL_WORDS.has(t));
+  const words = node.label.trim().split(/\s+/).filter(Boolean);
+  let acrKey: string | null = null;
+  let initKey: string | null = null;
+  if (words.length === 1) {
+    const a = acrLetters(node.label);
+    if (a.length >= 2 && a.length <= 6) acrKey = a;
+  } else if (words.length >= 2) {
+    initKey = acrInitials(node.label);
+  }
+  const numTokenSigs: string[] = [];
+  const fullWordSigs: string[] = [];
+  for (const t of node.label.toLowerCase().split(/\s+/).filter(Boolean)) {
+    if (t.length >= 2) fullWordSigs.push(`${t[0]}:${t.length - 2}:${t[t.length - 1]}`);
+    const m = t.match(/^([a-z])(\d+)([a-z])$/i);
+    if (m) numTokenSigs.push(`${m[1].toLowerCase()}:${Number(m[2])}:${m[3].toLowerCase()}`);
+  }
+  return { node, norm, tokens, acrKey, initKey, numTokenSigs, fullWordSigs };
+}
+
+/** Near-dup containment on precomputed tokens (mirrors isNearDuplicate on the normalized forms). */
+function nearDupTokens(a: string[], b: string[]): boolean {
+  if (a.length === 0 || b.length === 0) return false;
+  const A = new Set(a);
+  const B = new Set(b);
+  const [small, big] = A.size <= B.size ? [A, B] : [B, A];
+  for (const t of small) if (!big.has(t)) return false;
+  return true;
+}
+
+/** Numeronym match on precomputed sigs (mirrors isNumeronymPair: a numeronym token vs a full word). */
+function numeronymMatch(a: Prepped, b: Prepped): boolean {
+  const hit = (xs: string[], ys: string[]) => {
+    const s = new Set(ys);
+    return xs.some((x) => s.has(x));
+  };
+  return hit(a.numTokenSigs, b.fullWordSigs) || hit(b.numTokenSigs, a.fullWordSigs);
+}
+
+/**
  * Build above-threshold candidate pairs, highest similarity first.
  * Same-type pairs use simThreshold; DIFFERENT-type pairs use the stricter crossTypeSimThreshold,
  * so the same entity extracted under inconsistent types (e.g. a token typed Condition vs Action)
  * can still be caught and merged, without loosely merging genuinely different concepts.
+ *
+ * SCALE (exact, no recall change): each node's normalized form + structural keys are precomputed ONCE
+ * (`prep`, O(n)) instead of inside the pair loop — the original re-ran normalizeLabel for every pair, so
+ * a single label was normalized thousands of times (the scale-harness finding). This is a large
+ * constant-factor win that produces the IDENTICAL candidate set. The pair loop itself is still O(n²) in
+ * cosine; making it sub-quadratic needs an ANN/LSH index over embeddings and carries a recall tradeoff
+ * (a pure-cosine pair with no lexical/structural overlap could be missed) — tracked as the next step in
+ * docs/subsystems/SCALE.md, not folded silently into this exact fix.
  */
-export function buildCandidates(nodes: NodeRow[], scope?: Set<string> | null): Candidate[] {
-  const embedded = nodes.filter((n) => n.embedding !== null);
+export function buildCandidates(nodes: NodeRow[], scope?: Set<string> | null, opts?: { ann?: boolean }): Candidate[] {
+  // `opts.ann` forces the full-pass strategy (used by the scale harness + recall test to compare both
+  // deterministically); production omits it and reads the config flag.
+  const useAnn = opts?.ann ?? config.dedupAnnEnabled;
+  const prepped = nodes.filter((n) => n.embedding !== null).map(prep);
   const candidates: Candidate[] = [];
   const seen = new Set<string>();
   const pairKey = (a: NodeRow, b: NodeRow) => (a.id < b.id ? `${a.id}|${b.id}` : `${b.id}|${a.id}`);
 
-  const consider = (a: NodeRow, b: NodeRow): void => {
-    if (a.id === b.id) return;
-    const key = pairKey(a, b);
-    if (seen.has(key)) return; // both ends scoped -> seen from both loops; count once
-    seen.add(key);
-    const sim = cosineSimilarity(a.embedding as number[], b.embedding as number[]);
-    const threshold = a.type === b.type ? config.simThreshold : config.crossTypeSimThreshold;
-    // Normalize first (expand numeronyms/abbreviations, un-CamelCase, strip version tags, singularize)
-    // so cryptic short-forms line up with their full names BEFORE the cheap structural checks. These
-    // checks only WIDEN the candidate set — the LLM judge still decides MATCH/DISTINCT — so a stray
-    // hit just costs one judge call, never a silent merge.
-    const na = normalizeLabel(a.label);
-    const nb = normalizeLabel(b.label);
-    const acronym = isAcronymPair(a.label, b.label); // initialisms: "CIS" ~ "Customer Identity Service"
-    const near = isNearDuplicate(na, nb); // containment on normalized forms: "K8s" ~ "Kubernetes Cluster"
-    const numeronym = isNumeronymPair(a.label, b.label); // "K8s" ~ "Kubernetes", "i18n" ~ "Internationalization"
-    const normEqual = na.length > 0 && na === nb; // "UserServiceV2" ~ "user_service"
+  // The cosine + structural confirm. No dedup HERE: only the scoped loop can reach a pair twice (from
+  // both endpoints), so it dedups inline. The full + ANN paths each yield every pair exactly once, so
+  // they skip the `seen` Set entirely — CRITICAL at scale: a `seen` over all O(n²) pairs is ~2GB at 10k
+  // and OOMs at 100k (a soak finding). Candidate output is unchanged (seen never filtered those paths).
+  const evaluate = (a: Prepped, b: Prepped): void => {
+    const sim = cosineSimilarity(a.node.embedding as number[], b.node.embedding as number[]);
+    const threshold = a.node.type === b.node.type ? config.simThreshold : config.crossTypeSimThreshold;
+    // All flags use PRECOMPUTED per-node forms (same semantics as isAcronymPair / isNearDuplicate /
+    // isNumeronymPair / normEqual, just not re-derived per pair). Candidate-gen only WIDENS the set — the
+    // LLM judge still decides MATCH/DISTINCT — so a stray hit just costs one judge call, never a merge.
+    const acronym = (a.acrKey !== null && a.acrKey === b.initKey) || (b.acrKey !== null && b.acrKey === a.initKey);
+    const near = nearDupTokens(a.tokens, b.tokens); // "Billing System" ~ "Acme Billing System"
+    const numeronym = numeronymMatch(a, b); // "K8s" ~ "Kubernetes"
+    const normEqual = a.norm.length > 0 && a.norm === b.norm; // "UserServiceV2" ~ "user_service"
     const flagged = acronym || near || numeronym || normEqual;
-    if (sim >= threshold || flagged) {
-      candidates.push({ a, b, sim: flagged ? Math.max(sim, 0.98) : sim });
-    }
+    if (sim >= threshold || flagged) candidates.push({ a: a.node, b: b.node, sim: flagged ? Math.max(sim, 0.98) : sim });
   };
 
   if (scope && scope.size > 0) {
-    // Incremental: only compare pairs that TOUCH a changed node. O(|scope| x n) cosines instead of
-    // the full O(n^2) — the key scale win, since on a settled graph only a handful of nodes are dirty.
-    const scoped = embedded.filter((n) => scope.has(n.id));
-    for (const a of scoped) for (const b of embedded) consider(a, b);
+    // Incremental: only compare pairs that TOUCH a changed node. O(|scope| x n) cosines instead of the
+    // full O(n^2) — the key scale win, since on a settled graph only a handful of nodes are dirty. A pair
+    // with BOTH ends in scope is reached from both loops, so this path (and ONLY this path) dedups via
+    // `seen` (bounded by O(|scope|·n), small). (Already sub-quadratic, so ANN is not applied here.)
+    const scoped = prepped.filter((p) => scope.has(p.node.id));
+    for (const a of scoped) for (const b of prepped) {
+      if (a.node.id === b.node.id) continue;
+      const key = pairKey(a.node, b.node);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      evaluate(a, b);
+    }
+  } else if (useAnn) {
+    // OPT-IN sub-quadratic full pass: LSH + lexical blocking proposes plausible pairs (already unique);
+    // `evaluate` still confirms each with the exact cosine + structural check. Approximate by design.
+    for (const [i, j] of annCandidatePairs(prepped)) evaluate(prepped[i], prepped[j]);
   } else {
-    for (let i = 0; i < embedded.length; i++) for (let j = i + 1; j < embedded.length; j++) consider(embedded[i], embedded[j]);
+    // Default: exact full O(n^2) all-pairs pass. i<j visits each pair exactly once — no dedup Set needed.
+    for (let i = 0; i < prepped.length; i++) for (let j = i + 1; j < prepped.length; j++) evaluate(prepped[i], prepped[j]);
   }
   candidates.sort((x, y) => y.sim - x.sim);
   return candidates;

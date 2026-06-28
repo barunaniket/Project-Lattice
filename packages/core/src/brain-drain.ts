@@ -8,7 +8,7 @@
  */
 
 import { graphMutationLock } from "./lock.js";
-import { getExistingSystemEntities, reconcileAndCommitGraph } from "./database.js";
+import { getExistingSystemEntities, reconcileAndCommitGraph, precomputeFragmentEmbeddings } from "./database.js";
 import { streamAndExtractGraph } from "./extractor.js";
 import { getNeighbors, tagChunkEntities } from "./rag/vectorstore.js";
 import {
@@ -36,7 +36,9 @@ async function processBrainTask(task: BrainTask): Promise<void> {
     if (task.documentDate) fragment.document_date = task.documentDate;
 
     const prov = provenanceFor((task.sourceClass as SourceClass) ?? "doc", task.sourceRef ?? task.docId, task.sourceAuthority ?? undefined);
-    await graphMutationLock.runExclusive(() => reconcileAndCommitGraph(fragment, prov));
+    // Embed-before-lock: compute vectors outside graphMutationLock so the network call doesn't block healers.
+    const embeddings = await precomputeFragmentEmbeddings(fragment);
+    await graphMutationLock.runExclusive(() => reconcileAndCommitGraph(fragment, prov, embeddings));
     await tagChunkEntities(task.docId, [task.chunkIndex], fragment.nodes.map((n) => n.id));
 
     await markBrainTaskDone(task.id);

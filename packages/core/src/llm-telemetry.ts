@@ -22,10 +22,12 @@ interface LaneAcc {
   waitMsTotal: number;
   latencies: number[]; // capped ring buffer for percentiles
   lastCallAt: number;
+  lastOkAt: number; // last SUCCESSFUL call — a stale value while the lane keeps erroring = an outage
+  consecutiveFailures: number; // reset on any success; the silent-freeze signal when it climbs
 }
 
 const LAT_CAP = 500;
-const blank = (): LaneAcc => ({ calls: 0, errors: 0, rateLimited: 0, opMsTotal: 0, waitMsTotal: 0, latencies: [], lastCallAt: 0 });
+const blank = (): LaneAcc => ({ calls: 0, errors: 0, rateLimited: 0, opMsTotal: 0, waitMsTotal: 0, latencies: [], lastCallAt: 0, lastOkAt: 0, consecutiveFailures: 0 });
 const acc: Record<Lane, LaneAcc> = { extraction: blank(), embedding: blank(), judge: blank() };
 
 /** Map a withRetry/extraction call label to the lane whose PROVIDER (and rate limit) it hits — this is
@@ -48,6 +50,12 @@ export function recordLaneCall(lane: Lane, opMs: number, waitMs: number, rateLim
   a.opMsTotal += opMs;
   a.waitMsTotal += waitMs;
   a.lastCallAt = Date.now();
+  if (ok) {
+    a.lastOkAt = a.lastCallAt;
+    a.consecutiveFailures = 0;
+  } else {
+    a.consecutiveFailures += 1;
+  }
   a.latencies.push(opMs);
   if (a.latencies.length > LAT_CAP) a.latencies.shift();
 }
@@ -67,6 +75,8 @@ export interface LaneStat {
   p95OpMs: number;
   avgThrottleWaitMs: number;
   lastCallAt: number | null;
+  lastOkAt: number | null;
+  consecutiveFailures: number;
 }
 
 /** Snapshot of all three lanes for `/metrics`. */
@@ -83,7 +93,50 @@ export function laneStats(): Record<Lane, LaneStat> {
       p95OpMs: pct(a.latencies, 0.95),
       avgThrottleWaitMs: a.calls ? Math.round(a.waitMsTotal / a.calls) : 0,
       lastCallAt: a.lastCallAt || null,
+      lastOkAt: a.lastOkAt || null,
+      consecutiveFailures: a.consecutiveFailures,
     };
   }
   return out;
+}
+
+export interface LaneAlert {
+  lane: Lane;
+  severity: "warning" | "critical";
+  consecutiveFailures: number;
+  lastOkAt: number | null;
+  message: string;
+}
+
+// How many consecutive failures before a lane is "down". Read directly (telemetry keeps zero deps to
+// avoid an import cycle with config/extractor/llm).
+const ALERT_AFTER = Math.max(1, Number(process.env.LATTICE_LANE_ALERT_FAILURES ?? 3));
+
+// What an outage of each lane actually breaks — so an alert says *why it matters*, not just "errors".
+const LANE_IMPACT: Record<Lane, string> = {
+  judge: "healers & reasoning are failing safe (no mutations) — the brain has effectively stopped self-healing",
+  extraction: "fact extraction is stalled — new documents are indexed for RAG but not entering the brain graph",
+  embedding: "new nodes are committing without vectors — dedup is degraded until the lane recovers",
+};
+
+/**
+ * Lanes that have failed `ALERT_AFTER`+ times in a row — i.e. an ongoing outage the operator must see.
+ * This is the antidote to the silent freeze: when the (free, local) judge lane dies, healers quietly do
+ * nothing; surfacing it at `/health` + `/metrics` makes that visible instead of invisible.
+ */
+export function laneAlerts(): LaneAlert[] {
+  const alerts: LaneAlert[] = [];
+  for (const lane of Object.keys(acc) as Lane[]) {
+    const a = acc[lane];
+    if (a.consecutiveFailures >= ALERT_AFTER) {
+      alerts.push({
+        lane,
+        severity: lane === "judge" ? "critical" : "warning",
+        consecutiveFailures: a.consecutiveFailures,
+        lastOkAt: a.lastOkAt || null,
+        message: `${lane} lane down: ${a.consecutiveFailures} consecutive failures — ${LANE_IMPACT[lane]}`,
+      });
+    }
+  }
+  return alerts;
 }

@@ -29,6 +29,7 @@ links onward to the others.
 | Doc | What it's for |
 |---|---|
 | [subsystems/HEALER_IMPROVEMENTS.md](subsystems/HEALER_IMPROVEMENTS.md) | The self-healing layer's optimization log + the heal-quality eval (`npm run eval:heal`, suites A–D) and scorecard. |
+| [subsystems/SCALE.md](subsystems/SCALE.md) | The scale-proofing workstream — the free scale harness (`npm run scale`), measured findings (the dedup O(n²) wall), and the fixes. |
 | [subsystems/TIER1_REASONING.md](subsystems/TIER1_REASONING.md) | The Tier-1 reasoning layer (causal / temporal / uncertainty / explainability): build record, test plan, and an honest "works-now vs latent vs unproven" assessment. |
 
 ---

@@ -154,6 +154,17 @@ const base = {
   // as a :HealProposal for human review instead of silently keeping it split forever — the judge is
   // deliberately conservative on ambiguous aliases ("Metrics Service" vs "Metrics API").
   dedupReviewSimThreshold: envFloat("LATTICE_DEDUP_REVIEW_SIM", 0.9),
+  // --- Sub-quadratic dedup blocking (ANN/LSH) — OPT-IN, default OFF. ---
+  // The full (non-incremental) candidate pass is O(n²) all-pairs cosine — the bulk-bootstrap wall
+  // (~hours @100k; see docs/subsystems/SCALE.md). With this ON, a random-hyperplane LSH index over
+  // embeddings generates only near-neighbour pairs (∪ the EXACT lexical buckets), making the pass
+  // sub-quadratic. This is APPROXIMATE: a high-cosine pair with no lexical overlap that LSH misses can
+  // be dropped (≈98–99% recall). A real recall tradeoff → an explicit decision, never on by default.
+  // Steady-state healing (the incremental dirty-set path) is unaffected; this only changes the full pass.
+  dedupAnnEnabled: envBool("LATTICE_DEDUP_ANN", false),
+  dedupAnnTables: envInt("LATTICE_DEDUP_ANN_TABLES", 8), // L: more tables → higher recall, more work
+  dedupAnnBits: envInt("LATTICE_DEDUP_ANN_BITS", 16), // K: bits/table → smaller buckets, lower recall
+  dedupAnnMaxBucket: envInt("LATTICE_DEDUP_ANN_MAX_BUCKET", 512), // cap per-bucket pairs (anti-blowup)
 
   // --- Timeline healer ---
   // Max supersession-judge LLM calls per cycle. Retirement only happens on a confirmed

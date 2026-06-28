@@ -168,7 +168,7 @@ async function main(): Promise<void> {
 
   // ---- JOIN scoring (from final healed graph) ----
   const finalNodes = await withSession(async (s) => {
-    const res = await s.run(`MATCH (n:LatticeNode) WHERE coalesce(n.status,'active')='active' RETURN n.id AS id, n.label AS label`);
+    const res = await s.run(`MATCH (n:LatticeNode) WHERE n.status = 'active' RETURN n.id AS id, n.label AS label`);
     return res.records.map((r) => ({ id: r.get("id") as string, label: r.get("label") as string }));
   });
 

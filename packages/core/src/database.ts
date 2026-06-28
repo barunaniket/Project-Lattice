@@ -47,6 +47,53 @@ export async function getExistingSystemEntities(): Promise<
 }
 
 /**
+ * Compute embeddings for a fragment's new / label-changed nodes BEFORE the graph mutation lock is taken,
+ * so the (slow) embedding network call never runs inside `graphMutationLock` blocking the healers. The
+ * result is a label→vector cache to hand to `reconcileAndCommitGraph`. Read-only; takes NO lock.
+ *
+ * Race-safety: `embedding_label` is read outside the lock, so a concurrent commit could change a node's
+ * label between this read and the locked commit. That can only ever produce a cache MISS inside the lock
+ * (resolved there by a small in-lock embed), never a wrong vector — embeddings are deterministic per
+ * label, so a hit is always correct and a miss is always safe. On a network failure here, the locked
+ * commit retries the misses in-lock and, failing that, the dedup healer lazily backfills.
+ */
+export async function precomputeFragmentEmbeddings(
+  fragment: GraphFragment
+): Promise<Map<string, number[]>> {
+  const cache = new Map<string, number[]>();
+  if (fragment.nodes.length === 0) return cache;
+
+  // Read the current embedding_label for each fragment node (absent => a new node => needs embedding).
+  const existing = await withSession(async (session) => {
+    const res = await session.run(
+      `UNWIND $ids AS id MATCH (n:LatticeNode { id: id }) RETURN n.id AS id, n.embedding_label AS embeddingLabel`,
+      { ids: fragment.nodes.map((n) => n.id) }
+    );
+    const m = new Map<string, string | null>();
+    for (const r of res.records) m.set(r.get("id") as string, (r.get("embeddingLabel") ?? null) as string | null);
+    return m;
+  });
+
+  // Distinct labels whose vector is new or stale — exactly the set the locked commit will (re)embed.
+  const labels = [...new Set(
+    fragment.nodes.filter((n) => (existing.get(n.id) ?? null) !== n.label).map((n) => n.label)
+  )];
+  if (labels.length === 0) return cache;
+
+  try {
+    const vecs = await embedBatch(labels);
+    labels.forEach((l, i) => cache.set(l, vecs[i]));
+  } catch (err) {
+    // Non-fatal: the locked commit retries misses in-lock; the dedup healer backfills anything left.
+    log.warn("pre-lock fragment embedding failed; will resolve in-lock / lazily backfill", {
+      count: labels.length,
+      err: (err as Error).message,
+    });
+  }
+  return cache;
+}
+
+/**
  * Reconciles and commits an extracted graph fragment into Memgraph.
  *
  * Upgrades over the original:
@@ -60,11 +107,16 @@ export async function getExistingSystemEntities(): Promise<
  * NOTE: this function does NOT take the graph mutation lock; the caller (ingest drain)
  * wraps it so the commit is serialized against healing.
  *
- * @param sourceDoc identifier of the document this fragment came from (provenance).
+ * @param provenance commit-time provenance (source class/authority/ref), never extracted by the LLM.
+ * @param precomputedEmbeddings optional label→vector cache produced by `precomputeFragmentEmbeddings`
+ *   BEFORE the lock, so the embedding network call doesn't run inside `graphMutationLock`. Any label not
+ *   in the cache (a label-flip race, or a legacy caller that passes nothing) falls back to an in-lock
+ *   embed — so behavior is identical with or without the cache, just with the network moved out.
  */
 export async function reconcileAndCommitGraph(
   fragment: GraphFragment,
-  provenance?: Provenance
+  provenance?: Provenance,
+  precomputedEmbeddings?: Map<string, number[]>
 ): Promise<void> {
   // Default to "" (never undefined): Memgraph rejects an undefined query param, and an undated doc must
   // commit cleanly — docTimestamp("") -> 0 keeps it from out-recencing dated facts.
@@ -115,25 +167,39 @@ export async function reconcileAndCommitGraph(
         }
       );
 
-      // (Re)embed only nodes whose label changed or that are new — a single batched embed call.
+      // (Re)embed only nodes whose label changed or that are new. Resolve each vector from the PRE-LOCK
+      // cache first (so the network call already happened outside graphMutationLock); only genuine cache
+      // misses — a label that changed between the pre-lock read and this commit, or a caller that passed
+      // no cache — fall back to an in-lock embed. A cached hit is always correct (embeddings are
+      // deterministic per label), so the cache never introduces a stale/wrong vector.
       const toEmbed = res.records
         .filter((r) => (r.get("embeddingLabel") ?? null) !== r.get("label"))
         .map((r) => ({ id: r.get("id") as string, label: r.get("label") as string }));
       if (toEmbed.length > 0) {
-        try {
-          const vectors = await embedBatch(toEmbed.map((n) => n.label));
+        const cache = new Map<string, number[]>(precomputedEmbeddings ?? []);
+        const missing = [...new Set(toEmbed.map((n) => n.label).filter((l) => !cache.has(l)))];
+        if (missing.length > 0) {
+          try {
+            const vecs = await embedBatch(missing);
+            missing.forEach((l, i) => cache.set(l, vecs[i]));
+          } catch (err) {
+            // Non-fatal: nodes left without a vector are lazily backfilled by the dedup healer.
+            log.warn("in-lock embedding (cache miss) failed; some nodes committed without vectors", {
+              count: missing.length,
+              err: (err as Error).message,
+            });
+          }
+        }
+        const rows = toEmbed
+          .filter((n) => cache.has(n.label))
+          .map((n) => ({ id: n.id, label: n.label, vec: cache.get(n.label)! }));
+        if (rows.length > 0) {
           await session.run(
             `UNWIND $rows AS row
              MATCH (n:LatticeNode { id: row.id })
              SET n.embedding = row.vec, n.embedding_label = row.label`,
-            { rows: toEmbed.map((n, i) => ({ id: n.id, label: n.label, vec: vectors[i] })) }
+            { rows }
           );
-        } catch (err) {
-          // Non-fatal: the dedup healer lazily backfills missing embeddings later.
-          log.warn("batch embedding failed; nodes committed without vectors", {
-            count: toEmbed.length,
-            err: (err as Error).message,
-          });
         }
       }
     }

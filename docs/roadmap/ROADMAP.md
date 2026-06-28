@@ -96,8 +96,17 @@ substrate everything below builds on. Kept here as a one-line ledger, not as ope
 - ✅ **429 backoff on failed brain batches** *(already done)* — `markBrainTaskFailureOrRetry`
   (`rag/brain-queue.ts`) sets `next_attempt_at = now + ingestBackoffBaseMs * 2^attempts` and the claim
   query filters `coalesce(t.next_attempt_at,0) <= $now`, so a failing task backs off exponentially.
+- 🟡 **Scale proof — STARTED** *(the #1 unproven risk; see [../subsystems/SCALE.md](../subsystems/SCALE.md))*.
+  A **free scale harness** (`npm run scale`) now measures the graph algorithms at volume with synthetic
+  data + a fake-judge stub — **no LLM credits, no dataset, no rate limits** (the heal loop's LLM cost is
+  budget-capped, so scale = graph-algorithm cost). First finding: dedup `buildCandidates` is **O(n²)**
+  (~18h for a full pass @100k). **Hotspot #2 fixed (exact):** per-node forms are precomputed once instead
+  of re-normalizing per pair → **~5–9× faster, identical candidates, all tests green** (~18h → ~2–4h
+  @100k), guarded by `test/dedup-blocking.test.ts`. **Hotspot #1 (sub-quadratic blocking via ANN/LSH)** is
+  the deliberate next step — it carries a recall tradeoff, so it's an explicit decision, not a silent perf
+  change. Backlog: full-graph scans, the sargable filter (below), memory, sustained soak.
 - ⬜ **Sargable rewrite** — a couple of `coalesce(n.status,'active')='active'` filters defeat the status
-  index; rewrite to `WHERE n.status='active'`.
+  index; rewrite to `WHERE n.status='active'`. *(Now tracked as a measured scale item in SCALE.md.)*
 - ⬜ **Multi-hop retrieval round-trips** — `graphContextMultiHop` does ~4 sequential Cypher round-trips; collapsible.
 - ⬜ **Agent-memory steps 3–4** — action-boundary fields (`safe_to_act_when`/`expires_at`/`avoid`) on
   promoted memories; commitments via the `Scheduler` for timed follow-ups.

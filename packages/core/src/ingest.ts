@@ -15,7 +15,7 @@ import { createHash } from "node:crypto";
 import { withSession } from "./db.js";
 import { graphMutationLock } from "./lock.js";
 import { streamAndExtractGraph } from "./extractor.js";
-import { getExistingSystemEntities, reconcileAndCommitGraph } from "./database.js";
+import { getExistingSystemEntities, reconcileAndCommitGraph, precomputeFragmentEmbeddings } from "./database.js";
 import { chunkText } from "./rag/chunk.js";
 import { indexChunks, setChunkEntities } from "./rag/vectorstore.js";
 import { isImportant } from "./rag/importance.js";
@@ -310,8 +310,11 @@ export async function drainBrainBatchOnce(): Promise<number> {
     const fragment = await streamAndExtractGraph(combined, existing);
     fragment.document_date = batch[0].documentDate; // whole batch shares one date
 
-    // All daily-batch docs share one source class; attribute the batch's facts to its provenance.
-    await graphMutationLock.runExclusive(() => reconcileAndCommitGraph(fragment, batch[0].prov));
+    // Embed new/changed nodes BEFORE taking the lock (embed-before-lock) so the embedding network call
+    // doesn't block healers; the commit resolves vectors from this cache. All daily-batch docs share one
+    // source class; attribute the batch's facts to its provenance.
+    const embeddings = await precomputeFragmentEmbeddings(fragment);
+    await graphMutationLock.runExclusive(() => reconcileAndCommitGraph(fragment, batch[0].prov, embeddings));
 
     // Bridge: link each message's chunks to the batch's entities (coarse — same-day related msgs).
     const entityIds = fragment.nodes.map((n) => n.id);

@@ -29,6 +29,31 @@ export function staticSqlCheck(sql: string): SqlVerdict {
   return { ok: true };
 }
 
+// Identifiers that, if referenced, force the semantic judge to weigh in regardless of shape.
+const SENSITIVE = /\b(password|passwd|salary|salaries|ssn|social_security|secret|api_?key|tokens?|credit_card|card_number|cvv|pii)\b/i;
+
+/**
+ * An obviously-safe read-only aggregate that needs no semantic judge: a single SELECT whose projection
+ * is aggregate-only (COUNT/SUM/AVG/MIN/MAX), with no JOIN and no subquery, that references no
+ * sensitive-looking identifier. COUNT(*) reveals only cardinality; a bounded aggregate over a
+ * non-sensitive column reveals a single number, not rows. This is the documented false-rejection case
+ * ("how many deals closed in Q2?" → `SELECT COUNT(*) …`) and it must keep working even when the judge
+ * lane is unavailable. Anything broader (bare columns, GROUP-BY keys, joins, CTEs, subqueries, or a
+ * sensitive identifier) still goes to the judge.
+ */
+export function isObviouslySafeAggregate(sql: string): boolean {
+  const s = sql.trim();
+  if (!/^select\b/i.test(s)) return false; // WITH/CTEs still go to the judge
+  if (/\bjoin\b/i.test(s)) return false; // no cross/cartesian-join resource blowups
+  if (/\(\s*select\b/i.test(s)) return false; // no subqueries
+  if (SENSITIVE.test(s)) return false; // sensitive-looking → judge decides
+  const m = s.match(/^select\s+(.+?)\s+from\b/i);
+  if (!m) return false;
+  const AGG = /^(count|sum|avg|min|max)\s*\(/i;
+  const items = m[1].split(",").map((x) => x.trim());
+  return items.length > 0 && items.every((it) => AGG.test(it)); // projection must be aggregate-only
+}
+
 /** LLM semantic safety judge (judge lane). Returns true only on a clean SAFE; fail-safe otherwise. */
 export async function judgeSqlSafe(sql: string, question: string): Promise<boolean> {
   const out = (
@@ -50,6 +75,9 @@ export async function judgeSqlSafe(sql: string, question: string): Promise<boole
 export async function verifySql(sql: string, question: string): Promise<SqlVerdict> {
   const stat = staticSqlCheck(sql);
   if (!stat.ok) return stat;
+  // Plain read-only aggregates skip the judge entirely — fixes the documented false-rejection of
+  // COUNT/SUM queries and keeps them answerable even when the judge lane is down.
+  if (isObviouslySafeAggregate(sql)) return { ok: true };
   if (!config.sqlJudgeEnabled) return { ok: true };
   const safe = await judgeSqlSafe(sql, question);
   return safe ? { ok: true } : { ok: false, reason: "rejected by the SQL safety judge (possibly unsafe intent)" };
