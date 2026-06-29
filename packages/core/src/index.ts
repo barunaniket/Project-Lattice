@@ -194,6 +194,7 @@ export { recordAlias, loadAliases, formatAliasHint } from "./alias.js";
 export { mineSignalWords, recordImportanceSignal, refreshPromotedKeywords } from "./rag/learned-keywords.js";
 export { runTimelineHealer } from "./healers/timeline.js";
 export { runDedupHealer } from "./healers/dedup.js";
+export { dedupCacheStats, resetDedupCache } from "./healers/dedup-cache.js";
 export { runRedundancyHealer } from "./healers/redundancy.js";
 export { runIntegrityHealer } from "./healers/integrity.js";
 export { runContradictionHealer } from "./healers/contradiction.js";
@@ -205,7 +206,7 @@ export {
   whatIf,
 } from "./impact.js";
 export type { ImpactReport, ImpactDependent, ImpactOwner, ImpactProcedure, ImpactPrediction, CausalPrecedent, WhatIfReport } from "./impact.js";
-export { runAllHealers } from "./healers/index.js";
+export { runAllHealers, healTimings } from "./healers/index.js";
 export type { HealSummary } from "./healers/index.js";
 export { listFrozenRefs, unfreezeRef } from "./healers/heal-damper.js";
 export { listHealProposals, resolveHealProposal, openProposalCount } from "./healers/review-queue.js";

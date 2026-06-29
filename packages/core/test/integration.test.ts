@@ -2,7 +2,9 @@ import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { withSession, initSchema, closeDriver } from "../src/db.js";
 import { runTimelineHealer } from "../src/healers/timeline.js";
 import { runIntegrityHealer } from "../src/healers/integrity.js";
+import { reviseBeliefs } from "../src/healers/reasoner.js";
 import { mergeNodes } from "../src/healers/dedup.js";
+import { getActiveNodes, evictFromCache, resetDedupCache } from "../src/healers/dedup-cache.js";
 import { revertHeal, recordHeal, getHealEvent, getHealsForEdge } from "../src/heal-audit.js";
 import { reconcileAndCommitGraph } from "../src/database.js";
 import { provenanceFor } from "../src/provenance.js";
@@ -194,6 +196,125 @@ describe.skipIf(!runDb)("healers (integration)", () => {
       s.run(`MATCH (n:LatticeNode { id:'test_loop' })-[r:CONNECTION]->(n) RETURN count(r) AS n`)
     );
     expect(Number(restored.records[0].get("n"))).toBe(1);
+  });
+
+  it("integrity (scoped) catches a dangling edge iff the tombstoned endpoint is in scope", async () => {
+    // The shape a dedup merge leaves behind: active A -> tombstoned B (a dangling edge). The
+    // scope-before-load change pushes the dirty filter INTO Cypher, so this asserts (a) an
+    // out-of-scope cycle does NOT touch the edge (the filter really filters), and (b) once the
+    // tombstoned endpoint is in scope — which the merge guarantees by re-marking it dirty — the
+    // dangling edge is still caught and removed (no leak).
+    await withSession((s) =>
+      s.run(`
+        MERGE (a:LatticeNode { id:'test_dangle_a' }) SET a.type='System', a.label='A', a.status='active', a.created_at=1
+        MERGE (b:LatticeNode { id:'test_dangle_b' }) SET b.type='System', b.label='B', b.status='tombstoned', b.created_at=1
+        MERGE (a)-[r:CONNECTION { type:'DEPENDS_ON' }]->(b)
+          SET r.valid_from='2026-06-01', r.valid_to='Infinity', r.document_date='2026-06-01'
+      `)
+    );
+
+    const mkCtx = (scope: Set<string> | null) => ({
+      scope,
+      frozen: new Set<string>(),
+      budget: 100,
+      escalateSamples: 1,
+      report: { candidates: 0, judgeCalls: 0, mutations: 0 },
+    });
+    const danglingCount = async () =>
+      Number(
+        (
+          await withSession((s) =>
+            s.run(
+              `MATCH (:LatticeNode { id:'test_dangle_a' })-[r:CONNECTION]->(:LatticeNode { id:'test_dangle_b' }) RETURN count(r) AS n`
+            )
+          )
+        ).records[0].get("n")
+      );
+
+    // Out-of-scope cycle: the Cypher scope filter must leave this edge untouched.
+    const skipped = await runIntegrityHealer(mkCtx(new Set(["test_unrelated"])));
+    expect(skipped).toBe(0);
+    expect(await danglingCount()).toBe(1);
+
+    // In-scope cycle (tombstoned endpoint is dirty): the dangling edge is caught and removed.
+    const repaired = await runIntegrityHealer(mkCtx(new Set(["test_dangle_b"])));
+    expect(repaired).toBeGreaterThanOrEqual(1);
+    expect(await danglingCount()).toBe(0);
+  });
+
+  it("reviseBeliefs retires an inferred edge when a MIDDLE premise dies (batched premise-key lookup)", async () => {
+    // Stated chain A->B->C plus the inferred transitive edge A->C derived from BOTH premises. This
+    // exercises the case where the dying premise (B->C) shares no endpoint with the inferred edge
+    // (A,C) — so the premise-key liveness check (not endpoint scoping) is what must catch it.
+    await withSession((s) =>
+      s.run(`
+        MERGE (a:LatticeNode { id:'test_rb_a' }) SET a.type='System', a.label='A', a.status='active', a.created_at=1
+        MERGE (b:LatticeNode { id:'test_rb_b' }) SET b.type='System', b.label='B', b.status='active', b.created_at=1
+        MERGE (c:LatticeNode { id:'test_rb_c' }) SET c.type='System', c.label='C', c.status='active', c.created_at=1
+        MERGE (a)-[r1:CONNECTION { type:'DEPENDS_ON' }]->(b) SET r1.valid_to='Infinity'
+        MERGE (b)-[r2:CONNECTION { type:'DEPENDS_ON' }]->(c) SET r2.valid_to='Infinity'
+        MERGE (a)-[ri:CONNECTION { type:'DEPENDS_ON' }]->(c)
+          SET ri.valid_to='Infinity', ri.inferred=true,
+              ri.derived_from=['test_rb_a|DEPENDS_ON|test_rb_b','test_rb_b|DEPENDS_ON|test_rb_c']
+      `)
+    );
+
+    const inferredValidTo = async () =>
+      (
+        await withSession((s) =>
+          s.run(
+            `MATCH (:LatticeNode { id:'test_rb_a' })-[r:CONNECTION { type:'DEPENDS_ON' }]->(:LatticeNode { id:'test_rb_c' })
+             WHERE coalesce(r.inferred,false)=true RETURN r.valid_to AS vt`
+          )
+        )
+      ).records[0].get("vt");
+
+    // All premises live -> the inference survives.
+    expect(await reviseBeliefs()).toBe(0);
+    expect(await inferredValidTo()).toBe("Infinity");
+
+    // Retire the MIDDLE premise B->C -> the inferred A->C must be retired (a premise died).
+    await withSession((s) =>
+      s.run(
+        `MATCH (:LatticeNode { id:'test_rb_b' })-[r:CONNECTION { type:'DEPENDS_ON' }]->(:LatticeNode { id:'test_rb_c' })
+         SET r.valid_to='2026-06-15'`
+      )
+    );
+    expect(await reviseBeliefs()).toBe(1);
+    expect(await inferredValidTo()).not.toBe("Infinity");
+  });
+
+  it("dedup cache: warms, reflects an in-scope change, and drops tombstoned nodes (both eviction routes)", async () => {
+    resetDedupCache();
+    await withSession((s) =>
+      s.run(`
+        MERGE (a:LatticeNode { id:'test_dc_a' }) SET a.type='System', a.label='Alpha', a.status='active', a.created_at=1, a.embedding=[0.1,0.2]
+        MERGE (b:LatticeNode { id:'test_dc_b' }) SET b.type='System', b.label='Beta',  b.status='active', b.created_at=2, b.embedding=[0.3,0.4]
+      `)
+    );
+    const byId = (rows: { id: string; label: string }[]) => new Map(rows.map((n) => [n.id, n]));
+
+    // Warm (scope === null = full read) sees both.
+    let rows = byId(await getActiveNodes(null));
+    expect(rows.get("test_dc_a")?.label).toBe("Alpha");
+    expect(rows.get("test_dc_b")?.label).toBe("Beta");
+
+    // A SCOPED refresh of {a} reflects a's DB change; b is served unchanged from memory.
+    await withSession((s) => s.run(`MATCH (n:LatticeNode { id:'test_dc_a' }) SET n.label='Alpha Prime'`));
+    rows = byId(await getActiveNodes(new Set(["test_dc_a"])));
+    expect(rows.get("test_dc_a")?.label).toBe("Alpha Prime");
+    expect(rows.get("test_dc_b")?.label).toBe("Beta");
+
+    // Route 1 — explicit eviction (the merge path, duplicate may be out of scope).
+    await withSession((s) => s.run(`MATCH (n:LatticeNode { id:'test_dc_b' }) SET n.status='tombstoned'`));
+    evictFromCache(["test_dc_b"]);
+    rows = byId(await getActiveNodes(new Set(["test_dc_a"])));
+    expect(rows.has("test_dc_b")).toBe(false);
+
+    // Route 2 — a tombstoned node that is IN scope is dropped by the scoped refresh, no explicit evict.
+    await withSession((s) => s.run(`MATCH (n:LatticeNode { id:'test_dc_a' }) SET n.status='tombstoned'`));
+    rows = byId(await getActiveNodes(new Set(["test_dc_a"])));
+    expect(rows.has("test_dc_a")).toBe(false);
   });
 
   it("provenance: best-source-wins on re-assert (both commit orderings) for nodes AND edges", async () => {

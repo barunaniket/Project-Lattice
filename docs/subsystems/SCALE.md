@@ -61,6 +61,82 @@ minutes/cycle — and the heal loop runs every 60 s, so this is the **highest-va
 
 ---
 
+## Fixes shipped (2026-06-30) — scope-before-load pass (the steady-state ~29 s/cycle)
+
+Directly attacks the steady-state finding above. Root cause across all three offenders was the same
+pattern — **scope-after-load**: each healer correctly scoped its *judge calls* to the dirty set, but
+first pulled the whole graph (all nodes + embeddings, or all active edges) out of Memgraph and only
+then narrowed down, so per-cycle cost tracked *graph size*, not *churn*. Each fix below makes the cost
+track the dirty set instead. All are **exact** (identical detection/candidate output) unless noted.
+
+| Fix | What | Where |
+|---|---|---|
+| **Integrity scope-in-Cypher** | The three detect queries (dangling / self-loop / bad-window) scanned **every** edge each cycle, then filtered to scope in memory. The dirty filter (`a.id IN $scope OR b.id IN $scope`, self-loop `n.id IN $scope`) is now pushed INTO Cypher; full scan only on the bulk/bootstrap pass (`scope === null`). Indexed by `:LatticeNode(id)`. | `healers/integrity.ts` |
+| **Reasoner scoped belief-revision** | `reviseBeliefs()` built an `activeKeys` set from **all active edges** every cycle to verify inference premises. Now it loads only the (small, bounded) inferred layer and re-resolves liveness of just the **premise keys** it references via one batched `UNWIND` — same orphan semantics, cost bounded by the inferred layer not the whole graph. Catches the middle-premise case (premise shares no endpoint with the inferred edge). | `healers/reasoner.ts` |
+| **Dedup scoped-refresh cache** | `readActiveNodes()` hauled **every** active node + its embedding from Memgraph each cycle (~800 MB @100k×1024-dim — the dominant cost). New in-process `dedup-cache.ts` keeps the active `NodeRow`s in memory and re-reads only the dirty **scope** nodes each cycle (evicting tombstoned ones; merges evict their duplicate directly), with a full re-warm every `LATTICE_DEDUP_CACHE_REWARM_CYCLES` (50) as a self-correcting safety net. The DB stays source of truth; the cache feeds only the pre-filter, so a stale entry can never cause a wrong merge. **Exact**: candidate set unchanged (micro harness still 24/49/99). Default ON (`LATTICE_DEDUP_CACHE`). | `healers/dedup.ts`, `healers/dedup-cache.ts`, `config.ts` |
+| **Dedup incremental LSH-probe index (Fix 1b)** | After the cache landed, the soak showed the dominant steady-state cost was dedup's `buildCandidates` compute — `O(|scope|·n)` cosines + `prep()` over **all** N nodes each cycle. A persistent blocking index (`dedup-index.ts`), kept warm incrementally by the cache (each node `prep()`-ed + LSH-signed ONCE on entry/change, not per cycle), lets each dirty node **probe** its lexical + LSH buckets (sub-linear) instead of scanning all n. Same blocking + recall as the opt-in full pass (shared `lshKeys()`); each proposed pair still gets the exact cosine/structural confirm + judge. **OPT-IN** (`LATTICE_DEDUP_ANN`, default OFF — keeps the ≈98–99% LSH recall tradeoff an explicit decision). | `healers/dedup-index.ts`, `dedup-prep.ts`, `dedup-ann.ts`, `dedup-cache.ts`, `dedup.ts` |
+| **Observability** | `/metrics` now reports `dedupCache` (size / estimatedBytes / warmed / cyclesSinceWarm / annIndexSize) and `healMs` (per-healer wall-clock of the last cycle) so the soak can confirm the win and attribute remaining cycle time. | `api/src/server.ts`, `healers/index.ts` |
+
+**Guarded by** new gated integration tests (`test/integration.test.ts`, need a throwaway Memgraph):
+scoped integrity catches a dangling edge iff the tombstoned endpoint is in scope; belief-revision
+retires an inference when a *middle* premise dies; the dedup cache warms, reflects an in-scope change,
+and drops tombstoned nodes via both eviction routes. Full unit suite + typecheck green; `buildCandidates`
+output unchanged (micro harness).
+
+### Measured (2026-06-29) — dim=1024, N=10k, fake judge
+
+The re-soak at **production dim=1024** surfaced a more useful picture than the headline. Three runs,
+N=10k, 100 dirty/cycle:
+
+| Run | judge throttle | dedup cache | incremental probe (Fix 1b) | steady-state median | RSS slope |
+|---|---|---|---|---|---|
+| A | ON (350ms, prod default) | ON | off | **34.5 s** | +2 MB/cycle |
+| B | OFF (expose scan/IO) | **OFF** | off | 11.0 s | +66 MB/cycle |
+| C | OFF (expose scan/IO) | **ON** | off | **9.8 s** | +45 MB/cycle |
+| **D** | OFF (expose scan/IO) | **ON** | **ON** | **0.63 s** | +6 MB/cycle |
+
+**What each run says:**
+- **The cache (Fix 1) is exact and real, but its size depends on N.** B→C isolates it: **−1.2 s/cycle
+  (~11%) and ~30% less heap churn** at 10k. The avoided read is `N×dim×8B` ≈ **80 MB @10k → ~800 MB
+  @100k**, so the win is **proportional to graph size** — modest here, large at 100k. (At 10k the DB
+  read is only ~1.2 s, *not* the ~20 s an early back-of-envelope guessed.)
+- **Run A (realistic throttle ON) is dominated by judge-call latency, which these fixes do NOT touch.**
+  The synthetic 2000-node dependency chain makes the reasoner generate ~60 inference candidates/cycle;
+  at 350 ms/judge that is ~21 s/cycle of pure throttle. Real graphs don't have a 2000-long linear
+  chain, so this is a harness artifact — but it's a reminder that **judge-call budget/throttle, not
+  scans, is the steady-state floor whenever a cycle judges a lot.**
+- **The dominant *scan* cost (runs B/C, throttle off) was dedup's `buildCandidates` COMPUTE** —
+  `O(|scope|·n)` cosines + `prep()` over all N nodes each cycle. **Fix 1b (run D) eliminates it:** the
+  persistent incremental LSH-probe index drops steady-state from **9.8 s → 0.63 s (~15.7×)** and RSS
+  growth from +45 → +6 MB/cycle (the per-cycle `prep()`-over-all-N allocation churn is gone). Same
+  command as C with `LATTICE_DEDUP_ANN=1`. This confirms deferring it until after the cache was correct
+  prioritization (the cache feeds the index). With the scan cost gone, the only remaining steady-state
+  floor is judge-call throttle (run A) — a budget/cadence question, not a scan one.
+- **Fix 2 (integrity) / Fix 3 (reasoner belief-revision) are not isolable here:** integrity is cheap at
+  this edge count, and the fake judge confirms no inferences, so there are **0 inferred edges** and
+  `reviseBeliefs` returns early — its scoping win only shows once a real judge populates the inferred
+  layer. Both are covered by the gated integration tests instead.
+- **The "RSS trending up" leak signal is GC lag, not a leak, and not from the cache.** It appears in BOTH
+  B and C (and is *smaller* with the cache on), the heap visibly reclaims between cycles (1.2 GB→0.4 GB),
+  and it's driven by per-cycle `prep()`/candidate allocation under back-to-back no-throttle cycles. Run A
+  (throttle on → GC has time) grew only +2 MB/cycle.
+
+**Bottom line:** the scope-before-load pass + Fix 1b take the scan/IO portion of a 10k/dim-1024 steady
+cycle from **11.0 s → 0.63 s (~17×)** with flat-ish memory, and the candidate set is recall-guarded
+(unit tests) — so dedup steady-state now tracks the dirty set, not graph size. The cache (Fix 1) is
+exact + default-on; the probe (Fix 1b) is opt-in behind `LATTICE_DEDUP_ANN`. The only remaining
+steady-state floor is judge-call throttle/budget (run A), which is a cadence question, not a scan one.
+Repro: `npm run scale:judge`, then
+`LATTICE_JUDGE_MIN_INTERVAL_MS=1 LATTICE_SOAK_DIM=1024 LATTICE_SOAK_N=10000 LATTICE_DEDUP_CACHE={0,1} LATTICE_DEDUP_ANN={0,1} LATTICE_JUDGE_BASE_URL=http://localhost:11499/v1 npm run soak`.
+
+> **Open / next:** validate at **100k** (the cache I/O win and the probe both grow with N, but so does
+> the warm-up cost; confirm the index memory + re-warm stay bounded). Consider making the probe
+> **default-on** once the recall tradeoff is accepted product-wide. The judge-throttle floor (run A) is
+> the next steady-state target if cycles judge heavily — a smarter-spend question (pre-filter before the
+> judge, cadence-by-dirtiness), tracked in `EFFICIENCY_REVIEW.md`.
+
+---
+
 ## Finding #1 — dedup `buildCandidates` is O(n²) (two hotspots)  — ✅ both addressed: precompute (exact, default) + sub-quadratic ANN/LSH (opt-in)
 
 **Where:** `packages/core/src/healers/dedup.ts` → `buildCandidates(nodes, scope)`.

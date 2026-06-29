@@ -52,6 +52,30 @@ function planesFor(dim: number, tables: number, bits: number): number[][] {
   return planes;
 }
 
+/**
+ * The L LSH bucket keys for one embedding (`${table}#${signbits}`), using the live config L/K and the
+ * cached hyperplanes for this dim. Exported so the persistent incremental index (`dedup-index.ts`) signs
+ * nodes IDENTICALLY to this full pass — same planes, same keys — so probe recall matches the full pass.
+ */
+export function lshKeys(emb: number[]): string[] {
+  const dim = emb.length;
+  if (dim === 0) return [];
+  const L = config.dedupAnnTables, K = config.dedupAnnBits;
+  const planes = planesFor(dim, L, K);
+  const keys: string[] = [];
+  for (let t = 0; t < L; t++) {
+    let bits = "";
+    for (let b = 0; b < K; b++) {
+      const plane = planes[t * K + b];
+      let dot = 0;
+      for (let d = 0; d < dim; d++) dot += emb[d] * plane[d];
+      bits += dot >= 0 ? "1" : "0";
+    }
+    keys.push(`${t}#${bits}`);
+  }
+  return keys;
+}
+
 interface Stats { droppedPairs: number; capHits: number; skippedBuckets: number }
 
 /** Numeric pair key (i<j) — cheaper than strings for the dedup Set. n·n ≤ 1e10 < 2^53, so it's exact. */
@@ -120,23 +144,11 @@ export function annCandidatePairs(prepped: Prepped[]): Array<[number, number]> {
   // 2. APPROXIMATE cosine blocking (LSH random-hyperplane sign buckets).
   const dim = prepped.find((p) => p.node.embedding)?.node.embedding?.length ?? 0;
   if (dim > 0) {
-    const L = config.dedupAnnTables, K = config.dedupAnnBits;
-    const planes = planesFor(dim, L, K);
     const lsh = new Map<string, number[]>();
     for (let idx = 0; idx < n; idx++) {
       const emb = prepped[idx].node.embedding;
       if (!emb) continue;
-      for (let t = 0; t < L; t++) {
-        let bits = "";
-        for (let b = 0; b < K; b++) {
-          const plane = planes[t * K + b];
-          let dot = 0;
-          for (let d = 0; d < dim; d++) dot += emb[d] * plane[d];
-          bits += dot >= 0 ? "1" : "0";
-        }
-        const key = `${t}#${bits}`;
-        (lsh.get(key) ?? lsh.set(key, []).get(key)!).push(idx);
-      }
+      for (const key of lshKeys(emb)) (lsh.get(key) ?? lsh.set(key, []).get(key)!).push(idx);
     }
     emitWithin(lsh, n, out, st, cap);
   }

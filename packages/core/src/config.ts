@@ -166,6 +166,16 @@ const base = {
   dedupAnnBits: envInt("LATTICE_DEDUP_ANN_BITS", 16), // K: bits/table → smaller buckets, lower recall
   dedupAnnMaxBucket: envInt("LATTICE_DEDUP_ANN_MAX_BUCKET", 512), // cap per-bucket pairs (anti-blowup)
 
+  // --- Dedup active-node cache (scope-before-load) — EXACT, default ON. ---
+  // readActiveNodes() pulled EVERY active node + its embedding from Memgraph every cycle (~800MB at
+  // 100k×1024-dim — the soak's dominant steady-state cost) even when only a few nodes changed. The
+  // cache keeps the active NodeRows in process and each cycle re-reads only the dirty SCOPE nodes
+  // (evicting tombstoned ones), so the per-cycle DB read tracks churn, not graph size. Candidate
+  // output is IDENTICAL (same nodes/labels/embeddings) — a pure I/O win, not a recall change. The DB
+  // stays the source of truth; a full re-warm every N cycles self-corrects any missed change.
+  dedupCacheEnabled: envBool("LATTICE_DEDUP_CACHE", true),
+  dedupCacheRewarmCycles: envInt("LATTICE_DEDUP_CACHE_REWARM_CYCLES", 50),
+
   // --- Timeline healer ---
   // Max supersession-judge LLM calls per cycle. Retirement only happens on a confirmed
   // SUPERSEDES verdict, so multi-valued relations (a source legitimately related to many
