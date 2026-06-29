@@ -14,7 +14,7 @@ import { withSession } from "../db.js";
 import { graphMutationLock } from "../lock.js";
 import { config } from "../config.js";
 import { recordHeal, EdgeSnapshot, IntegrityBefore } from "../heal-audit.js";
-import { fullHealContext, inScope, type HealContext } from "./heal-context.js";
+import { fullHealContext, type HealContext } from "./heal-context.js";
 import { createLogger } from "../logger.js";
 
 const log = createLogger("healer:integrity");
@@ -26,15 +26,37 @@ interface Repair {
   edge: EdgeSnapshot;
 }
 
-async function detect(): Promise<Repair[]> {
+/**
+ * Detect integrity violations.
+ *
+ * Scope-before-load: when `scope` is a dirty-set (incremental cycle), the filter is pushed INTO
+ * Cypher (`a.id IN $scope OR b.id IN $scope`) so each query touches only edges incident to a changed
+ * node instead of scanning the whole edge set every cycle. When `scope` is null (the bulk/bootstrap
+ * full pass), the queries run unfiltered exactly as before. This is safe because every mutation that
+ * could *create* a violation (a dedup merge tombstoning a node / collapsing edges) re-marks its
+ * affected nodes dirty, so the offending edge's endpoint is in this cycle's scope — guarded by the
+ * `dangling edge is caught within the scope of the tombstone` integration test.
+ */
+async function detect(scope: Set<string> | null): Promise<Repair[]> {
+  const scoped = scope !== null;
+  const scopeArr = scoped ? Array.from(scope) : [];
+  // Edge filter: both endpoints checked (a dangling/bad edge is caught from either side).
+  const edgeScope = scoped ? "AND (a.id IN $scope OR b.id IN $scope)" : "";
+  // Self-loop only has one endpoint; a self-loop on a non-dirty node was caught a prior cycle.
+  const nodeScope = scoped ? "WHERE n.id IN $scope" : "";
+
   return withSession(async (session) => {
     const repairs: Repair[] = [];
 
-    const dangling = await session.run(`
+    const dangling = await session.run(
+      `
       MATCH (a:LatticeNode)-[r:CONNECTION]->(b:LatticeNode)
-      WHERE a.status = 'tombstoned' OR b.status = 'tombstoned'
+      WHERE (a.status = 'tombstoned' OR b.status = 'tombstoned')
+      ${edgeScope}
       RETURN a.id AS from, b.id AS to, r.type AS type, properties(r) AS props
-    `);
+      `,
+      { scope: scopeArr }
+    );
     for (const rec of dangling.records) {
       repairs.push({
         kind: "dangling",
@@ -42,10 +64,14 @@ async function detect(): Promise<Repair[]> {
       });
     }
 
-    const selfLoops = await session.run(`
+    const selfLoops = await session.run(
+      `
       MATCH (n:LatticeNode)-[r:CONNECTION]->(n)
+      ${nodeScope}
       RETURN n.id AS id, r.type AS type, properties(r) AS props
-    `);
+      `,
+      { scope: scopeArr }
+    );
     for (const rec of selfLoops.records) {
       const id = rec.get("id");
       repairs.push({
@@ -58,9 +84,10 @@ async function detect(): Promise<Repair[]> {
       `
       MATCH (a:LatticeNode)-[r:CONNECTION]->(b:LatticeNode)
       WHERE r.valid_to <> $inf AND r.valid_from IS NOT NULL AND r.valid_to < r.valid_from
+      ${edgeScope}
       RETURN a.id AS from, b.id AS to, r.type AS type, properties(r) AS props
       `,
-      { inf: config.validToInfinity }
+      { inf: config.validToInfinity, scope: scopeArr }
     );
     for (const rec of badWindow.records) {
       repairs.push({
@@ -104,9 +131,9 @@ async function applyRepair(repair: Repair): Promise<void> {
 /** Run one integrity pass. Returns the number of repairs applied. Deterministic — no judge. */
 export async function runIntegrityHealer(ctx?: HealContext): Promise<number> {
   const cx = ctx ?? fullHealContext(0);
-  let repairs = await detect();
-  // Incremental scope: only repair edges touching a changed node this cycle.
-  repairs = repairs.filter((r) => inScope(cx, r.edge.from, r.edge.to));
+  // Scope is pushed into the detect() queries (no post-hoc in-memory filter): an incremental cycle
+  // scans only edges touching the dirty set; a full pass (scope === null) scans everything.
+  const repairs = await detect(cx.scope);
   cx.report.candidates = repairs.length;
   if (repairs.length === 0) return 0;
   log.info("integrity violations detected", { count: repairs.length });

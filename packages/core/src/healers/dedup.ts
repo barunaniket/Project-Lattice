@@ -22,10 +22,15 @@ import { config } from "../config.js";
 import { recordHeal, DedupBefore, EdgeSnapshot } from "../heal-audit.js";
 import { recordAlias } from "../alias.js";
 import { markNodesDirty } from "./heal-scope.js";
+import { getActiveNodes, evictFromCache } from "./dedup-cache.js";
 import { proposeMerge } from "./review-queue.js";
-import { normalizeLabel, isNumeronymPair } from "./normalize.js";
+import { prep, GENERIC_LABEL_WORDS, nearDupTokens, numeronymMatch, type Prepped } from "./dedup-prep.js";
 import { annCandidatePairs } from "./dedup-ann.js";
+import { probeIncrementalCandidates, reindexNode } from "./dedup-index.js";
 import { fullHealContext, confirmedJudge, type HealContext } from "./heal-context.js";
+
+// Re-exported so dedup-ann.ts / dedup-index.ts keep importing `Prepped` from here unchanged.
+export type { Prepped } from "./dedup-prep.js";
 import { createLogger } from "../logger.js";
 
 const log = createLogger("healer:dedup");
@@ -73,12 +78,6 @@ export function isAcronymPair(labelA: string, labelB: string): boolean {
   return check(labelA, labelB) || check(labelB, labelA);
 }
 
-// Generic words stripped before the containment check so "Billing System" ~ "Acme Billing System".
-const GENERIC_LABEL_WORDS = new Set([
-  "the", "a", "an", "of", "and", "service", "services", "system", "systems", "platform",
-  "module", "tool", "engine", "app", "application", "api", "pipeline", "team", "stack",
-]);
-
 /**
  * Near-duplicate by NAME containment: do the smaller label's meaningful tokens (after dropping
  * generic words like "Service"/"System") fully appear in the larger's? Catches descriptive
@@ -113,24 +112,6 @@ export function chooseSurvivor<T extends { id: string; createdAt: number }>(a: T
   else if (a.id.length !== b.id.length) survivorIsA = a.id.length < b.id.length;
   else survivorIsA = a.id <= b.id;
   return survivorIsA ? { survivor: a, duplicate: b } : { survivor: b, duplicate: a };
-}
-
-async function readActiveNodes(): Promise<NodeRow[]> {
-  return withSession(async (session) => {
-    const res = await session.run(`
-      MATCH (n:LatticeNode)
-      WHERE n.status = 'active'
-      RETURN n.id AS id, n.type AS type, n.label AS label,
-             n.embedding AS embedding, n.created_at AS createdAt
-    `);
-    return res.records.map((r) => ({
-      id: r.get("id"),
-      type: r.get("type"),
-      label: r.get("label"),
-      embedding: (r.get("embedding") as number[] | null) ?? null,
-      createdAt: Number(r.get("createdAt") ?? 0),
-    }));
-  });
 }
 
 async function loadDistinctMemo(): Promise<Set<string>> {
@@ -173,6 +154,7 @@ async function backfillEmbeddings(nodes: NodeRow[], budget: number): Promise<num
         )
       );
       n.embedding = vec;
+      reindexNode(prep(n)); // now embeddable — add it to the blocking index (no-op unless ANN on)
       used += 1;
     } catch (err) {
       log.warn("embedding backfill failed", { id: n.id, err: (err as Error).message });
@@ -181,70 +163,10 @@ async function backfillEmbeddings(nodes: NodeRow[], budget: number): Promise<num
   return used;
 }
 
-interface Candidate {
+export interface Candidate {
   a: NodeRow;
   b: NodeRow;
   sim: number;
-}
-
-/**
- * Per-node forms, precomputed ONCE (O(n)) so the candidate loop never re-derives them — the original
- * code called normalizeLabel inside the O(n²) pair loop, so a single label was re-normalized thousands
- * of times (the scale-harness finding: ~18h for a full pass at 100k). These same forms are the BLOCKING
- * keys (bucketKeys) so we only compare plausible pairs instead of every pair.
- */
-export interface Prepped {
-  node: NodeRow;
-  norm: string; // normalizeLabel(label) — for normEqual + near-dup tokens
-  tokens: string[]; // non-generic tokens of `norm` — for near-dup containment + token blocking
-  acrKey: string | null; // single-word letters (2–6) — the acronym side of an acronym match
-  initKey: string | null; // multi-word initials — the full-name side
-  numTokenSigs: string[]; // signatures of numeronym-shaped tokens (k8s -> "k:8:s")
-  fullWordSigs: string[]; // signatures a numeronym could match (kubernetes -> "k:8:s")
-}
-
-const acrInitials = (s: string) => s.trim().split(/\s+/).filter(Boolean).map((w) => w[0]).join("").toUpperCase();
-const acrLetters = (s: string) => s.replace(/[^a-z0-9]/gi, "").toUpperCase();
-
-function prep(node: NodeRow): Prepped {
-  const norm = normalizeLabel(node.label);
-  const tokens = norm.split(/\s+/).filter((t) => t && !GENERIC_LABEL_WORDS.has(t));
-  const words = node.label.trim().split(/\s+/).filter(Boolean);
-  let acrKey: string | null = null;
-  let initKey: string | null = null;
-  if (words.length === 1) {
-    const a = acrLetters(node.label);
-    if (a.length >= 2 && a.length <= 6) acrKey = a;
-  } else if (words.length >= 2) {
-    initKey = acrInitials(node.label);
-  }
-  const numTokenSigs: string[] = [];
-  const fullWordSigs: string[] = [];
-  for (const t of node.label.toLowerCase().split(/\s+/).filter(Boolean)) {
-    if (t.length >= 2) fullWordSigs.push(`${t[0]}:${t.length - 2}:${t[t.length - 1]}`);
-    const m = t.match(/^([a-z])(\d+)([a-z])$/i);
-    if (m) numTokenSigs.push(`${m[1].toLowerCase()}:${Number(m[2])}:${m[3].toLowerCase()}`);
-  }
-  return { node, norm, tokens, acrKey, initKey, numTokenSigs, fullWordSigs };
-}
-
-/** Near-dup containment on precomputed tokens (mirrors isNearDuplicate on the normalized forms). */
-function nearDupTokens(a: string[], b: string[]): boolean {
-  if (a.length === 0 || b.length === 0) return false;
-  const A = new Set(a);
-  const B = new Set(b);
-  const [small, big] = A.size <= B.size ? [A, B] : [B, A];
-  for (const t of small) if (!big.has(t)) return false;
-  return true;
-}
-
-/** Numeronym match on precomputed sigs (mirrors isNumeronymPair: a numeronym token vs a full word). */
-function numeronymMatch(a: Prepped, b: Prepped): boolean {
-  const hit = (xs: string[], ys: string[]) => {
-    const s = new Set(ys);
-    return xs.some((x) => s.has(x));
-  };
-  return hit(a.numTokenSigs, b.fullWordSigs) || hit(b.numTokenSigs, a.fullWordSigs);
 }
 
 /**
@@ -417,11 +339,21 @@ export async function mergeNodes(survivor: NodeRow, duplicate: NodeRow, reasonin
 /** Run one dedup pass. Returns the number of merges performed. */
 export async function runDedupHealer(ctx?: HealContext): Promise<number> {
   const cx = ctx ?? fullHealContext(config.dedupBudgetPerCycle);
-  const nodes = await readActiveNodes();
+  // Scope-before-load: the active set is served from the in-process cache, which re-reads only the
+  // dirty scope nodes from Memgraph this cycle (or fully (re)warms) instead of hauling every
+  // embedding every cycle. Identical node set → identical candidates.
+  const nodes = await getActiveNodes(cx.scope);
   await backfillEmbeddings(nodes, cx.budget);
 
-  // Scope candidate GENERATION (not just post-filtering) so a settled graph doesn't pay O(n^2) cosine.
-  const candidates = buildCandidates(nodes, cx.scope);
+  // Candidate generation. With the opt-in incremental index ON (LATTICE_DEDUP_ANN), probe each dirty
+  // node's blocking buckets (sub-linear) instead of the exact O(|scope|×n) cosine scan — the index is
+  // kept warm incrementally by the cache's scoped refresh in getActiveNodes() above. Otherwise the exact
+  // path (scoped dirty-set, or full pass). A pair the probe proposes is judged identically (same exact
+  // cosine + structural confirm), and the LLM judge still gates every merge.
+  const candidates =
+    cx.scope && cx.scope.size > 0 && config.dedupAnnEnabled
+      ? probeIncrementalCandidates(cx.scope)
+      : buildCandidates(nodes, cx.scope);
   cx.report.candidates = candidates.length;
   if (candidates.length === 0) return 0;
 
@@ -481,6 +413,11 @@ export async function runDedupHealer(ctx?: HealContext): Promise<number> {
     consumed.add(duplicate.id);
     merges += 1;
   }
+
+  // Evict the duplicates merged away this cycle: a tombstoned duplicate may be OUT of this cycle's
+  // scope (only one end of a candidate pair must be dirty), so the scoped refresh alone wouldn't drop
+  // it — evict it directly so the next pass never compares against a tombstoned ghost.
+  if (consumed.size > 0) evictFromCache([...consumed]);
 
   cx.report.judgeCalls = judgeCalls;
   cx.report.mutations = merges;

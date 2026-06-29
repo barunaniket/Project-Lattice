@@ -50,6 +50,14 @@ const ZERO: HealSummary = {
 // One controller for the daemon's lifetime drives adaptive cadence + budgets.
 const controller = new HealController();
 
+// Per-healer wall-clock (ms) of the LAST cycle — surfaced at /metrics so the soak can attribute where
+// cycle time goes (the scope-before-load work targets integrity / reasoner / dedup specifically).
+const lastTimings: Record<string, number> = {};
+/** Per-healer duration (ms) of the most recent heal cycle. Empty until the first cycle runs. */
+export function healTimings(): Record<string, number> {
+  return { ...lastTimings };
+}
+
 type HealerFn = (ctx: HealContext) => Promise<number>;
 
 export async function runAllHealers(): Promise<HealSummary> {
@@ -83,9 +91,14 @@ export async function runAllHealers(): Promise<HealSummary> {
   });
 
   const runOne = async (name: string, fn: HealerFn, baseBudget: number): Promise<number> => {
-    if (!controller.shouldRun(name)) return 0;
+    if (!controller.shouldRun(name)) {
+      lastTimings[name] = 0; // skipped this cycle (adaptive cadence)
+      return 0;
+    }
     const ctx = mkCtx(name, baseBudget);
+    const t0 = performance.now();
     const mutations = await fn(ctx);
+    lastTimings[name] = +(performance.now() - t0).toFixed(1);
     controller.record(name, ctx.report, ctx.budget);
     return mutations;
   };

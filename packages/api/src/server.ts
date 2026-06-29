@@ -72,6 +72,8 @@ import {
   laneStats,
   laneIntervals,
   laneAlerts,
+  dedupCacheStats,
+  healTimings,
   config,
   createLogger,
 } from "@lattice/core";
@@ -674,10 +676,16 @@ export function startApiServer(scheduler: Scheduler): http.Server {
         externalMb: +(mu.external / 1048576).toFixed(1),
       };
       const alerts = laneAlerts(); // ongoing lane outages (judge down => brain silently not healing)
+      // Dedup active-node cache: size + estimated bytes + warm state, so the soak can confirm the
+      // scope-before-load win (the per-cycle embedding haul moved from Memgraph into this cache).
+      const dedupCache = dedupCacheStats();
+      // Per-healer wall-clock (ms) of the last cycle — attributes where cycle time goes (the
+      // scope-before-load work targets integrity / reasoner / dedup specifically).
+      const healMs = healTimings();
       // Procedure-run counts are a quick DB count; fold them in but never let them break /metrics.
       procedureRunCounts()
-        .then((procedureRuns) => sendJson(res, 200, { now, loops: heartbeats, lanes, memory, alerts, procedureRuns }))
-        .catch(() => sendJson(res, 200, { now, loops: heartbeats, lanes, memory, alerts }));
+        .then((procedureRuns) => sendJson(res, 200, { now, loops: heartbeats, lanes, memory, alerts, dedupCache, healMs, procedureRuns }))
+        .catch(() => sendJson(res, 200, { now, loops: heartbeats, lanes, memory, alerts, dedupCache, healMs }));
       return;
     }
 

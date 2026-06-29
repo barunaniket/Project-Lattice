@@ -238,29 +238,46 @@ async function commitInference(c: Candidate, reasoning: JudgeVerdict): Promise<b
  */
 export async function reviseBeliefs(): Promise<number> {
   const inf = config.validToInfinity;
-  const { inferred, activeKeys } = await withSession(async (session) => {
-    const inferredRes = await session.run(
+
+  // 1) Load the inferred layer: the lowest-authority derived edges, a small bounded subset of all
+  //    edges. Every active inferred edge is checked, exactly as before.
+  const inferred = await withSession(async (session) => {
+    const res = await session.run(
       `MATCH (a:LatticeNode)-[r:CONNECTION]->(b:LatticeNode)
        WHERE coalesce(r.inferred, false) = true AND r.valid_to = $inf
        RETURN a.id AS source, r.type AS type, b.id AS target, coalesce(r.derived_from, []) AS derivedFrom`,
       { inf }
     );
-    const activeRes = await session.run(
-      `MATCH (a:LatticeNode)-[r:CONNECTION]->(b:LatticeNode)
-       WHERE r.valid_to = $inf AND a.status = 'active' AND b.status = 'active'
-       RETURN a.id + '|' + r.type + '|' + b.id AS key`,
-      { inf }
-    );
-    return {
-      inferred: inferredRes.records.map((r) => ({
-        source: r.get("source") as string,
-        type: r.get("type") as string,
-        target: r.get("target") as string,
-        derivedFrom: (r.get("derivedFrom") ?? []) as string[],
-      })),
-      activeKeys: new Set(activeRes.records.map((r) => r.get("key") as string)),
-    };
+    return res.records.map((r) => ({
+      source: r.get("source") as string,
+      type: r.get("type") as string,
+      target: r.get("target") as string,
+      derivedFrom: (r.get("derivedFrom") ?? []) as string[],
+    }));
   });
+  if (inferred.length === 0) return 0;
+
+  // 2) Verify premise liveness with a TARGETED batched lookup of only the premise keys the inferred
+  //    layer actually references — instead of materializing the ENTIRE active-edge set every cycle
+  //    (the old O(all-edges) scan that did not shrink with the dirty set). Identical orphan
+  //    semantics; cost is bounded by the inferred layer, not the whole graph. Premise keys are
+  //    `source|type|target` (edgeKey); we re-resolve each against the live graph.
+  const premiseKeys = [...new Set(inferred.flatMap((e) => e.derivedFrom))];
+  const activeKeys =
+    premiseKeys.length === 0
+      ? new Set<string>()
+      : await withSession(async (session) => {
+          const res = await session.run(
+            `UNWIND $keys AS pk
+             WITH pk, split(pk, '|') AS parts
+             MATCH (a:LatticeNode)-[r:CONNECTION]->(b:LatticeNode)
+             WHERE a.id = parts[0] AND r.type = parts[1] AND b.id = parts[2]
+               AND r.valid_to = $inf AND a.status = 'active' AND b.status = 'active'
+             RETURN DISTINCT pk AS key`,
+            { keys: premiseKeys, inf }
+          );
+          return new Set(res.records.map((r) => r.get("key") as string));
+        });
 
   const revertedRefs = await loadRevertedRefs();
   let retired = 0;
