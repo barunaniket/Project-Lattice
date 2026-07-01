@@ -60,118 +60,102 @@ export interface RetrievalResult {
 }
 
 /**
- * Bounded BFS out from the seed entities, then the induced subgraph among everything collected.
- * Runs one Cypher per hop (neighbours of the current frontier), dedups, and stops at `maxNodes` — so a
- * highly-connected hub can never blow up the context window.
+ * Bounded BFS out from the seed entities, then the induced subgraph among everything collected —
+ * in ONE Cypher round trip. Memgraph's native `*BFS` expansion gives shortest-hop semantics without
+ * variable-length path explosion; the filter lambda keeps every traversed node active. Nodes are
+ * kept closest-first up to `maxNodes` (so a highly-connected hub can never blow up the context
+ * window), then the induced edges are collected among the kept set in the same statement.
+ * (Was ~4 sequential round trips per /ask: one per hop + node details + induced edges.)
  */
-async function graphContextMultiHop(
+export async function graphContextMultiHop(
   seedIds: string[],
   hops: number,
   maxNodes: number,
   at: string | null = null
 ): Promise<{ entities: ContextEntity[]; relationships: ContextEdge[] }> {
   if (seedIds.length === 0) return { entities: [], relationships: [] };
+  // Trusted internal ints — Memgraph needs range/LIMIT bounds as literals, not params.
+  const hopBound = Math.max(1, Math.floor(hops));
+  const nodeCap = Math.max(1, Math.floor(maxNodes));
 
   return withSession(async (session) => {
-    // hopOf: id -> shortest hop distance from a seed.
-    const hopOf = new Map<string, number>();
-    for (const id of seedIds) hopOf.set(id, 0);
-    let frontier = [...new Set(seedIds)];
-
-    for (let hop = 1; hop <= hops && hopOf.size < maxNodes; hop++) {
-      const res = await session.run(
-        `
-        MATCH (n:LatticeNode)-[r:CONNECTION]-(m:LatticeNode)
-        WHERE n.id IN $frontier AND m.status = 'active'
-        RETURN DISTINCT m.id AS id
-        `,
-        { frontier }
-      );
-      const next: string[] = [];
-      for (const rec of res.records) {
-        const id = rec.get("id");
-        if (id && !hopOf.has(id)) {
-          if (hopOf.size >= maxNodes) break;
-          hopOf.set(id, hop);
-          next.push(id);
-        }
-      }
-      if (next.length === 0) break;
-      frontier = next;
-    }
-
-    const ids = [...hopOf.keys()];
-
-    // Node details for everything collected (active only).
-    const nodesRes = await session.run(
+    const res = await session.run(
       `
-      MATCH (n:LatticeNode)
-      WHERE n.id IN $ids AND n.status = 'active'
-      RETURN n.id AS id, n.type AS type, n.label AS label,
-             n.source_authority AS authority, coalesce(n.corroboration, 0) AS corroboration
+      MATCH (s:LatticeNode) WHERE s.id IN $seeds AND s.status = 'active'
+      OPTIONAL MATCH (s)-[rels:CONNECTION *BFS 1..${hopBound} (e, x | x.status = 'active')]-(m:LatticeNode)
+      // Seeds at hop 0 + every reached node at its BFS (shortest) distance; drop OPTIONAL-miss nulls.
+      WITH collect(DISTINCT { node: s, hop: 0 }) +
+           [row IN collect(DISTINCT { node: m, hop: size(rels) }) WHERE row.node IS NOT NULL] AS rows
+      UNWIND rows AS row
+      WITH row.node AS n, min(row.hop) AS hop
+      WITH n, hop ORDER BY hop ASC LIMIT ${nodeCap}
+      // MEMGRAPH QUIRK: a NULL value inside a map that is CARRIED through later pipeline stages
+      // silently empties the downstream OPTIONAL MATCH results — every field here must be coalesced.
+      // authority uses a -1 sentinel (real range 0..1); decoded back to null in JS below.
+      WITH collect({ id: n.id, type: n.type, label: n.label, authority: coalesce(n.source_authority, -1),
+                     corroboration: coalesce(n.corroboration, 0), hop: hop }) AS nodes,
+           collect(n) AS kept, collect(n.id) AS keptIds
+      // Induced subgraph among the kept nodes (membership by id — node-value IN comparisons are
+      // unreliable). When 'at' is given, keep only edges VALID at that instant
+      // (valid_from <= at < valid_to) — "Infinity" sorts after any YYYY-MM-DD string.
+      UNWIND kept AS a
+      OPTIONAL MATCH (a)-[r:CONNECTION]->(b:LatticeNode)
+      WHERE b.id IN keptIds
+        AND ($at IS NULL OR (coalesce(r.valid_from, '') <= $at AND $at < r.valid_to))
+      WITH nodes, collect(CASE WHEN r IS NULL THEN NULL ELSE {
+        source: a.id, target: b.id, type: r.type, description: r.description,
+        validTo: r.valid_to, authority: r.source_authority, sourceClass: r.source_class,
+        documentDate: r.document_date, corroboration: coalesce(r.corroboration, 0),
+        inferred: coalesce(r.inferred, false), inferenceType: r.inference_type
+      } END) AS edgesRaw
+      RETURN nodes, [e IN edgesRaw WHERE e IS NOT NULL] AS edges
       `,
-      { ids }
+      { seeds: [...new Set(seedIds)], at }
     );
-    const entities: ContextEntity[] = nodesRes.records.map((rec) => {
-      const authority = rec.get("authority") != null ? Number(rec.get("authority")) : null;
-      const corroboration = Number(rec.get("corroboration") ?? 0);
-      const id = rec.get("id");
+    if (res.records.length === 0) return { entities: [], relationships: [] };
+
+    const nodeRows = (res.records[0].get("nodes") as any[]) ?? [];
+    const entities: ContextEntity[] = nodeRows.map((row) => {
+      // -1 is the "no authority recorded" sentinel (see the Memgraph null-in-carried-map quirk above).
+      const authority = row.authority != null && Number(row.authority) >= 0 ? Number(row.authority) : null;
+      const corroboration = Number(row.corroboration ?? 0);
       return {
-        id,
-        type: rec.get("type"),
-        label: rec.get("label"),
+        id: row.id,
+        type: row.type,
+        label: row.label,
         corroboration,
         confidence: computeConfidence({ sourceAuthority: authority, corroboration }),
-        hops: hopOf.get(id) ?? 0,
+        hops: Number(row.hop ?? 0),
       };
     });
 
-    // Induced subgraph: edges whose BOTH endpoints are in the collected set. When `at` is given, keep
-    // only edges that were VALID at that instant (valid_from <= at < valid_to) — a point-in-time view.
-    // "Infinity" sorts after any YYYY-MM-DD string, so the string comparison is correct for live edges.
-    const edgesRes = await session.run(
-      `
-      MATCH (a:LatticeNode)-[r:CONNECTION]->(b:LatticeNode)
-      WHERE a.id IN $ids AND b.id IN $ids
-        AND ($at IS NULL OR (coalesce(r.valid_from, '') <= $at AND $at < r.valid_to))
-      RETURN a.id AS source, b.id AS target, r.type AS type, r.description AS description,
-             r.valid_to AS validTo, r.source_authority AS authority, r.source_class AS sourceClass,
-             r.document_date AS documentDate,
-             coalesce(r.corroboration, 0) AS corroboration,
-             coalesce(r.inferred, false) AS inferred, r.inference_type AS inferenceType
-      `,
-      { ids, at }
-    );
+    const edgeRows = (res.records[0].get("edges") as any[]) ?? [];
     const relationships: ContextEdge[] = [];
     const seenEdge = new Set<string>();
-    for (const rec of edgesRes.records) {
-      const source = rec.get("source");
-      const target = rec.get("target");
-      const type = rec.get("type");
-      const key = `${source}|${type}|${target}`;
+    for (const row of edgeRows) {
+      const key = `${row.source}|${row.type}|${row.target}`;
       if (seenEdge.has(key)) continue;
       seenEdge.add(key);
-      const authority = rec.get("authority") != null ? Number(rec.get("authority")) : null;
-      const corroboration = Number(rec.get("corroboration") ?? 0);
-      const sourceClass = rec.get("sourceClass") ?? null;
+      const authority = row.authority != null ? Number(row.authority) : null;
+      const corroboration = Number(row.corroboration ?? 0);
       const bd = computeConfidenceBreakdown({
         sourceAuthority: authority,
         corroboration,
-        type,
-        sourceClass,
-        ageDays: ageDaysOf(rec.get("documentDate") ?? null),
+        type: row.type,
+        sourceClass: row.sourceClass ?? null,
+        ageDays: ageDaysOf(row.documentDate ?? null),
       });
       relationships.push({
-        source,
-        target,
-        type,
-        description: rec.get("description") ?? null,
+        source: row.source,
+        target: row.target,
+        type: row.type,
+        description: row.description ?? null,
         // In a point-in-time view every returned edge was valid at `at`, so it's "active as of then".
-        active: at != null ? true : rec.get("validTo") === config.validToInfinity,
+        active: at != null ? true : row.validTo === config.validToInfinity,
         corroboration,
         confidence: bd.calibrated,
-        inferred: rec.get("inferred") === true,
-        inferenceType: rec.get("inferenceType") ?? null,
+        inferred: row.inferred === true,
+        inferenceType: row.inferenceType ?? null,
       });
     }
 

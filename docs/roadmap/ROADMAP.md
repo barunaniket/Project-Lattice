@@ -52,7 +52,7 @@ entry below.
 | **Embed-before-lock** *(live-run finding)* | low | The Mistral embed network call runs **inside `graphMutationLock`**, blocking all healers for its latency. Compute vectors before taking the lock. | `database.ts reconcileAndCommitGraph` (lock at `ingest.ts:314`, `brain-drain.ts:39`) |
 | **Agent 2-key failover + retry** *(live-run finding)* | low | Agents use a single NVIDIA key with no retry → hard-fail on 429. Give the runtime the probe-and-route / 2-key awareness the extractor already has. (Worked as an external wrapper in the Skyhaul run.) | `agents/.../runtime/llm.ts` |
 | **Loosen the SQL safety judge** *(live-run finding)* | low | The layer-3 judge false-rejected a plain `SELECT COUNT(*)` **twice** across runs. Sharpen the prompt or add a cheap static allowlist for COUNT/SUM-style read-only aggregates. | `agents/.../sql/sql-judge.ts` |
-| **Multi-hop round-trip collapse** | low-med | `graphContextMultiHop` does ~4 sequential Cypher round-trips per `/ask`; collapse to a variable-length query. | `rag/retrieve.ts` |
+| ~~**Multi-hop round-trip collapse**~~ | low-med | ✅ shipped — ONE round trip via Memgraph `*BFS` expansion (shortest-hop semantics, closest-first cap, induced edges in the same statement). | `rag/retrieve.ts` |
 | ~~**D5 — Contradiction awareness**~~ | low | ✅ shipped with §2.2 — `GET /contradictions`, link-and-flag healer, `:Argument` sides. | [§D5](#d5-contradiction-awareness-not-just-resolution--shipped-api-surface), §2.2 |
 | ~~**D6 — Knowledge-gap reports**~~ | low | ✅ shipped — deterministic weekly digest (`:KnowledgeReport`, `GET /report/knowledge`). | [§D6](#d6-knowledge-gap-detection--shipped-weekly-digest) |
 | ~~**D7 — Self-improvement visibility**~~ | low | ✅ shipped — `GET /learning` (aliases/keywords/patterns + revert-rate trend). | [§D7](#d7-self-improvement-visibility--shipped-api-surface) |
@@ -107,7 +107,10 @@ substrate everything below builds on. Kept here as a one-line ledger, not as ope
   change. Backlog: full-graph scans, the sargable filter (below), memory, sustained soak.
 - ⬜ **Sargable rewrite** — a couple of `coalesce(n.status,'active')='active'` filters defeat the status
   index; rewrite to `WHERE n.status='active'`. *(Now tracked as a measured scale item in SCALE.md.)*
-- ⬜ **Multi-hop retrieval round-trips** — `graphContextMultiHop` does ~4 sequential Cypher round-trips; collapsible.
+- ✅ **Multi-hop retrieval round-trips** *(shipped)* — `graphContextMultiHop` is now ONE Cypher round trip
+  (Memgraph `*BFS` expansion + induced edges in the same statement; was ~4 sequential calls per `/ask`).
+  Uncovered a Memgraph gotcha along the way (null-in-carried-map silently empties a downstream
+  `OPTIONAL MATCH`) — recorded in CLAUDE.md.
 - ⬜ **Agent-memory steps 3–4** — action-boundary fields (`safe_to_act_when`/`expires_at`/`avoid`) on
   promoted memories; commitments via the `Scheduler` for timed follow-ups.
 
