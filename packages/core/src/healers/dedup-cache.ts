@@ -26,7 +26,7 @@ import { withSession } from "../db.js";
 import { config } from "../config.js";
 import { createLogger } from "../logger.js";
 import { prep } from "./dedup-prep.js";
-import { upsertIndex, removeIndex, clearIndex, indexSize } from "./dedup-index.js";
+import { upsertIndex, removeIndex, clearIndex, reconcileIndex, indexSize } from "./dedup-index.js";
 import type { NodeRow } from "./dedup.js";
 
 const log = createLogger("dedup-cache");
@@ -64,15 +64,62 @@ async function warm(): Promise<NodeRow[]> {
   cache = new Map(rows.map((n) => [n.id, n]));
   warmed = true;
   cyclesSinceWarm = 0;
-  // Rebuild the opt-in blocking index from scratch (prep + LSH-sign each node ONCE here, not every
-  // cycle). Steady cycles only re-prep the scope nodes (refreshScope), so prep() stops scaling with n.
+  // Keep the opt-in blocking index in step via a DIFF reconcile, not clear + re-sign-all. The cold
+  // bootstrap (empty index) still signs every node once; later re-warms only (re)sign changed nodes and
+  // drop vanished ones — so the recurring re-warm no longer spikes ~50s/+2.5GB at 100k (measured).
   if (config.dedupAnnEnabled) {
-    clearIndex();
-    for (const n of rows) if (n.embedding) upsertIndex(prep(n));
-    log.info("dedup blocking index rebuilt", { size: indexSize() });
+    reconcileIndex(rows);
+    log.info("dedup blocking index reconciled", { size: indexSize() });
   }
   log.info("dedup cache warmed", { size: cache.size });
   return rows;
+}
+
+/**
+ * Periodic self-correcting re-warm — LIGHT. The cache already holds every embedding (kept current by
+ * refreshScope + evictFromCache), so a re-warm only needs to catch DRIFT — a missed add, a missed
+ * eviction, or a missed label change. It reads id+label ONLY (a few MB, not the ~800MB of all
+ * embeddings at 100k×1024), diffs against the cache, and re-fetches the full row + re-signs ONLY for
+ * genuinely new / label-changed nodes. On a settled graph that set is empty, so the re-warm is ~free —
+ * no embedding re-haul, no memory spike (measured: it was the residual ~23s/+1.9GB after the index
+ * reconcile fix). Embeddings are derived from labels, so a matching label means the cached vector is
+ * current; an unchanged-label node is safe to keep without re-reading it.
+ */
+async function rewarm(): Promise<NodeRow[]> {
+  const ann = config.dedupAnnEnabled;
+  cyclesSinceWarm = 0;
+  // 1) Light identity read: id + label of every active node (no embeddings).
+  const fresh = await withSession(async (session) => {
+    const res = await session.run(`MATCH (n:LatticeNode) WHERE n.status = 'active' RETURN n.id AS id, n.label AS label`);
+    return res.records.map((r) => ({ id: r.get("id") as string, label: r.get("label") as string }));
+  });
+  const freshIds = new Set(fresh.map((f) => f.id));
+  // 2) Drop cache entries no longer active (a missed eviction).
+  for (const id of [...cache.keys()])
+    if (!freshIds.has(id)) {
+      cache.delete(id);
+      if (ann) removeIndex(id);
+    }
+  // 3) New or label-changed ids are the only ones whose embedding must be (re)fetched.
+  const stale = fresh.filter((f) => cache.get(f.id)?.label !== f.label).map((f) => f.id);
+  // 4) Fetch full rows + re-sign ONLY the stale set (usually empty on a settled graph).
+  if (stale.length > 0) {
+    const rows = await withSession(async (session) => {
+      const res = await session.run(
+        `MATCH (n:LatticeNode)
+         WHERE n.id IN $ids AND n.status = 'active'
+         RETURN n.id AS id, n.type AS type, n.label AS label, n.embedding AS embedding, n.created_at AS createdAt`,
+        { ids: stale }
+      );
+      return res.records.map(rowOf);
+    });
+    for (const n of rows) {
+      cache.set(n.id, n);
+      if (ann) n.embedding ? upsertIndex(prep(n)) : removeIndex(n.id);
+    }
+  }
+  log.info("dedup cache re-warmed (light)", { size: cache.size, refetched: stale.length });
+  return [...cache.values()];
 }
 
 /** Refresh only the scope nodes from the DB: upsert the active ones, evict tombstoned/vanished ones. */
@@ -109,12 +156,13 @@ async function refreshScope(scope: Set<string>): Promise<void> {
  * The active node set for this dedup cycle.
  *  - cache disabled / cold / full pass (scope === null) → full DB read (and (re)warm).
  *  - otherwise → refresh only the dirty scope nodes, serve the rest from memory.
- * A full re-warm is forced every `dedupCacheRewarmCycles` cycles as a self-correcting safety net.
+ * Every `dedupCacheRewarmCycles` cycles a LIGHT re-warm runs (id+label diff, no embedding re-haul) as a
+ * self-correcting drift safety net.
  */
 export async function getActiveNodes(scope: Set<string> | null): Promise<NodeRow[]> {
   if (!config.dedupCacheEnabled) return fullRead();
   if (!warmed || scope === null) return warm();
-  if (cyclesSinceWarm >= config.dedupCacheRewarmCycles) return warm();
+  if (cyclesSinceWarm >= config.dedupCacheRewarmCycles) return rewarm();
   cyclesSinceWarm += 1;
   await refreshScope(scope);
   return [...cache.values()];
