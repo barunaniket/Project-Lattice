@@ -7,6 +7,8 @@ picture of how the company works, and lets people **ask it, get advised by it, a
 Lattice is delivered as an **on-prem, licensed appliance**: it runs on the customer's own AI server, sees
 their data, and is set up white-glove for a fixed term. See **[Commercial deployment model](#commercial-deployment-model)**.
 
+> 📄 **New to Lattice — or want the non-technical version?** Read **[The Company Brain — a plain-language overview (PDF)](docs/product/Company-Brain-Overview.pdf)** ([HTML source](docs/product/company-brain-overview.html)): what it is, what it does for a business, and real use cases — no engineering background needed.
+
 ---
 
 ## What it is
@@ -47,6 +49,8 @@ Three layers, built on each other:
 ---
 
 ## Documentation
+
+**Non-technical?** Start with **[The Company Brain — a plain-language overview (PDF)](docs/product/Company-Brain-Overview.pdf)** — what it is and its real-world use cases.
 
 Full docs live under **[`docs/`](docs/README.md)**, grouped by purpose:
 [product](docs/product/VISION.md) · [architecture](docs/architecture/ARCHITECTURE.md) ·

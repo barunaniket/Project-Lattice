@@ -1,0 +1,276 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Project Lattice — The Company Brain</title>
+<style>
+  :root {
+    --ink: #1b2233;
+    --muted: #5b6577;
+    --accent: #3a4cb8;      /* indigo */
+    --accent-soft: #eef0fb;
+    --line: #e3e6ef;
+    --good: #2f8f5b;
+    --paper: #ffffff;
+  }
+  * { box-sizing: border-box; }
+  html { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  body {
+    margin: 0;
+    color: var(--ink);
+    background: var(--paper);
+    font: 15px/1.62 -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    letter-spacing: .1px;
+  }
+  .page { max-width: 760px; margin: 0 auto; padding: 26px 40px 60px; }
+  h1, h2, h3 { color: var(--ink); line-height: 1.2; }
+  p { margin: 0 0 12px; }
+  a { color: var(--accent); text-decoration: none; }
+  .muted { color: var(--muted); }
+  .accent { color: var(--accent); }
+  strong { color: #101625; }
+
+  /* ---- Cover ---- */
+  .cover { padding: 40px 0 26px; border-bottom: 3px solid var(--accent); margin-bottom: 30px; }
+  .kicker { font-size: 12.5px; letter-spacing: 3px; text-transform: uppercase; color: var(--accent); font-weight: 700; margin-bottom: 14px; }
+  .cover h1 { font-size: 46px; margin: 0 0 14px; letter-spacing: -.5px; }
+  .cover .lede { font-size: 18px; line-height: 1.5; color: #2b3346; max-width: 620px; margin: 0 0 18px; }
+  .cover .sub { font-size: 13.5px; color: var(--muted); }
+
+  /* ---- Sections ---- */
+  h2 { font-size: 23px; margin: 34px 0 12px; padding-bottom: 8px; border-bottom: 1px solid var(--line); }
+  h2 .num { color: var(--accent); font-size: 15px; font-weight: 700; margin-right: 10px; vertical-align: 2px; }
+  h3 { font-size: 16.5px; margin: 20px 0 6px; }
+  .lead { font-size: 16px; color: #2b3346; }
+
+  /* ---- Pull quote / callout ---- */
+  .quote { border-left: 4px solid var(--accent); background: var(--accent-soft); padding: 14px 18px; margin: 18px 0; border-radius: 0 8px 8px 0; }
+  .quote p { margin: 0; font-size: 16px; color: #24304f; }
+  .note { border: 1px solid var(--line); border-radius: 10px; padding: 16px 18px; margin: 18px 0; background: #fbfcfe; }
+  .note .t { font-weight: 700; color: var(--accent); font-size: 13px; letter-spacing: .4px; text-transform: uppercase; margin-bottom: 6px; }
+
+  /* ---- Use-case cards ---- */
+  .case { border: 1px solid var(--line); border-radius: 12px; padding: 16px 18px 14px; margin: 14px 0; background: #fff; break-inside: avoid; }
+  .case .h { display: flex; align-items: baseline; gap: 10px; margin-bottom: 6px; }
+  .case .icon { font-size: 20px; }
+  .case .title { font-size: 16.5px; font-weight: 700; color: #101625; }
+  .case .moment { color: var(--muted); font-style: italic; margin: 0 0 8px; }
+  .case p { margin: 0 0 8px; }
+  .case .payoff { color: var(--good); font-weight: 600; }
+
+  /* ---- Comparison table ---- */
+  table { width: 100%; border-collapse: collapse; margin: 16px 0; font-size: 13.6px; }
+  th, td { text-align: left; padding: 10px 12px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { background: var(--accent-soft); color: #26305c; font-weight: 700; }
+  td:first-child { font-weight: 600; color: #101625; width: 26%; }
+
+  ul { margin: 6px 0 12px; padding-left: 20px; }
+  li { margin: 5px 0; }
+
+  .footer { margin-top: 40px; padding-top: 14px; border-top: 1px solid var(--line); font-size: 12px; color: var(--muted); display: flex; justify-content: space-between; }
+
+  @page { size: A4; margin: 16mm 0; }
+  .break { break-before: page; }
+</style>
+</head>
+<body>
+<div class="page">
+
+  <!-- ============ COVER ============ -->
+  <div class="cover">
+    <div class="kicker">Project Lattice</div>
+    <h1>The Company&nbsp;Brain</h1>
+    <p class="lede">A living memory of how your company actually works — one that stays current,
+      corrects itself, and knows how things get done. A colleague that never forgets and never goes stale.</p>
+    <p class="sub">A plain-language overview — what it is, what it does for your business, and where it's going.
+      No technical background needed.</p>
+  </div>
+
+  <!-- ============ 1. THE PROBLEM ============ -->
+  <h2><span class="num">01</span>The problem every company already has</h2>
+  <p class="lead">Your company already has a brain. It's just scattered across Slack threads, wikis, tickets,
+    spreadsheets, and people's heads — and it's <strong>always slightly wrong.</strong></p>
+  <p>Organizational knowledge fails in three ways, and most tools only fix one of them:</p>
+  <ul>
+    <li><strong>It's scattered.</strong> The answer to "who owns billing, and what depends on it?" is spread
+      across a Slack decision, a wiki page, a CRM record, and one engineer's memory. Search finds
+      <em>documents</em>; it doesn't assemble an <em>answer</em> across them.</li>
+    <li><strong>It's stale.</strong> The wiki says Priya owns billing. She handed it to Sam three weeks ago in
+      a thread nobody updated the wiki from. Every knowledge base rots the moment reality moves — and
+      <strong>a confident wrong answer is worse than no answer</strong>, because people act on it.</li>
+    <li><strong>It's inert.</strong> Even a perfect, current knowledge base only <em>tells you facts.</em> It
+      can't tell you how the company actually operates ("a refund over $10k loops in the account manager
+      first") — and it certainly can't <em>do the thing.</em></li>
+  </ul>
+  <p>Keeping the picture <strong>correct over time, automatically</strong> is the hard, valuable problem.
+    That is what Lattice is built around.</p>
+
+  <!-- ============ 2. WHAT IT IS ============ -->
+  <h2><span class="num">02</span>What Lattice is</h2>
+  <p class="lead">Lattice is a single, always-on system that reads everything your company produces and keeps
+    <strong>one current, self-correcting picture</strong> of how the company works — a picture people can
+    <strong>ask, be advised by, and act through.</strong></p>
+
+  <div class="quote"><p>Not a smarter search box. A colleague that never forgets, never goes stale, and knows
+    how things actually get done here.</p></div>
+
+  <p>Three things it can do, each building on the last:</p>
+  <h3>🔎 It answers</h3>
+  <p>Ask a question in plain English and get a direct answer — assembled across every source, using the
+    <strong>current</strong> owner (not the one who left in March), with <strong>citations</strong> back to
+    where each fact came from and a note on how confident it is.</p>
+  <h3>💡 It advises</h3>
+  <p>It watches its own knowledge and raises its hand: single points of failure, systems nobody owns, facts
+    that look stale, places where two sources disagree. It <strong>proposes</strong>; people decide.</p>
+  <h3>⚙️ It acts</h3>
+  <p>It learns how work actually gets done — real procedures, mined from real behavior and confirmed by a
+    human — and can <strong>run them</strong>: drafting the message, looping in the right person by name,
+    and doing the steps, always pausing for a human to approve anything that leaves the building.</p>
+
+  <!-- ============ 3. WHAT MAKES IT DIFFERENT ============ -->
+  <h2><span class="num">03</span>Why it's different from what you have</h2>
+  <p>Every tool you already use solves a slice of this. None keep the picture <em>correct over time.</em></p>
+  <table>
+    <tr><th>What it is</th><th>What it does</th><th>Where it falls short</th></tr>
+    <tr><td>Search &amp; wikis</td><td>Find the document where something was written.</td>
+      <td>Can't assemble an answer across sources; goes stale the moment reality changes.</td></tr>
+    <tr><td>A general AI chatbot</td><td>Smart, fluent, helpful on general knowledge.</td>
+      <td>Doesn't know <em>your</em> company, can't cite your sources, and doesn't stay current with you.</td></tr>
+    <tr><td>Dashboards &amp; CRMs</td><td>Track structured records in their own silo.</td>
+      <td>Each is an island; the cross-source connections — the real story — are lost between them.</td></tr>
+    <tr><td><span class="accent">Lattice</span></td><td>Keeps one current, cited, self-correcting picture of the whole company — and can act on it.</td>
+      <td>The differentiator: it <em>corrects itself</em> as reality moves.</td></tr>
+  </table>
+
+  <!-- ============ 4. USE CASES ============ -->
+  <h2 class="break"><span class="num">04</span>What it looks like in practice</h2>
+  <p class="lead">A few everyday moments, and what changes when the company brain is in the room.</p>
+
+  <div class="case">
+    <div class="h"><span class="icon">🧭</span><span class="title">A new hire's first week</span></div>
+    <p class="moment">"Who actually approves a vendor contract over $50k — and has that changed recently?"</p>
+    <p>Instead of pinging five people and getting three different answers, they ask Lattice and get the
+      <strong>current</strong> approver, the message and policy it came from, and a flag that two sources
+      disagree — with which one it trusts more.</p>
+    <p class="payoff">Weeks of "who do I ask?" collapse into a single question.</p>
+  </div>
+
+  <div class="case">
+    <div class="h"><span class="icon">🗺️</span><span class="title">"Who owns this, and what breaks if it changes?"</span></div>
+    <p class="moment">A planning meeting about the billing system.</p>
+    <p>Lattice shows the current owner, everything that depends on billing (directly and a few hops out), the
+      teams affected, and the procedures that reference it — in one view, drawn from every source at once.</p>
+    <p class="payoff">Decisions get made with the whole dependency picture, not a guess.</p>
+  </div>
+
+  <div class="case">
+    <div class="h"><span class="icon">🚪</span><span class="title">Someone leaves — or hands off</span></div>
+    <p class="moment">Sam is moving teams on Friday.</p>
+    <p>Lattice produces the handoff map instantly: the 7 systems Sam owned, the 3 procedures that name him,
+      the 2 teams that depend on his area — so nothing quietly falls through the cracks.</p>
+    <p class="payoff">Knowledge walks out the door far less often.</p>
+  </div>
+
+  <div class="case">
+    <div class="h"><span class="icon">⚖️</span><span class="title">Making a call you can defend</span></div>
+    <p class="moment">"The wiki says refunds over $10k need VP approval; last week's thread says the threshold dropped to $5k. Which is current?"</p>
+    <p>Lattice doesn't just pick one — it shows both, tells you which is more recent and better-sourced, and
+      surfaces the disagreement so a human can settle it once, for everyone.</p>
+    <p class="payoff">You act on what's current, and you can see <em>why</em>.</p>
+  </div>
+
+  <div class="case">
+    <div class="h"><span class="icon">▶️</span><span class="title">Getting something done — not just told how</span></div>
+    <p class="moment">"How do I process a $15k refund?"</p>
+    <p>A wiki hands you the SOP. Lattice <strong>runs</strong> it: it works out which account system, the
+      <em>current</em> threshold, and who the account manager is <em>right now</em>, drafts the approval
+      request, and waits for your OK before anything is sent. Because it resolves each step against the live
+      picture, the same procedure never goes stale — even as the people and thresholds behind it change.</p>
+    <p class="payoff">Procedures become something the company can <em>execute</em>, not just read.</p>
+  </div>
+
+  <div class="case">
+    <div class="h"><span class="icon">🛎️</span><span class="title">Catching problems before they bite</span></div>
+    <p class="moment">Nobody asked — it noticed.</p>
+    <p>"The new Payment Gateway has no owner and no runbook." · "Sam has owned billing for 87 days; typical
+      tenure here is 42 — worth re-confirming?" · "Customer Success asks about the refund process three times
+      a week, but there's no confirmed procedure for it."</p>
+    <p class="payoff">Risks and gaps surface early, while they're still cheap to fix.</p>
+  </div>
+
+  <div class="case">
+    <div class="h"><span class="icon">🔗</span><span class="title">Breaking down silos</span></div>
+    <p class="moment">Engineering knows something Customer Success doesn't.</p>
+    <p>Because Lattice keeps <em>one</em> picture across every team and source, a decision made in an
+      engineering channel is connected to the support macro and the sales promise that depend on it — so the
+      left hand can finally see what the right hand did.</p>
+    <p class="payoff">The company stops contradicting itself.</p>
+  </div>
+
+  <div class="case">
+    <div class="h"><span class="icon">📄</span><span class="title">Producing real work, grounded in reality</span></div>
+    <p class="moment">"Give me a one-page brief on the billing system." · "How many deals closed last quarter?"</p>
+    <p>Lattice's assistants generate documents, email drafts, and data answers built on the company's
+      <em>actual current state</em> — not a generic guess — each getting better over time as it learns.</p>
+    <p class="payoff">Less busywork; outputs you can trust because they're sourced.</p>
+  </div>
+
+  <!-- ============ 5. TRUST ============ -->
+  <h2 class="break"><span class="num">05</span>Why you can trust it</h2>
+  <p class="lead">Because Lattice changes a company's memory automatically, it lives or dies on trust. Every
+    part of it follows the same rules:</p>
+  <ul>
+    <li><strong>It never guesses into your memory.</strong> A cheap signal only ever <em>suggests</em> a
+      change; a second, careful check must confirm it before anything is recorded.</li>
+    <li><strong>When unsure, it does nothing.</strong> Faced with ambiguity, it defers to a human rather than
+      writing something wrong.</li>
+    <li><strong>Every change is recorded and reversible.</strong> Nothing is ever truly deleted — old facts
+      are retired, not erased — so you always have the full history and can undo anything.</li>
+    <li><strong>It proposes; humans approve.</strong> Anything that changes behavior or reaches outside the
+      company waits for a person to say yes.</li>
+    <li><strong>Your data never leaves your building.</strong> Lattice runs on your own server, on your
+      premises — your knowledge stays yours.</li>
+  </ul>
+  <div class="note">
+    <div class="t">In one line</div>
+    <p style="margin:0">This discipline is what makes a self-correcting brain <strong>safe</strong> rather
+      than terrifying — it's careful by design, auditable by default, and always keeps a human in charge.</p>
+  </div>
+
+  <!-- ============ 6. LIFECYCLE ============ -->
+  <h2><span class="num">06</span>How it comes to life</h2>
+  <p>Lattice is delivered as an <strong>on-prem appliance</strong> — set up for you, on your own AI server,
+    for a fixed term. It comes online in three stages:</p>
+  <ul>
+    <li><strong>1 · Configure.</strong> We connect it to your sources (chat, email, docs, records) and tune
+      what matters to your company.</li>
+    <li><strong>2 · Bootstrap (a few days).</strong> It quietly reads your company's history until the picture
+      is "warm" — building the map before it starts advising.</li>
+    <li><strong>3 · Operate (24×7).</strong> From then on it runs continuously — taking in new information,
+      correcting itself, answering, advising, and executing procedures — for as long as you run it.</li>
+  </ul>
+
+  <!-- ============ 7. VISION ============ -->
+  <h2><span class="num">07</span>Where it's going</h2>
+  <p class="lead">The arc is simple, and each stage is more valuable than the last:</p>
+  <ul>
+    <li><strong>A brain that stays right</strong> — one current, self-correcting picture of the company.</li>
+    <li><strong>A brain that reasons</strong> — multi-step answers, sensemaking, and "what changes if…".</li>
+    <li><strong>A brain that advises</strong> — proactively surfacing risks, gaps, and disagreements.</li>
+    <li><strong>A brain that operates</strong> — running the company's real procedures, live and up to date.</li>
+  </ul>
+  <div class="quote"><p>The end state isn't a better place to <em>search</em>. It's an operating system for
+    how your company actually works — a memory you can ask, be advised by, and act through.</p></div>
+
+  <p class="muted" style="margin-top:22px">That is the product: not a smarter search box, but a colleague that
+    never forgets, never goes stale, and knows how things actually get done.</p>
+
+  <div class="footer">
+    <span>Project Lattice — The Company Brain</span>
+    <span>A non-technical overview</span>
+  </div>
+
+</div>
+</body>
+</html>
