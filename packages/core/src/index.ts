@@ -103,6 +103,18 @@ export {
   resetInsights,
 } from "./insights/insights.js";
 export type { Insight, InsightStatus } from "./insights/insights.js";
+export { detectSituations, detectStaleFacts } from "./insights/detectors.js";
+export type { Situation, SituationKind } from "./insights/detectors.js";
+export { learningStats, revertTrend } from "./learning-stats.js";
+export type { LearningStats, RevertTrend } from "./learning-stats.js";
+export {
+  renderKnowledgeReport,
+  generateKnowledgeReport,
+  latestKnowledgeReport,
+  listKnowledgeReports,
+  runKnowledgeReport,
+} from "./insights/report.js";
+export type { KnowledgeReport, KnowledgeReportCounts, ReportInputs } from "./insights/report.js";
 export {
   ensureAgentMemory,
   resetAgentMemory,
