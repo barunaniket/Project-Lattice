@@ -53,7 +53,7 @@ entry below.
 | **Agent 2-key failover + retry** *(live-run finding)* | low | Agents use a single NVIDIA key with no retry → hard-fail on 429. Give the runtime the probe-and-route / 2-key awareness the extractor already has. (Worked as an external wrapper in the Skyhaul run.) | `agents/.../runtime/llm.ts` |
 | **Loosen the SQL safety judge** *(live-run finding)* | low | The layer-3 judge false-rejected a plain `SELECT COUNT(*)` **twice** across runs. Sharpen the prompt or add a cheap static allowlist for COUNT/SUM-style read-only aggregates. | `agents/.../sql/sql-judge.ts` |
 | **Multi-hop round-trip collapse** | low-med | `graphContextMultiHop` does ~4 sequential Cypher round-trips per `/ask`; collapse to a variable-length query. | `rag/retrieve.ts` |
-| **D5 — Contradiction awareness** | low | *Surface* unresolved conflicts ("Eng says REST, Platform says gRPC") instead of only resolving them. Cheap once a `CONTRADICTS` link exists. High impact. | [§D5](#d5-contradiction-awareness-not-just-resolution--open), §2.2 |
+| ~~**D5 — Contradiction awareness**~~ | low | ✅ shipped with §2.2 — `GET /contradictions`, link-and-flag healer, `:Argument` sides. | [§D5](#d5-contradiction-awareness-not-just-resolution--shipped-api-surface), §2.2 |
 | **D6 — Knowledge-gap reports** | low | Productize the existing `risk_unowned` detector into weekly "what should we know that we don't" reports to team leads. Strong adoption driver. | [§D6](#d6-knowledge-gap-detection--partial) |
 | **D7 — Self-improvement visibility** | low | Surface the already-running learning loops ("this week the brain learned 12 aliases, revert rate dropped 8%→3%"). Builds trust cheaply. | [§D7](#d7-self-improvement-visibility--partial-loops-run-not-user-facing) |
 | **Per-lane telemetry** *(prereq for efficiency work)* | low | Add per-lane LLM counters (calls / latency / 429s / cost) to `/metrics`. You can't optimize the throttle/judge spend without it. Feeds [§T5](#t5-administration--operations-dashboard--partial-health--metrics--config-console-). | `api/.../server.ts`, `throttle.ts`, `llm.ts` |
@@ -206,18 +206,23 @@ or dropped.
 - Keep a *core* ontology (fixed, high-confidence) plus a *periphery* ontology (proposed, provisional,
   flagged). Human-approved before promotion — same propose/approve discipline.
 
-### 2.2 Argumentation frameworks for legitimate conflicts  — ⬜ OPEN
-**Current:** the contradiction healer (`healers/contradiction.ts`) **resolves** by retiring the
+### 2.2 Argumentation frameworks for legitimate conflicts  — ✅ SHIPPED
+> **Shipped:** a confirmed conflict is now **link-and-flag by default** (`contradictions.ts` +
+> `healers/contradiction.ts`): when the two sides have similar authority (gap <
+> `LATTICE_CONTRADICTION_RETIRE_GAP`, default 0.2), the healer keeps BOTH facts and writes an open
+> **`:Contradiction`** record with one **`:Argument {position, reasoning, authority}`** per side plus a
+> derived `CONTRADICTS` marker edge (visible on the canvas) — audited as a `contradiction_link`
+> `:HealEvent`, reversible. A clear authority winner still retires the weaker side (best-source-wins,
+> unchanged). `CONTRADICTS` is also an **extractor edge type** now, so explicitly-stated disagreements
+> ("Eng wants REST, Platform insists on gRPC") are captured at ingest and materialized into records by a
+> judge-free sweep. Resolution: `POST /contradictions/resolve` (`a`/`b` retires the loser — audited;
+> `coexist` memoizes as `:CoexistEdgePair`), and records **auto-resolve as `superseded`** when a later
+> change settles the conflict. Surfaced at `GET /contradictions` and as a `contradictions` count on
+> `/graph` (D5).
+
+**Was:** the contradiction healer (`healers/contradiction.ts`) **resolved** by retiring the
 lower-authority/older fact. Many real "conflicts" are *legitimate disagreements* (Eng says REST,
 Platform says gRPC) — retiring one loses information.
-
-**Implementation path:**
-- Add a **`CONTRADICTS` edge type** that *links* conflicting facts instead of retiring one, plus
-  `:Argument {position, reasoning, source}` nodes per side.
-- When a contradiction is detected, the default becomes **link-and-flag**, not retire; a human or a
-  higher-confidence later signal resolves it.
-- **Powers [D5 contradiction awareness](#d5-contradiction-awareness-not-just-resolution--open):** "show
-  me where the company disagrees with itself."
 
 ### 2.3 GNN augmentation — structural anomaly detection  — ⬜ OPEN
 **Current:** healers use heuristic detectors + LLM judges. Embeddings are used only for the dedup
@@ -408,12 +413,17 @@ it; Lattice *executes* it. Productizing this is the highest-leverage single move
 **This is [§1.1 causal](#11-causal-reasoning--not-just-correlational-inference--open) +
 [§1.2 temporal](#12-temporal-reasoning-beyond-supersession--partial) applied to change management.**
 
-### D5. Contradiction awareness (not just resolution)  — ⬜ OPEN
+### D5. Contradiction awareness (not just resolution)  — ✅ SHIPPED (API surface)
+> **Shipped with §2.2:** `GET /contradictions[?status=open|resolved|all]` returns every disagreement
+> with both sides' arguments (position/reasoning/authority/date per side) — "show me where the company
+> disagrees with itself." `POST /contradictions/resolve {id, resolution:'a'|'b'|'coexist'}` settles one;
+> `/graph` carries an open-`contradictions` count for the canvas. Remaining polish: a dedicated
+> frontend panel (records render today via the CONTRADICTS edges + count).
+
 Surfacing *unresolved* conflicts is as valuable as resolving them: "Eng says REST, Platform says gRPC —
 here's each side." · "Wiki says refunds >$10k need VP approval; last week's Slack thread says the
 threshold dropped to $5k — which is current?" **This is
-[§2.2 argumentation](#22-argumentation-frameworks-for-legitimate-conflicts--open) productized.** *Low
-effort once the `CONTRADICTS` link exists.*
+[§2.2 argumentation](#22-argumentation-frameworks-for-legitimate-conflicts--shipped) productized.**
 
 ### D6. Knowledge gap detection  — 🟡 PARTIAL
 Not "what do we know?" but "what *should* we know that we don't?": "CS asks about the refund process
@@ -461,7 +471,7 @@ feed; the *learning* loops have no surface yet.)
 | Organizational intelligence | differentiator | med | very high | 🟡 |
 | Proactive staleness detection | differentiator | med | high | ⬜ |
 | Impact analysis | differentiator | med | high | ⬜ |
-| Contradiction awareness | differentiator | low | high | ⬜ |
+| Contradiction awareness | differentiator | low | high | ✅ (API; frontend panel open) |
 | Knowledge gap detection | differentiator | low | high | 🟡 |
 | Self-improvement visibility | differentiator | low | med | 🟡 |
 | Causal reasoning | architecture T1 | high | very high | ✅ |
@@ -469,7 +479,7 @@ feed; the *learning* loops have no surface yet.)
 | Uncertainty quantification | architecture T1 | med | high | ✅ |
 | Explainability traces | architecture T1 | low-med | high | ✅ |
 | Ontology learning | architecture T2 | med | medium | ⬜ |
-| Argumentation frameworks | architecture T2 | med | medium | ⬜ |
+| Argumentation frameworks | architecture T2 | med | medium | ✅ |
 | GNN augmentation | architecture T2 | high | medium | ⬜ |
 | Event-driven architecture | architecture T2 | med | medium | ⬜ |
 | Formal constraints | architecture T2 | med | medium | ⬜ |

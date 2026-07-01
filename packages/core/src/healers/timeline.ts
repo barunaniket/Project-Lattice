@@ -91,7 +91,9 @@ async function detect(scope?: Set<string> | null): Promise<Candidate[]> {
       `
       MATCH (src:LatticeNode)-[r1:CONNECTION]->(dest:LatticeNode),
             (src)-[r2:CONNECTION]->(other:LatticeNode)
+      // A stated disagreement (CONTRADICTS) is argumentation-layer data, never a supersession candidate.
       WHERE r1.type = r2.type
+        AND r1.type <> 'CONTRADICTS'
         AND r1.valid_to = $inf AND r2.valid_to = $inf
         AND coalesce(r1.inferred, false) = false AND coalesce(r2.inferred, false) = false
         AND r1.doc_ts < r2.doc_ts

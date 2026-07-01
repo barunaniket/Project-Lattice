@@ -24,6 +24,10 @@ export default defineConfig({
   test: {
     include: ["packages/core/test/**/*.test.ts", "packages/agents/test/**/*.test.ts", "packages/api/test/**/*.test.ts"],
     testTimeout: 30_000,
+    // DB-gated runs share ONE throwaway Memgraph: parallel test files hit write-write transaction
+    // conflicts and their cleanups (`id STARTS WITH 'test_'`) delete each other's fixtures mid-run.
+    // Serialize files for DB runs; pure-logic runs keep full parallelism.
+    fileParallelism: process.env.LATTICE_RUN_DB_TESTS !== "1",
     // Dummy key so the NVIDIA-pointed OpenAI client can be constructed at import time.
     // Pure-logic tests never make network calls; DB tests are gated on LATTICE_RUN_DB_TESTS.
     env: {

@@ -64,6 +64,9 @@ export async function initSchema(): Promise<void> {
       "CREATE INDEX ON :FlapState(target_ref)",
       // Cardinality breaches: the heal loop drains open ones every cycle — index the status filter.
       "CREATE INDEX ON :CardinalityBreach(status)",
+      // Argumentation layer: open-disagreement lookups (healer skip-set + /contradictions) filter on status.
+      "CREATE INDEX ON :Contradiction(status)",
+      "CREATE INDEX ON :Contradiction(id)",
     ];
     for (const stmt of statements) {
       try {

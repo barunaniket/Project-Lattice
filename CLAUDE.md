@@ -96,6 +96,7 @@ Single supervised process: `packages/core/src/daemon.ts`. It starts non-overlapp
 - Every heal is atomic (`executeWrite`), writes a `:HealEvent` audit (`heal-audit.ts`), is reversible (`revertHeal`), and soft-deletes.
 - Settled verdicts are memoized (`:CoexistPair`, `:DistinctPair`, `:NonRedundantPair`) so the 60s loop doesn't re-judge them.
 - The timeline healer detects **two** supersession shapes: same-source/different-target *and* same-target/different-source (ownership transfer).
+- **Argumentation (§2.2/D5):** a judge-confirmed contradiction whose sides have *similar authority* is **linked, not retired** (`contradictions.ts`): an open `:Contradiction` + per-side `:Argument` nodes + a derived `CONTRADICTS` marker edge, audited as a `contradiction_link` heal (reversible). A clear authority gap (≥ `LATTICE_CONTRADICTION_RETIRE_GAP`, 0.2) still retires best-source-wins. `CONTRADICTS` is also an extractor edge type for *stated* disagreements (materialized judge-free, excluded from timeline/redundancy candidates). Surface: `GET /contradictions`, `POST /contradictions/resolve` (`a`/`b`/`coexist`), open count on `/graph`.
 - All graph **writes** (ingest commit + heal applies) go through `graphMutationLock` (`lock.ts`); detection **reads** do not take the lock.
 
 **Durability:** Memgraph-backed inboxes (`:IngestDoc`, `:BrainTask`) make the system crash-safe without Redis. Content-hash ids are idempotent; `recoverInFlight` / `recoverBrainTasks` re-queue on restart; exhausted items go to a `failed` DLQ.

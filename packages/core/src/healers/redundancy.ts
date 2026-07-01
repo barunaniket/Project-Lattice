@@ -57,7 +57,9 @@ async function detect(scope?: Set<string> | null): Promise<Group[]> {
     const res = await session.run(
       `
       MATCH (a:LatticeNode)-[r:CONNECTION]->(b:LatticeNode)
+      // A stated disagreement (CONTRADICTS) is argumentation-layer data, never a redundancy candidate.
       WHERE r.valid_to = $inf AND coalesce(r.inferred, false) = false
+        AND r.type <> 'CONTRADICTS'
         ${scopeClause}
       WITH a, b, collect({ type: r.type, desc: r.description, docTs: coalesce(r.doc_ts, 0) }) AS rels
       WHERE size(rels) > 1

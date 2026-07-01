@@ -44,6 +44,9 @@ import {
   listInsights,
   setInsightStatus,
   type InsightStatus,
+  listContradictions,
+  resolveContradiction,
+  type ContradictionStatus,
   getConfigState,
   updateConfig,
   resetConfig,
@@ -321,6 +324,38 @@ export function startApiServer(scheduler: Scheduler): http.Server {
       setInsightStatus(key, status)
         .then((ok) => sendJson(res, ok ? 200 : 404, { ok, key, status }))
         .catch((err) => sendJson(res, 500, { error: "insights act failed", message: (err as Error).message }));
+      return;
+    }
+
+    // Argumentation layer (D5): where does the company disagree with itself?
+    //   GET  /contradictions[?status=open|resolved|all]  -> records with both sides' arguments
+    //   POST /contradictions/resolve {id, resolution: 'a'|'b'|'coexist', resolvedBy?}
+    //        'a'/'b' = that side wins (the loser is retired, audited + reversible); 'coexist' = both
+    //        stand and the pair is memoized so the healer never re-judges it.
+    if (url.pathname === "/contradictions") {
+      const raw = url.searchParams.get("status") ?? "open";
+      if (!["open", "resolved", "all"].includes(raw)) {
+        sendJson(res, 400, { error: "status must be open|resolved|all" });
+        return;
+      }
+      listContradictions(raw as ContradictionStatus | "all")
+        .then((contradictions) => sendJson(res, 200, { contradictions }))
+        .catch((err) => sendJson(res, 500, { error: "contradictions failed", message: (err as Error).message }));
+      return;
+    }
+    if (url.pathname === "/contradictions/resolve" && req.method === "POST") {
+      readJsonBody(req).then((body) => {
+        const id = typeof body.id === "string" ? body.id : "";
+        const resolution = body.resolution as "a" | "b" | "coexist";
+        if (!id || !["a", "b", "coexist"].includes(resolution)) {
+          sendJson(res, 400, { error: "need {id, resolution: 'a'|'b'|'coexist'}" });
+          return;
+        }
+        const resolvedBy = typeof body.resolvedBy === "string" && body.resolvedBy ? body.resolvedBy : "human";
+        resolveContradiction(id, resolution, resolvedBy)
+          .then((ok) => sendJson(res, ok ? 200 : 404, { ok, id, resolution }))
+          .catch((err) => sendJson(res, 500, { error: "resolve failed", message: (err as Error).message }));
+      });
       return;
     }
 

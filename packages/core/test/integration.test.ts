@@ -392,10 +392,11 @@ describe.skipIf(!runDb)("healers (integration)", () => {
   });
 
   it("runDecayStats computes a median lifespan per (type, source class) from retired edges", async () => {
-    // Three retired RESPONSIBLE_FOR/comms edges with 10/20/30-day lifespans -> median 20.
+    // Five retired edges (decayMinSamples=5) with 10/15/20/25/30-day lifespans -> median 20.
     await withSession((s) =>
       s.run(`
-        UNWIND [['2026-01-01','2026-01-11'],['2026-01-01','2026-01-21'],['2026-01-01','2026-01-31']] AS span
+        UNWIND [['2026-01-01','2026-01-11'],['2026-01-01','2026-01-16'],['2026-01-01','2026-01-21'],
+                ['2026-01-01','2026-01-26'],['2026-01-01','2026-01-31']] AS span
         CREATE (a:LatticeNode { id: 'test_decay_a_' + span[1] })
         CREATE (b:LatticeNode { id: 'test_decay_b_' + span[1] })
         CREATE (a)-[r:CONNECTION { type:'TEST_DECAY' }]->(b)

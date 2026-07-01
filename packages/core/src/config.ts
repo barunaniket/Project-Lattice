@@ -283,6 +283,13 @@ const base = {
   reasonerBudgetPerCycle: envInt("LATTICE_REASONER_BUDGET_PER_CYCLE", 20),
   // Max contradiction-judge LLM calls per heal cycle.
   contradictionBudgetPerCycle: envInt("LATTICE_CONTRADICTION_BUDGET_PER_CYCLE", 20),
+  // §2.2 argumentation: a confirmed conflict whose sides have SIMILAR authority is LINKED as an open
+  // :Contradiction (per-side :Argument records + a CONTRADICTS marker edge) instead of retiring one —
+  // a legitimate disagreement is information, not noise. Retirement still wins when one side clearly
+  // outranks the other (authority gap >= the threshold). Gap 0 restores always-retire; the enable
+  // flag is the kill-switch back to pre-argumentation behavior.
+  contradictionLinkEnabled: envBool("LATTICE_CONTRADICTION_LINK_ENABLED", true),
+  contradictionRetireAuthorityGap: envFloat("LATTICE_CONTRADICTION_RETIRE_GAP", 0.2),
 
   // --- Cardinality constraints (event-driven ownership-transfer detection) ---
   // Single-holder relations (a System has one RESPONSIBLE_FOR owner) get a structural breach check at
