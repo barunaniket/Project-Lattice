@@ -198,6 +198,26 @@ export { dedupCacheStats, resetDedupCache } from "./healers/dedup-cache.js";
 export { runRedundancyHealer } from "./healers/redundancy.js";
 export { runIntegrityHealer } from "./healers/integrity.js";
 export { runContradictionHealer } from "./healers/contradiction.js";
+export {
+  contradictionAction,
+  contradictionPairKey,
+  linkContradiction,
+  sweepStatedContradictions,
+  autoResolveSettled,
+  resolveContradiction,
+  listContradictions,
+  openContradictionCount,
+  loadOpenContradictionKeys,
+  resetContradictions,
+} from "./contradictions.js";
+export type {
+  ContradictionRecord,
+  ContradictionArgument,
+  ContradictionStatus,
+  ContradictionKind,
+  ContradictionResolution,
+  LinkContradictionInput,
+} from "./contradictions.js";
 export { runReasonerHealer, reviseBeliefs } from "./healers/reasoner.js";
 export { runCausalAnalysis } from "./healers/causal.js";
 export {

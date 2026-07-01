@@ -21,6 +21,7 @@ export const ALLOWED_EDGE_TYPES = z.enum([
   "OVERRIDES",
   "IS_SUBCOMPONENT_OF",
   "INTERVENTION",
+  "CONTRADICTS",
 ]);
 
 export const NodeSchema = z.object({
@@ -128,6 +129,12 @@ CRITICAL EDGE TYPE SEMANTICS — pick the NARROWEST type that the text actually 
                    Use ONLY when the text states an intentional action that CHANGES the target, and put the
                    WHY + the expected outcome in the description (e.g. "migrated billing to Stripe to cut fees").
                    Use sparingly — this is for explicit change events, not ordinary ownership or dependency.
+- CONTRADICTS:     the text EXPLICITLY states an unresolved disagreement or conflict between two
+                   positions, policies, or teams (e.g. "Eng wants REST but Platform insists on gRPC",
+                   "the wiki says $10k but the Slack thread says the threshold is $5k"). Source and
+                   target are the two disagreeing entities; put BOTH sides' positions in the description.
+                   Use ONLY for disagreements the text itself states as unresolved — NEVER derive one by
+                   comparing facts yourself, and NEVER use it for a supersession ("X replaced Y" is OVERRIDES).
 
 CRITICAL: OWNERSHIP TRANSFERS ARE NOT PERSON-TO-PERSON EDGES.
 When the text says one person hands off / transfers / takes over a system or process FROM another
@@ -160,7 +167,7 @@ CRITICAL EDGE VALIDATION RULES:
 Every edge object MUST have exactly these four keys:
 1. "source": string (the source node ID)
 2. "target": string (the target node ID)
-3. "type": string (MUST be one of: "HAS_RULE", "TRIGGERS", "RESPONSIBLE_FOR", "DEPENDS_ON", "OVERRIDES", "IS_SUBCOMPONENT_OF")
+3. "type": string (MUST be one of: "HAS_RULE", "TRIGGERS", "RESPONSIBLE_FOR", "DEPENDS_ON", "OVERRIDES", "IS_SUBCOMPONENT_OF", "INTERVENTION", "CONTRADICTS")
 4. "description": string (clear text context explaining the connection)
 Do NOT use the key "relationship". You MUST use the key "type" for edge connections.`;
 }

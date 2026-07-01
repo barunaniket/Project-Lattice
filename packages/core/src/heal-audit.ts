@@ -17,7 +17,15 @@ import type { JudgeVerdict } from "./llm.js";
 
 const log = createLogger("heal-audit");
 
-export type HealKind = "timeline" | "dedup" | "integrity" | "inference" | "belief_revision" | "contradiction" | "causal";
+export type HealKind =
+  | "timeline"
+  | "dedup"
+  | "integrity"
+  | "inference"
+  | "belief_revision"
+  | "contradiction"
+  | "contradiction_link"
+  | "causal";
 
 /** Snapshot of one edge for restore-on-revert. */
 export interface EdgeSnapshot {
@@ -67,6 +75,17 @@ export interface RetireBefore {
 export interface CausalBefore {
   cause: string;
   effect: string;
+}
+
+/**
+ * A contradiction was LINKED (argumentation layer): a :Contradiction record + :Argument sides + a
+ * derived CONTRADICTS marker edge were created. Reverting deletes all three — the underlying facts
+ * were never touched.
+ */
+export interface ContradictionLinkBefore {
+  aId: string;
+  bId: string;
+  contradictionId: string;
 }
 
 /**
@@ -168,6 +187,9 @@ export async function revertHeal(id: string): Promise<boolean> {
           case "belief_revision":
           case "contradiction":
             await revertRetire(tx, event.before as RetireBefore);
+            break;
+          case "contradiction_link":
+            await revertContradictionLink(tx, event.before as ContradictionLinkBefore);
             break;
           case "causal":
             await revertCausal(tx, event.before as CausalBefore);
@@ -285,6 +307,22 @@ async function revertCausal(tx: ManagedTransaction, before: CausalBefore): Promi
   await tx.run(
     `MATCH (a:LatticeNode { id: $cause })-[r:CAUSES]->(b:LatticeNode { id: $effect }) DELETE r`,
     { cause: before.cause, effect: before.effect }
+  );
+}
+
+/** Undo a contradiction link: delete the marker edge, the record, and its arguments. */
+async function revertContradictionLink(tx: ManagedTransaction, before: ContradictionLinkBefore): Promise<void> {
+  await tx.run(
+    `MATCH (a:LatticeNode { id: $aId })-[m:CONNECTION { type: 'CONTRADICTS' }]->(b:LatticeNode { id: $bId })
+     WHERE m.contradiction_id = $cid
+     DELETE m`,
+    { aId: before.aId, bId: before.bId, cid: before.contradictionId }
+  );
+  await tx.run(
+    `MATCH (c:Contradiction { id: $cid })
+     OPTIONAL MATCH (c)-[:HAS_ARGUMENT]->(arg:Argument)
+     DETACH DELETE c, arg`,
+    { cid: before.contradictionId }
   );
 }
 

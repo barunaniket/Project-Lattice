@@ -2,11 +2,18 @@
  * The contradiction healer — semantic consistency beyond structural dedup.
  *
  * dedup/redundancy collapse edges that are the SAME fact. This healer finds two DISTINCT active
- * facts that genuinely CONFLICT (cannot both be true now) and retires the weaker one. The cheap
- * structural trigger is a reciprocal edge of an asymmetric relation type — X OVERRIDES Y while Y
- * OVERRIDES X, or X is a subcomponent of Y while Y is a subcomponent of X — which is almost always
- * a contradiction. A judge (judgeContradiction) confirms before any retirement; on judge error we
- * fail safe. Best-source-wins decides the victim (lower authority, then older). Audited + reversible.
+ * facts that genuinely CONFLICT (cannot both be true now). The cheap structural trigger is a
+ * reciprocal edge of an asymmetric relation type — X OVERRIDES Y while Y OVERRIDES X, or X is a
+ * subcomponent of Y while Y is a subcomponent of X — which is almost always a contradiction. A judge
+ * (judgeContradiction) confirms before any change; on judge error we fail safe.
+ *
+ * What a CONFIRMED conflict becomes (§2.2 argumentation):
+ *   - clear authority winner (gap >= contradictionRetireAuthorityGap) -> retire the weaker side,
+ *     best-source-wins (lower authority, then older). Audited + reversible, as before.
+ *   - similar authority -> LINK-AND-FLAG (the default): keep BOTH facts and record an open
+ *     :Contradiction with per-side :Argument nodes + a derived CONTRADICTS marker edge
+ *     (contradictions.ts). A human or a later supersession resolves it — a legitimate disagreement
+ *     is information, not noise.
  */
 
 import { withSession } from "../db.js";
@@ -16,6 +23,14 @@ import { judgeContradiction, type JudgeVerdict } from "../llm.js";
 import { edgeKey } from "../database.js";
 import { markNodesDirty } from "./heal-scope.js";
 import { fullHealContext, confirmedJudge, type HealContext } from "./heal-context.js";
+import {
+  contradictionAction,
+  contradictionPairKey,
+  linkContradiction,
+  loadOpenContradictionKeys,
+  autoResolveSettled,
+  sweepStatedContradictions,
+} from "../contradictions.js";
 import { config } from "../config.js";
 import { createLogger } from "../logger.js";
 
@@ -42,7 +57,7 @@ const todayIso = (): string => new Date().toISOString().slice(0, 10);
 
 /** Memo key for a confirmed-coexisting reciprocal pair (order-independent). */
 function pairKey(c: Conflict): string {
-  return [edgeKey(c.aId, c.type, c.bId), edgeKey(c.bId, c.type, c.aId)].sort().join("::");
+  return contradictionPairKey(c.aId, c.type, c.bId);
 }
 
 /** Find reciprocal active edges of an asymmetric type (read-only). */
@@ -150,6 +165,12 @@ function stakes(c: Conflict): number {
 
 export async function runContradictionHealer(ctx?: HealContext): Promise<number> {
   const cx = ctx ?? fullHealContext(config.contradictionBudgetPerCycle);
+
+  // Argumentation-layer housekeeping first (cheap, judge-free): materialize records for CONTRADICTS
+  // edges the extractor emitted, and close records whose underlying facts have since moved on.
+  await sweepStatedContradictions();
+  await autoResolveSettled();
+
   // Scope pushed into detection Cypher (no full-graph scan on a settled graph).
   const conflicts = await detect(cx.scope);
   // Rank: judge the highest-authority conflicts first (best use of a limited budget).
@@ -157,16 +178,24 @@ export async function runContradictionHealer(ctx?: HealContext): Promise<number>
   cx.report.candidates = conflicts.length;
   if (conflicts.length === 0) return 0;
 
-  const [memo, revertedRefs] = await Promise.all([loadMemo(), loadRevertedRefs()]);
+  const [memo, revertedRefs, openKeys] = await Promise.all([
+    loadMemo(),
+    loadRevertedRefs(),
+    loadOpenContradictionKeys(),
+  ]);
   let judgeCalls = 0;
   let retired = 0;
+  let linked = 0;
 
   for (const c of conflicts) {
     const key = pairKey(c);
     if (memo.has(key)) continue; // confirmed-coexisting before
+    if (openKeys.has(key)) continue; // already flagged — a human owns the verdict now
     const refAB = edgeKey(c.aId, c.type, c.bId);
     const refBA = edgeKey(c.bId, c.type, c.aId);
+    const markerRef = edgeKey(c.aId, "CONTRADICTS", c.bId);
     if (revertedRefs.has(refAB) || revertedRefs.has(refBA)) continue; // human reverted this pair
+    if (revertedRefs.has(markerRef)) continue; // human reverted a previous LINK on this pair
     if (cx.frozen.has(refAB) || cx.frozen.has(refBA)) continue; // flapping — frozen for review
 
     if (judgeCalls >= cx.budget) {
@@ -201,11 +230,38 @@ export async function runContradictionHealer(ctx?: HealContext): Promise<number>
       memo.add(key);
       continue;
     }
-    if (await retire(c, chooseVictim(c), trace)) retired += 1;
+
+    // Confirmed conflict. Clear authority winner -> retire the weaker side (best-source-wins).
+    // Similar authority -> link-and-flag: keep both, record the disagreement for a human.
+    if (contradictionAction(c.authAB, c.authBA) === "retire") {
+      if (await retire(c, chooseVictim(c), trace)) retired += 1;
+    } else {
+      const cid = await linkContradiction({
+        aId: c.aId,
+        aLabel: c.aLabel,
+        bId: c.bId,
+        bLabel: c.bLabel,
+        type: c.type,
+        positionA: `"${c.aLabel}" -[${c.type}]-> "${c.bLabel}": ${c.descAB ?? ""}`,
+        reasoningA: c.descAB,
+        authorityA: c.authAB,
+        dateA: null,
+        positionB: `"${c.bLabel}" -[${c.type}]-> "${c.aLabel}": ${c.descBA ?? ""}`,
+        reasoningB: c.descBA,
+        authorityB: c.authBA,
+        dateB: null,
+        trace,
+      });
+      if (cid !== null) {
+        linked += 1;
+        openKeys.add(key);
+      }
+    }
   }
 
   cx.report.judgeCalls = judgeCalls;
-  cx.report.mutations = retired;
-  if (judgeCalls > 0) log.info("contradiction pass complete", { conflicts: conflicts.length, judgeCalls, retired });
-  return retired;
+  cx.report.mutations = retired + linked;
+  if (judgeCalls > 0)
+    log.info("contradiction pass complete", { conflicts: conflicts.length, judgeCalls, retired, linked });
+  return retired + linked;
 }

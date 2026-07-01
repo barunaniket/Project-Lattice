@@ -11,6 +11,7 @@ import { brainQueueCounts } from "./rag/brain-queue.js";
 import { computeConfidence, computeConfidenceBreakdown, type ConfidenceBreakdown } from "./confidence.js";
 import { communityCount } from "./sensemaking.js";
 import { insightCount } from "./insights/insights.js";
+import { openContradictionCount } from "./contradictions.js";
 import { config } from "./config.js";
 
 const DAY_MS = 24 * 60 * 60_000;
@@ -78,6 +79,8 @@ export interface GraphView {
   brainQueue: { pending: number; processing: number; done: number; failed: number };
   communities: number;
   insights: number;
+  /** Open :Contradiction records — places the company currently disagrees with itself (D5). */
+  contradictions: number;
   generatedAt: number;
 }
 
@@ -198,7 +201,8 @@ export async function getGraphView(healLimit = 25, at: string | null = null): Pr
     const brainQueue = await brainQueueCounts();
     const communities = await communityCount();
     const insights = await insightCount();
-    return { nodes, edges, causalEdges, heals, ingest, brainQueue, communities, insights, generatedAt: Date.now() };
+    const contradictions = await openContradictionCount();
+    return { nodes, edges, causalEdges, heals, ingest, brainQueue, communities, insights, contradictions, generatedAt: Date.now() };
   });
   if (at == null) viewCache = { healLimit, view, at: Date.now() };
   return view;
