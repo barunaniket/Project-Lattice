@@ -320,6 +320,14 @@ const base = {
   decayStatIntervalMs: envInt("LATTICE_DECAY_STAT_INTERVAL_MS", 6 * 60 * 60_000),
   // Minimum retired-edge samples before a (type,class) decay median is trusted enough to use.
   decayMinSamples: envInt("LATTICE_DECAY_MIN_SAMPLES", 5),
+  // D1 proactive staleness: a fact is "probably stale" once it has lived staleFactor x the measured
+  // median lifespan for its (edge-type, source-class); cap flagged facts per insights sweep.
+  staleFactor: envFloat("LATTICE_STALE_FACTOR", 2),
+  staleMaxPerSweep: envInt("LATTICE_STALE_MAX_PER_SWEEP", 10),
+  // D6 knowledge-gap reports: the loop ticks daily; a new report is generated when the newest one is
+  // older than reportPeriodDays (weekly digest by default).
+  reportIntervalMs: envInt("LATTICE_REPORT_INTERVAL_MS", 24 * 60 * 60_000),
+  reportPeriodDays: envInt("LATTICE_REPORT_PERIOD_DAYS", 7),
   // Fallback recency half-life (days) when no per-(type,class) :DecayStat is available yet.
   recencyHalflifeDays: envInt("LATTICE_RECENCY_HALFLIFE_DAYS", 180),
 

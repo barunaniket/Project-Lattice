@@ -54,8 +54,8 @@ entry below.
 | **Loosen the SQL safety judge** *(live-run finding)* | low | The layer-3 judge false-rejected a plain `SELECT COUNT(*)` **twice** across runs. Sharpen the prompt or add a cheap static allowlist for COUNT/SUM-style read-only aggregates. | `agents/.../sql/sql-judge.ts` |
 | **Multi-hop round-trip collapse** | low-med | `graphContextMultiHop` does ~4 sequential Cypher round-trips per `/ask`; collapse to a variable-length query. | `rag/retrieve.ts` |
 | ~~**D5 — Contradiction awareness**~~ | low | ✅ shipped with §2.2 — `GET /contradictions`, link-and-flag healer, `:Argument` sides. | [§D5](#d5-contradiction-awareness-not-just-resolution--shipped-api-surface), §2.2 |
-| **D6 — Knowledge-gap reports** | low | Productize the existing `risk_unowned` detector into weekly "what should we know that we don't" reports to team leads. Strong adoption driver. | [§D6](#d6-knowledge-gap-detection--partial) |
-| **D7 — Self-improvement visibility** | low | Surface the already-running learning loops ("this week the brain learned 12 aliases, revert rate dropped 8%→3%"). Builds trust cheaply. | [§D7](#d7-self-improvement-visibility--partial-loops-run-not-user-facing) |
+| ~~**D6 — Knowledge-gap reports**~~ | low | ✅ shipped — deterministic weekly digest (`:KnowledgeReport`, `GET /report/knowledge`). | [§D6](#d6-knowledge-gap-detection--shipped-weekly-digest) |
+| ~~**D7 — Self-improvement visibility**~~ | low | ✅ shipped — `GET /learning` (aliases/keywords/patterns + revert-rate trend). | [§D7](#d7-self-improvement-visibility--shipped-api-surface) |
 | **Per-lane telemetry** *(prereq for efficiency work)* | low | Add per-lane LLM counters (calls / latency / 429s / cost) to `/metrics`. You can't optimize the throttle/judge spend without it. Feeds [§T5](#t5-administration--operations-dashboard--partial-health--metrics--config-console-). | `api/.../server.ts`, `throttle.ts`, `llm.ts` |
 
 > The genuinely *hard* but high-impact items remain separate: ~~per-lane throttle~~ (✅ shipped — the
@@ -352,11 +352,15 @@ on-prem / local-model network isolation · dependency + container scanning · **
 
 ## Differentiators — what makes this a *brain*, not smart search
 
-### D1. Proactive knowledge staleness detection  — ⬜ OPEN
+### D1. Proactive knowledge staleness detection  — ✅ SHIPPED
+> **Shipped:** a `stale_fact` insights detector (`insights/detectors.ts detectStaleFacts`) flags active
+> facts that have outlived **staleFactor× the measured median lifespan** for their (edge-type,
+> source-class) — powered by the §1.2 `:DecayStat` layer ("Sam has owned billing 87 days; the comms
+> median is 42 — re-confirm?"). Purely statistical, proposes *re-confirmation* (never retirement);
+> flows into `/insights` and the D6 digest. Knobs: `LATTICE_STALE_FACTOR` (2), `LATTICE_STALE_MAX_PER_SWEEP` (10).
+
 Not "self-heal when a contradiction appears" but "flag knowledge that's *probably* stale before anyone
-notices": "Sam has owned billing 87 days; median tenure for this category is 42 — re-confirm?" · "no
-one has mentioned Legacy Auth in 180 days; maybe deprecated, no retirement edge — investigate?" **This
-is [§1.2 temporal reasoning + knowledge-decay](#12-temporal-reasoning-beyond-supersession--partial)
+notices." **This is [§1.2 temporal reasoning + knowledge-decay](#12-temporal-reasoning-beyond-supersession--partial)
 exposed as a feature.** Glean/Copilot don't do this.
 
 ### D2. Organizational intelligence — the "meta" layer  — 🟡 PARTIAL
@@ -425,17 +429,28 @@ here's each side." · "Wiki says refunds >$10k need VP approval; last week's Sla
 threshold dropped to $5k — which is current?" **This is
 [§2.2 argumentation](#22-argumentation-frameworks-for-legitimate-conflicts--shipped) productized.**
 
-### D6. Knowledge gap detection  — 🟡 PARTIAL
-Not "what do we know?" but "what *should* we know that we don't?": "CS asks about the refund process
-3×/week but there's no confirmed procedure" · "the new Payment Gateway has no owner, no on-call, no
-runbook." The insights advisor does *some* of this (`risk_unowned`); productize it as **weekly
-knowledge-gap reports to team leads** — a strong adoption driver.
+### D6. Knowledge gap detection  — ✅ SHIPPED (weekly digest)
+> **Shipped:** a **deterministic weekly knowledge report** (`insights/report.ts`, `:KnowledgeReport`,
+> `report` daemon loop — daily tick, generates when the newest is older than
+> `LATTICE_REPORT_PERIOD_DAYS`=7). One markdown digest bundling: unowned systems (the gaps), SPOF +
+> ownership-conflict risks, **open disagreements (D5)** with both sides + the resolve call, probably-stale
+> facts (D1), and the learning-loop stats (D7). **No LLM — every line grounded in a detector or store
+> count, so it can never hallucinate.** `GET /report/knowledge` (+ `/refresh`, `/history`). Remaining
+> polish: delivery to team leads via the outbound layer (dry-run Slack send exists; not yet wired).
 
-### D7. Self-improvement visibility  — 🟡 PARTIAL (loops run; not user-facing)
-The learn-from-reverts / alias / keyword / auditor loops are internal. **Make them visible:** "this
-week the brain learned 12 aliases, added 3 keywords, proposed 1 detector pattern" · "heal revert rate
-dropped 8%→3%." Builds trust by showing the system is improving and *how*. (Frontend shows the heal
-feed; the *learning* loops have no surface yet.)
+Not "what do we know?" but "what *should* we know that we don't?": "the new Payment Gateway has no
+owner, no on-call, no runbook."
+
+### D7. Self-improvement visibility  — ✅ SHIPPED (API surface)
+> **Shipped:** `GET /learning` (`learning-stats.ts`) — one read-only snapshot of every learning loop:
+> aliases learned (total + this week), keywords tracked/promoted, revert lessons, auditor patterns by
+> review status, and the **heal revert rate with a week-over-week trend** ("8% → 3%, improving").
+> Also folded into the D6 weekly digest ("what the brain learned"). Remaining polish: a console/frontend
+> panel over the endpoint.
+
+The learn-from-reverts / alias / keyword / auditor loops were internal-only. Now visible: "this week
+the brain learned 12 aliases, promoted 3 keywords, revert rate dropped 8%→3%." Builds trust by showing
+the system is improving and *how*.
 
 ## Future-proofing — 12–24 months
 
@@ -469,11 +484,11 @@ feed; the *learning* loops have no surface yet.)
 | Onboarding wizard | table stakes | low-med | high | 🟡 |
 | **Executable procedures (executor)** | **differentiator** | high | **very high** | 🟢 **v1+v2 shipped (live resolution + send-behind-approval, dry-run default)** |
 | Organizational intelligence | differentiator | med | very high | 🟡 |
-| Proactive staleness detection | differentiator | med | high | ⬜ |
+| Proactive staleness detection | differentiator | med | high | ✅ |
 | Impact analysis | differentiator | med | high | ⬜ |
 | Contradiction awareness | differentiator | low | high | ✅ (API; frontend panel open) |
-| Knowledge gap detection | differentiator | low | high | 🟡 |
-| Self-improvement visibility | differentiator | low | med | 🟡 |
+| Knowledge gap detection | differentiator | low | high | ✅ (weekly digest) |
+| Self-improvement visibility | differentiator | low | med | ✅ (API) |
 | Causal reasoning | architecture T1 | high | very high | ✅ |
 | Temporal reasoning | architecture T1 | med | high | ✅ |
 | Uncertainty quantification | architecture T1 | med | high | ✅ |

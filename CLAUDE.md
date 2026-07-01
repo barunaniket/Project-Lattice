@@ -67,7 +67,8 @@ Single supervised process: `packages/core/src/daemon.ts`. It starts non-overlapp
 - **causal** (`healers/causal.ts` → `runCausalAnalysis`) — derives a causal subgraph: links an intervention/retirement on X to a later change in a downstream dependent Y, judge-gated, written as a lowest-authority `(:LatticeNode)-[:CAUSES]->(:LatticeNode)`.
 - **decay** (`temporal.ts` → `runDecayStats`) — measures median fact lifespan per (edge-type, source-class) → `:DecayStat`; feeds a per-type recency half-life into confidence.
 - **calibration** (`calibration.ts` → `runCalibrationUpdate`) — learns the empirical confidence curve (`:CalibrationBin`) from reverts (wrong) + settled heals (right); `calibratedConfidence` maps raw→calibrated, guarded.
-- **health** (`api/src/server.ts`) — `/health`, `/metrics`, `/graph`, `/query?q=`, `/ask?q=` on port `8088`. The frontend polls `/graph`.
+- **report** (`insights/report.ts` → `runKnowledgeReport`) — D6 knowledge-gap digest: daily tick, generates a **deterministic (no-LLM)** weekly `:KnowledgeReport` (gaps/risks/disagreements/stale/learning); `GET /report/knowledge`. D1 staleness (`detectStaleFacts`, `:DecayStat`-powered) and D7 learning stats (`learning-stats.ts`, `GET /learning`) feed it.
+- **health** (`api/src/server.ts`) — `/health`, `/metrics`, `/graph`, `/query?q=`, `/ask?q=` on port `8088`. The frontend polls `/graph`. Loop freshness is **per-loop** (`max(heartbeatStaleMs, 2× the loop's own interval)`) so 1h/6h/24h loops don't read as stalled.
 
 **Tier-1 reasoning layer (the "reasoning system" capabilities, all judge-gated/audited where they mutate):**
 - **Explainability** — judges return `JudgeVerdict {verdict, confidence, reasoning, alternatives}` (`llm.ts`); stored as `reasoning_json` on `:HealEvent`. `GET /explain/:id`, `GET /ask?…&explain=true`.

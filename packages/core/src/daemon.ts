@@ -22,6 +22,7 @@ import { runAgentMemoryPromotion } from "./agent-promotion.js";
 import { runSkillMining } from "./skills/mine.js";
 import { recoverProcedureRuns } from "./skills/execution-store.js";
 import { runDecayStats, ensureDecayCache } from "./temporal.js";
+import { runKnowledgeReport } from "./insights/report.js";
 import { runCalibrationUpdate, ensureCalibrationCache } from "./calibration.js";
 import { ensureCardinalityCache } from "./cardinality.js";
 import { runCausalAnalysis } from "./healers/causal.js";
@@ -75,6 +76,8 @@ export async function startDaemon(): Promise<Scheduler> {
   scheduler.startLoop("calibration", () => config.calibrationIntervalMs, async () => ({ items: await runCalibrationUpdate() }));
   // Causal analysis: derive a causal subgraph (intervention -> downstream change), judge-gated, lowest authority.
   scheduler.startLoop("causal", () => config.causalIntervalMs, async () => ({ items: await runCausalAnalysis() }));
+  // Knowledge-gap digest (D6): daily tick, generates a deterministic weekly report (no LLM).
+  scheduler.startLoop("report", () => config.reportIntervalMs, async () => ({ items: await runKnowledgeReport() }));
 
   log.info("daemon loops running");
   return scheduler;

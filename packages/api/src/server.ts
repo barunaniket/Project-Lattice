@@ -47,6 +47,10 @@ import {
   listContradictions,
   resolveContradiction,
   type ContradictionStatus,
+  learningStats,
+  latestKnowledgeReport,
+  listKnowledgeReports,
+  generateKnowledgeReport,
   getConfigState,
   updateConfig,
   resetConfig,
@@ -92,7 +96,11 @@ function isFresh(hb: Heartbeat, now: number): boolean {
   const ref = hb.finishedAt ?? hb.startedAt;
   if (hb.running) return true;
   if (ref === null) return false;
-  return now - ref <= config.heartbeatStaleMs;
+  // Freshness is per-loop: a loop is stale only when overdue vs its OWN cadence (2x interval, with
+  // heartbeatStaleMs as the floor). The old flat 5-minute window marked every 1h/6h/24h loop
+  // (communities/insights/audit/decay/report) permanently stale, so /health sat at 503 forever.
+  const tolerance = Math.max(config.heartbeatStaleMs, 2 * (hb.intervalMs ?? 0));
+  return now - ref <= tolerance;
 }
 
 function sendJson(res: http.ServerResponse, status: number, body: unknown): void {
@@ -356,6 +364,40 @@ export function startApiServer(scheduler: Scheduler): http.Server {
           .then((ok) => sendJson(res, ok ? 200 : 404, { ok, id, resolution }))
           .catch((err) => sendJson(res, 500, { error: "resolve failed", message: (err as Error).message }));
       });
+      return;
+    }
+
+    // Self-improvement visibility (D7): what the learning loops actually learned.
+    //   GET /learning -> aliases/keywords/patterns/revert-lessons + revert-rate trend
+    if (url.pathname === "/learning") {
+      learningStats()
+        .then((learning) => sendJson(res, 200, learning))
+        .catch((err) => sendJson(res, 500, { error: "learning stats failed", message: (err as Error).message }));
+      return;
+    }
+
+    // Knowledge-gap reports (D6): the periodic "what should we know that we don't" digest.
+    //   GET /report/knowledge            -> the newest report (404 before the first one)
+    //   GET /report/knowledge/refresh    -> generate one now
+    //   GET /report/knowledge/history    -> recent reports, newest first
+    if (url.pathname === "/report/knowledge") {
+      latestKnowledgeReport()
+        .then((report) =>
+          report ? sendJson(res, 200, report) : sendJson(res, 404, { error: "no report generated yet" })
+        )
+        .catch((err) => sendJson(res, 500, { error: "report failed", message: (err as Error).message }));
+      return;
+    }
+    if (url.pathname === "/report/knowledge/refresh") {
+      generateKnowledgeReport()
+        .then((report) => sendJson(res, 200, report))
+        .catch((err) => sendJson(res, 500, { error: "report refresh failed", message: (err as Error).message }));
+      return;
+    }
+    if (url.pathname === "/report/knowledge/history") {
+      listKnowledgeReports()
+        .then((reports) => sendJson(res, 200, { reports }))
+        .catch((err) => sendJson(res, 500, { error: "report history failed", message: (err as Error).message }));
       return;
     }
 

@@ -9,9 +9,10 @@
 
 import { withSession } from "../db.js";
 import { computeConfidence } from "../confidence.js";
+import { loadDecayStats } from "../temporal.js";
 import { config } from "../config.js";
 
-export type SituationKind = "risk_spof" | "risk_unowned" | "conflict_ownership" | "trend_watch";
+export type SituationKind = "risk_spof" | "risk_unowned" | "conflict_ownership" | "trend_watch" | "stale_fact";
 
 export interface SituationEvidence {
   text: string;
@@ -160,6 +161,66 @@ async function detectTrendWatch(topN = 3): Promise<Situation[]> {
   });
 }
 
+const DAY_MS = 24 * 60 * 60_000;
+
+/**
+ * D1 — proactive staleness: flag facts that have OUTLIVED the measured median lifespan for their
+ * (edge-type, source-class), before anyone notices they're wrong. "Sam has owned billing 87 days;
+ * the median for comms-sourced ownership here is 42 — re-confirm?" Purely statistical (:DecayStat,
+ * §1.2), so it proposes re-confirmation, never retirement. Returns [] until decay stats exist.
+ */
+export async function detectStaleFacts(): Promise<Situation[]> {
+  const stats = await loadDecayStats();
+  if (stats.length === 0) return [];
+  const now = Date.now();
+  const out: Situation[] = [];
+  for (const st of stats) {
+    if (out.length >= config.staleMaxPerSweep) break;
+    if (!(st.medianDays > 0)) continue;
+    // A fact is "probably stale" once it has lived staleFactor x the median for its kind.
+    const cutoffIso = new Date(now - st.medianDays * config.staleFactor * DAY_MS).toISOString().slice(0, 10);
+    const rows = await withSession((s) =>
+      s.run(
+        `
+        MATCH (a:LatticeNode)-[r:CONNECTION]->(b:LatticeNode)
+        WHERE r.type = $type AND coalesce(r.source_class, 'unknown') = $sc
+          AND r.valid_to = $inf AND coalesce(r.inferred, false) = false
+          AND a.status = 'active' AND b.status = 'active'
+          AND coalesce(r.valid_from, r.document_date, '') <> ''
+          AND coalesce(r.valid_from, r.document_date) <= $cutoffIso
+        RETURN a.id AS aid, a.label AS al, b.id AS bid, b.label AS bl,
+               coalesce(r.valid_from, r.document_date) AS since
+        ORDER BY since ASC LIMIT 5
+        `,
+        { type: st.type, sc: st.sourceClass, inf: config.validToInfinity, cutoffIso }
+      )
+    );
+    for (const rec of rows.records) {
+      if (out.length >= config.staleMaxPerSweep) break;
+      const since = rec.get("since") as string;
+      const ageDays = Math.round((now - Date.parse(since)) / DAY_MS);
+      out.push({
+        kind: "stale_fact",
+        key: `stale_fact:${rec.get("aid")}|${st.type}|${rec.get("bid")}`,
+        title: `"${rec.get("al")}" ${st.type} "${rec.get("bl")}" may be stale (${ageDays}d vs median ${Math.round(st.medianDays)}d)`,
+        entityIds: [rec.get("aid"), rec.get("bid")],
+        evidence: [
+          {
+            text:
+              `"${rec.get("al")}" -[${st.type}]-> "${rec.get("bl")}" has been active ${ageDays} days ` +
+              `(since ${since}). The measured median lifespan for ${st.type} facts from ${st.sourceClass} ` +
+              `sources is ${Math.round(st.medianDays)} days (n=${st.n}) — this fact has outlived it ` +
+              `${(ageDays / st.medianDays).toFixed(1)}x and should be re-confirmed with its owner.`,
+            confidence: 0.6, // a statistical prior, not a detected error
+          },
+        ],
+        needsExternal: false,
+      });
+    }
+  }
+  return out;
+}
+
 /** Run all read-only detectors and return the combined situation list. */
 export async function detectSituations(): Promise<Situation[]> {
   const groups = await Promise.all([
@@ -167,6 +228,7 @@ export async function detectSituations(): Promise<Situation[]> {
     detectUnowned(),
     detectOwnershipConflict(),
     detectTrendWatch(),
+    detectStaleFacts(),
   ]);
   return groups.flat();
 }

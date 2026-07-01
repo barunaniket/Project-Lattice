@@ -24,6 +24,8 @@ export interface Heartbeat {
   lastItems: number;
   lastError: string | null;
   running: boolean;
+  /** The loop's own cadence — health freshness must be judged per-loop (a 24h loop isn't "stalled" after 5min). */
+  intervalMs: number | null;
 }
 
 export interface LoopResult {
@@ -60,6 +62,7 @@ export class Scheduler {
       lastItems: 0,
       lastError: null,
       running: false,
+      intervalMs: nextDelay(),
     };
     this.heartbeats.set(name, hb);
 
@@ -84,10 +87,12 @@ export class Scheduler {
       }
 
       if (!this.stopped) {
+        const delay = nextDelay();
+        hb.intervalMs = delay; // hot-reloaded cadence shows up in /health's freshness window too
         const timer = setTimeout(() => {
           this.timers.delete(timer);
           void tick();
-        }, nextDelay());
+        }, delay);
         this.timers.add(timer);
       }
     };
