@@ -67,6 +67,10 @@ export async function initSchema(): Promise<void> {
       // Argumentation layer: open-disagreement lookups (healer skip-set + /contradictions) filter on status.
       "CREATE INDEX ON :Contradiction(status)",
       "CREATE INDEX ON :Contradiction(id)",
+      // §2.5 formal constraints: sweeps MERGE violations by key and list/resolve them by status.
+      "CREATE INDEX ON :IntegrityConstraint(name)",
+      "CREATE INDEX ON :ConstraintViolation(key)",
+      "CREATE INDEX ON :ConstraintViolation(status)",
     ];
     for (const stmt of statements) {
       try {

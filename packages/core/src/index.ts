@@ -231,6 +231,29 @@ export type {
   LinkContradictionInput,
 } from "./contradictions.js";
 export { runReasonerHealer, reviseBeliefs } from "./healers/reasoner.js";
+export {
+  parseConstraintRule,
+  violationKey,
+  listConstraints,
+  createConstraint,
+  setConstraintEnabled,
+  deleteConstraint,
+  runConstraintSweep,
+  listViolations,
+  openViolationCount,
+  ensureConstraintSeeds,
+  resetConstraints,
+} from "./healers/constraints.js";
+export type {
+  ConstraintRule,
+  ConstraintSeverity,
+  IntegrityConstraint,
+  ConstraintViolation,
+  ViolationStatus,
+  CreateConstraintInput,
+} from "./healers/constraints.js";
+export { ensureCardinalityCache } from "./cardinality.js";
+export type { CardinalityConstraint } from "./cardinality.js";
 export { runCausalAnalysis } from "./healers/causal.js";
 export {
   computeImpact,

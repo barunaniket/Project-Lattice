@@ -76,6 +76,14 @@ import {
   computeImpact,
   predictImpact,
   whatIf,
+  listConstraints,
+  createConstraint,
+  setConstraintEnabled,
+  deleteConstraint,
+  runConstraintSweep,
+  listViolations,
+  ensureCardinalityCache,
+  type ViolationStatus,
   laneStats,
   laneIntervals,
   laneAlerts,
@@ -566,6 +574,62 @@ export function startApiServer(scheduler: Scheduler): http.Server {
       setProposedPatternStatus(name, status)
         .then((ok) => sendJson(res, ok ? 200 : 404, { ok, name, status }))
         .catch((err) => sendJson(res, 500, { error: "audit act failed", message: (err as Error).message }));
+      return;
+    }
+
+    // Formal integrity constraints (§2.5) — declarative business rules, report-only.
+    //   GET  /constraints                     -> rule definitions (both stores) for the governance view
+    //   POST /constraints                     -> create/update a rule {name, rule:{kind,...}, severity?, enabled?}
+    //   POST /constraints/act                 -> {name, action:'enable'|'disable'|'delete'}
+    //   GET  /constraints/violations[?status=open|resolved|all]
+    //   GET  /constraints/refresh             -> run one sweep now
+    if (url.pathname === "/constraints" && req.method === "GET") {
+      Promise.all([listConstraints(), ensureCardinalityCache(), listViolations("open", 1)])
+        .then(([constraints, cardinality, open]) =>
+          sendJson(res, 200, { constraints, cardinality, hasOpenViolations: open.length > 0 })
+        )
+        .catch((err) => sendJson(res, 500, { error: "constraints read failed", message: (err as Error).message }));
+      return;
+    }
+    if (url.pathname === "/constraints" && req.method === "POST") {
+      readJsonBody(req)
+        .then((body) => createConstraint(body ?? {}))
+        .then((result) => sendJson(res, result.ok ? 200 : 400, result))
+        .catch((err) => sendJson(res, 500, { error: "constraint create failed", message: (err as Error).message }));
+      return;
+    }
+    if (url.pathname === "/constraints/act" && req.method === "POST") {
+      readJsonBody(req)
+        .then(async (body) => {
+          const name = typeof body?.name === "string" ? body.name : "";
+          const action = body?.action as string;
+          if (!name || !["enable", "disable", "delete"].includes(action)) {
+            sendJson(res, 400, { error: "need {name, action:'enable'|'disable'|'delete'}" });
+            return;
+          }
+          const ok =
+            action === "delete" ? await deleteConstraint(name) : await setConstraintEnabled(name, action === "enable");
+          sendJson(res, ok ? 200 : 404, { ok, name, action });
+        })
+        .catch((err) => sendJson(res, 500, { error: "constraint act failed", message: (err as Error).message }));
+      return;
+    }
+    if (url.pathname === "/constraints/violations") {
+      const raw = url.searchParams.get("status") ?? "open";
+      const status = raw === "all" ? undefined : (raw as ViolationStatus);
+      if (raw !== "all" && raw !== "open" && raw !== "resolved") {
+        sendJson(res, 400, { error: "status must be open|resolved|all" });
+        return;
+      }
+      listViolations(status)
+        .then((violations) => sendJson(res, 200, { violations }))
+        .catch((err) => sendJson(res, 500, { error: "violations read failed", message: (err as Error).message }));
+      return;
+    }
+    if (url.pathname === "/constraints/refresh") {
+      runConstraintSweep()
+        .then((open) => sendJson(res, 200, { open }))
+        .catch((err) => sendJson(res, 500, { error: "constraint sweep failed", message: (err as Error).message }));
       return;
     }
 

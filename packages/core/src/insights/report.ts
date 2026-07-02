@@ -14,6 +14,7 @@ import { randomUUID } from "node:crypto";
 import { withSession } from "../db.js";
 import { detectSituations, type Situation } from "./detectors.js";
 import { listContradictions, type ContradictionRecord } from "../contradictions.js";
+import { listViolations, type ConstraintViolation } from "../healers/constraints.js";
 import { learningStats, type LearningStats } from "../learning-stats.js";
 import { config } from "../config.js";
 import { createLogger } from "../logger.js";
@@ -46,6 +47,8 @@ export interface ReportInputs {
   disagreements: ContradictionRecord[];
   /** stale_fact situations (D1). */
   stale: Situation[];
+  /** Open §2.5 business-rule violations (optional so pre-constraints callers keep working). */
+  violations?: ConstraintViolation[];
   /** Learning-loop snapshot (D7). */
   learning: LearningStats;
 }
@@ -87,6 +90,13 @@ export function renderKnowledgeReport(inp: ReportInputs): string {
   if (inp.stale.length === 0) lines.push("- Nothing has outlived its measured lifespan.");
   for (const s of inp.stale) lines.push(`- **${s.title}** — ${s.evidence[0]?.text ?? ""}`);
 
+  // §2.5 business-rule conformance — only rendered once a deployment has defined constraints.
+  if (inp.violations !== undefined) {
+    lines.push("", `## Business-rule violations (${inp.violations.length})`);
+    if (inp.violations.length === 0) lines.push("- Every enabled constraint is satisfied.");
+    for (const v of inp.violations) lines.push(`- **[${v.severity}] ${v.constraintName}** — ${v.summary}`);
+  }
+
   const L = inp.learning;
   lines.push("", "## What the brain learned (self-improvement)");
   lines.push(
@@ -112,10 +122,11 @@ export function renderKnowledgeReport(inp: ReportInputs): string {
 
 /** Generate a fresh report from live detectors/stores and persist it. Never mutates the world graph. */
 export async function generateKnowledgeReport(): Promise<KnowledgeReport> {
-  const [situations, disagreements, learning] = await Promise.all([
+  const [situations, disagreements, learning, violations] = await Promise.all([
     detectSituations(),
     listContradictions("open", 20),
     learningStats(),
+    listViolations("open", 20).catch(() => [] as ConstraintViolation[]),
   ]);
   const gaps = situations.filter((s) => s.kind === "risk_unowned");
   const risks = situations.filter((s) => s.kind === "risk_spof" || s.kind === "conflict_ownership");
@@ -133,6 +144,7 @@ export async function generateKnowledgeReport(): Promise<KnowledgeReport> {
       risks,
       disagreements,
       stale,
+      violations,
       learning,
     }),
     counts: {

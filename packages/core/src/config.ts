@@ -299,6 +299,15 @@ const base = {
   // Max breaches resolved per heal cycle (each may issue a few judge calls). Breaches are rare.
   cardinalityBudgetPerCycle: envInt("LATTICE_CARDINALITY_BUDGET", 10),
 
+  // --- Formal integrity constraints (§2.5, declarative business rules) ---
+  // Data-driven :IntegrityConstraint rules (required_edge / forbidden_edge) checked on their own loop;
+  // violations are REPORTED as :ConstraintViolation records (auto-resolve when fixed), never repaired.
+  constraintsEnabled: envBool("LATTICE_CONSTRAINTS_ENABLED", true),
+  constraintIntervalMs: envInt("LATTICE_CONSTRAINT_INTERVAL_MS", 5 * 60_000),
+  // Per-constraint findings cap per sweep. A truncated sweep skips auto-resolution for that
+  // constraint (resolving what we didn't re-check would be a silent lie).
+  constraintMaxPerSweep: envInt("LATTICE_CONSTRAINT_MAX_PER_SWEEP", 100),
+
   // --- Smarter heal loop ---
   // Incremental healing: only judge regions touched since the last cycle (dirty-set scoping). The
   // graph is still scanned (cheap, in-memory), but scarce LLM judge calls are spent only where the
