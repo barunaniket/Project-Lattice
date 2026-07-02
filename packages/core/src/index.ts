@@ -271,6 +271,7 @@ export type { HealStats } from "./healers/heal-stats.js";
 
 export {
   streamAndExtractGraph,
+  sanitizeFragment,
   GraphFragmentSchema,
   NodeSchema,
   EdgeSchema,
@@ -279,3 +280,25 @@ export {
   openai,
 } from "./extractor.js";
 export type { GraphFragment } from "./extractor.js";
+export {
+  CORE_NODE_TYPES,
+  CORE_EDGE_TYPES,
+  normalizeTypeName,
+  knownNodeType,
+  knownEdgeType,
+  peripheryTypes,
+  ensureOntologyCache,
+  refreshOntologyCache,
+  recordOntologyMentions,
+  proposeOntologyType,
+  reviewOntologyType,
+  listOntology,
+  resetOntology,
+} from "./ontology.js";
+export type {
+  OntologyKind,
+  OntologyTypeStatus,
+  OntologyTypeRecord,
+  OntologyMention,
+  OntologyView,
+} from "./ontology.js";

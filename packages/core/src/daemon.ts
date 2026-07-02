@@ -26,6 +26,7 @@ import { runKnowledgeReport } from "./insights/report.js";
 import { runCalibrationUpdate, ensureCalibrationCache } from "./calibration.js";
 import { ensureCardinalityCache } from "./cardinality.js";
 import { ensureConstraintSeeds, runConstraintSweep } from "./healers/constraints.js";
+import { ensureOntologyCache } from "./ontology.js";
 import { runCausalAnalysis } from "./healers/causal.js";
 import { config } from "./config.js";
 import { loadRuntimeConfig } from "./runtime-config.js";
@@ -48,6 +49,7 @@ export async function startDaemon(): Promise<Scheduler> {
   await ensureCalibrationCache(); // warm the empirical confidence-calibration curve
   await ensureCardinalityCache(); // warm + seed the single-holder cardinality constraints
   await ensureConstraintSeeds(); // seed example §2.5 business-rule constraints (disabled templates)
+  await ensureOntologyCache(); // warm the approved periphery ontology (extraction hot path reads it)
   await recoverInFlight(); // re-queue anything stuck 'processing' from a previous crash
   await recoverBrainTasks(); // re-queue async brain tasks stuck from a previous crash
   await recoverProcedureRuns(); // resume procedure runs left mid-tick by a previous crash

@@ -71,6 +71,9 @@ export async function initSchema(): Promise<void> {
       "CREATE INDEX ON :IntegrityConstraint(name)",
       "CREATE INDEX ON :ConstraintViolation(key)",
       "CREATE INDEX ON :ConstraintViolation(status)",
+      // §2.1 ontology: proposal mentions MERGE by name; the periphery cache loads by status.
+      "CREATE INDEX ON :OntologyType(name)",
+      "CREATE INDEX ON :OntologyType(status)",
     ];
     for (const stmt of statements) {
       try {

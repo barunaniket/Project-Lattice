@@ -6,34 +6,38 @@ import { config } from "./config.js";
 import { throttle, isRateLimit, sleep } from "./throttle.js";
 import { recordLaneCall } from "./llm-telemetry.js";
 import { loadAliases, formatAliasHint } from "./alias.js";
+import {
+  CORE_NODE_TYPES,
+  CORE_EDGE_TYPES,
+  knownNodeType,
+  knownEdgeType,
+  peripheryTypes,
+  ensureOntologyCache,
+  recordOntologyMentions,
+  type OntologyMention,
+} from "./ontology.js";
 import { createLogger } from "./logger.js";
 
 const log = createLogger("extractor");
 
-// 1. Strict schema rules to keep the JSON graphs organized
-export const ALLOWED_NODE_TYPES = z.enum(["Policy", "Condition", "Action", "Person", "System", "Process"]);
+// 1. Strict schema rules to keep the JSON graphs organized. The CORE type lists live in ontology.ts
+// (§2.1) — these zod enums are the fixed core; deployment-approved PERIPHERY types extend validation
+// via knownNodeType/knownEdgeType below, never these enums (healers/skills/constraints rely on them).
+export const ALLOWED_NODE_TYPES = z.enum(CORE_NODE_TYPES);
 
-export const ALLOWED_EDGE_TYPES = z.enum([
-  "HAS_RULE",
-  "TRIGGERS",
-  "RESPONSIBLE_FOR",
-  "DEPENDS_ON",
-  "OVERRIDES",
-  "IS_SUBCOMPONENT_OF",
-  "INTERVENTION",
-  "CONTRADICTS",
-]);
+export const ALLOWED_EDGE_TYPES = z.enum(CORE_EDGE_TYPES);
 
 export const NodeSchema = z.object({
   id: z.string().describe("A unique, lowercased snake_case ID. Example: 'aniket_barun', 'database_p0_incident'"),
-  type: ALLOWED_NODE_TYPES,
+  // Core enum OR an approved periphery type (ontology cache; cold cache = core-only, the legacy behavior).
+  type: z.string().refine(knownNodeType, { message: "unknown node type (not core or approved periphery)" }),
   label: z.string().describe("A clean, concise human-readable description of the entity or rule."),
 });
 
 export const EdgeSchema = z.object({
   source: z.string().describe("The ID of the source node."),
   target: z.string().describe("The ID of the target node."),
-  type: ALLOWED_EDGE_TYPES,
+  type: z.string().refine(knownEdgeType, { message: "unknown edge type (not core or approved periphery)" }),
   description: z.string().describe("Brief context on why this relationship connection exists."),
 });
 
@@ -48,6 +52,52 @@ export const GraphFragmentSchema = z.object({
 });
 
 export type GraphFragment = z.infer<typeof GraphFragmentSchema>;
+
+// LENIENT twin of the schema above: types are plain strings. Model output is parsed with THIS first,
+// then sanitizeFragment drops anything outside core+periphery — recording each drop as ontology
+// evidence — before the strict schema validates. (Previously ONE unknown type failed the whole
+// fragment parse: every other fact in the document was lost and the sighting was invisible.)
+const RawFragmentSchema = z.object({
+  document_date: z
+    .string()
+    .default(() => new Date().toISOString().split("T")[0]),
+  nodes: z.array(z.object({ id: z.string(), type: z.string(), label: z.string() })),
+  edges: z.array(
+    z.object({ source: z.string(), target: z.string(), type: z.string(), description: z.string().default("") })
+  ),
+});
+type RawFragment = z.infer<typeof RawFragmentSchema>;
+
+/**
+ * Enforce the live ontology on a raw fragment (§2.1). Unknown-type nodes are dropped along with their
+ * edges; unknown-type edges are dropped; each drop becomes an :OntologyType proposal mention (recorded
+ * by the caller — this function stays pure/sync). Edges to nodes NOT present in the fragment (the
+ * entity-reference reuse path) are preserved exactly as before — only an endpoint we explicitly
+ * dropped disqualifies an edge.
+ */
+export function sanitizeFragment(raw: RawFragment): { fragment: GraphFragment; mentions: OntologyMention[] } {
+  const mentions: OntologyMention[] = [];
+  const droppedIds = new Set<string>();
+  const nodes = raw.nodes.filter((n) => {
+    if (knownNodeType(n.type)) return true;
+    droppedIds.add(n.id);
+    mentions.push({ kind: "node", name: n.type, example: n.label });
+    return false;
+  });
+  const edges = raw.edges.filter((e) => {
+    if (droppedIds.has(e.source) || droppedIds.has(e.target)) return false;
+    if (knownEdgeType(e.type)) return true;
+    mentions.push({ kind: "edge", name: e.type, example: e.description });
+    return false;
+  });
+  if (mentions.length > 0) {
+    log.info("dropped unknown-type extractions (recorded as ontology proposals)", {
+      dropped: mentions.length,
+      types: [...new Set(mentions.map((m) => `${m.kind}:${m.name}`))],
+    });
+  }
+  return { fragment: GraphFragmentSchema.parse({ document_date: raw.document_date, nodes, edges }), mentions };
+}
 
 // Extraction runs on NVIDIA — the ~40 RPM lane that throttles under heavy testing. Support a PRIMARY
 // key plus optional BACKUP key(s): on a 429 we fail over to a key with fresh quota instead of stalling
@@ -73,6 +123,18 @@ export const openai = extractionClients[0];
 if (extractionClients.length > 1) log.info("extraction 429-failover enabled", { keys: extractionClients.length });
 
 function buildSystemPrompt(entityReferenceList: string): string {
+  // §2.1 periphery ontology: deployment-approved types extend the fixed core lists in the prompt and
+  // the response schema. An empty periphery (the default) renders the exact legacy prompt.
+  const p = peripheryTypes();
+  const nodeTypeList = [...CORE_NODE_TYPES, ...p.node].map((t) => `"${t}"`).join(", ");
+  const edgeTypeList = [...CORE_EDGE_TYPES, ...p.edge].map((t) => `"${t}"`).join(", ");
+  const peripherySection =
+    p.node.length + p.edge.length > 0
+      ? `\n\nDEPLOYMENT-APPROVED ADDITIONAL TYPES (periphery ontology):${
+          p.node.length ? `\n- Extra node types: ${p.node.join(", ")}` : ""
+        }${p.edge.length ? `\n- Extra edge types: ${p.edge.join(", ")}` : ""}\n` +
+        `Use one ONLY when it fits the fact clearly better than every core type above.`
+      : "";
   return `You are the strict structural parsing engine for Project Lattice.
 Extract the DURABLE FACTS from the input into a valid JSON object matching the requested schema.
 
@@ -112,7 +174,7 @@ new lowercased snake_case ID.
 CRITICAL NODE VALIDATION RULES:
 Every node object MUST have exactly these three keys:
 1. "id": string (lowercased snake_case)
-2. "type": string (MUST be one of: "Policy", "Condition", "Action", "Person", "System", "Process")
+2. "type": string (MUST be one of: ${nodeTypeList})
 3. "label": string (a short noun phrase naming ONE entity — NOT a sentence)
 Do NOT use the keys "name" or "description" inside a node object. You MUST use the key "label".
 
@@ -167,9 +229,9 @@ CRITICAL EDGE VALIDATION RULES:
 Every edge object MUST have exactly these four keys:
 1. "source": string (the source node ID)
 2. "target": string (the target node ID)
-3. "type": string (MUST be one of: "HAS_RULE", "TRIGGERS", "RESPONSIBLE_FOR", "DEPENDS_ON", "OVERRIDES", "IS_SUBCOMPONENT_OF", "INTERVENTION", "CONTRADICTS")
+3. "type": string (MUST be one of: ${edgeTypeList})
 4. "description": string (clear text context explaining the connection)
-Do NOT use the key "relationship". You MUST use the key "type" for edge connections.`;
+Do NOT use the key "relationship". You MUST use the key "type" for edge connections.${peripherySection}`;
 }
 
 /**
@@ -244,9 +306,10 @@ function buildParams(systemPrompt: string, jsonSchema: object, unstructuredText:
  * Parse a model's raw text into a validated fragment, robust to reasoning models: strip any
  * `<think>…</think>` chain-of-thought (some models ignore the thinking-off flag), drop ``` fences,
  * then isolate the JSON object (first `{` … last `}`). A no-op for clean JSON (e.g. NVIDIA), so it's
- * safe across providers.
+ * safe across providers. Lenient-parse then sanitize (§2.1): an unknown type costs only its own
+ * node/edge (recorded as an ontology proposal), never the whole fragment.
  */
-function parseFragment(raw: string): GraphFragment {
+function parseFragment(raw: string): { fragment: GraphFragment; mentions: OntologyMention[] } {
   let s = raw;
   const lastThink = s.lastIndexOf("</think>");
   if (lastThink !== -1) s = s.slice(lastThink + "</think>".length);
@@ -254,7 +317,40 @@ function parseFragment(raw: string): GraphFragment {
   const first = s.indexOf("{");
   const last = s.lastIndexOf("}");
   if (first !== -1 && last > first) s = s.slice(first, last + 1);
-  return GraphFragmentSchema.parse(JSON.parse(s));
+  return sanitizeFragment(RawFragmentSchema.parse(JSON.parse(s)));
+}
+
+/**
+ * The response_format schema sent to the model. Built per call (not from GraphFragmentSchema, whose
+ * refine-based type checks don't serialize to JSON schema) so the type enums always reflect
+ * core + the CURRENT approved periphery.
+ */
+function buildRequestSchema(): object {
+  const p = peripheryTypes();
+  const nodeEnum = z.enum([...CORE_NODE_TYPES, ...p.node] as [string, ...string[]]);
+  const edgeEnum = z.enum([...CORE_EDGE_TYPES, ...p.edge] as [string, ...string[]]);
+  return zodToJsonSchema(
+    z.object({
+      document_date: z
+        .string()
+        .describe("The ISO YYYY-MM-DD date when this document or message was originally written."),
+      nodes: z.array(
+        z.object({
+          id: z.string().describe("A unique, lowercased snake_case ID. Example: 'aniket_barun', 'database_p0_incident'"),
+          type: nodeEnum,
+          label: z.string().describe("A clean, concise human-readable description of the entity or rule."),
+        })
+      ),
+      edges: z.array(
+        z.object({
+          source: z.string().describe("The ID of the source node."),
+          target: z.string().describe("The ID of the target node."),
+          type: edgeEnum,
+          description: z.string().describe("Brief context on why this relationship connection exists."),
+        })
+      ),
+    })
+  );
 }
 
 async function extractSample(
@@ -262,7 +358,7 @@ async function extractSample(
   jsonSchema: object,
   unstructuredText: string,
   doStream: boolean
-): Promise<GraphFragment> {
+): Promise<{ fragment: GraphFragment; mentions: OntologyMention[] }> {
   if (!doStream) {
     const completion = await callWithRetry((client) =>
       client.chat.completions.create(buildParams(systemPrompt, jsonSchema, unstructuredText, false))
@@ -394,7 +490,8 @@ export async function streamAndExtractGraph(
   unstructuredText: string,
   existingEntities: Array<{ id: string; type: string; label: string }> = []
 ): Promise<GraphFragment> {
-  const jsonSchema = zodToJsonSchema(GraphFragmentSchema);
+  await ensureOntologyCache(); // no-op when warm; cold+unreachable degrades to core-only types
+  const jsonSchema = buildRequestSchema();
   const entityReferenceList = existingEntities
     .map((e) => `- ID: "${e.id}" (Type: ${e.type}, Label: "${e.label}")`)
     .join("\n");
@@ -403,14 +500,23 @@ export async function streamAndExtractGraph(
   const systemPrompt = buildSystemPrompt(entityReferenceList + aliasHint);
 
   const samples = Math.max(1, config.extractionSamples);
+  const mentions: OntologyMention[] = [];
+  let fragment: GraphFragment;
   if (samples === 1) {
-    return extractSample(systemPrompt, jsonSchema, unstructuredText, true);
+    const one = await extractSample(systemPrompt, jsonSchema, unstructuredText, true);
+    fragment = one.fragment;
+    mentions.push(...one.mentions);
+  } else {
+    const frags: GraphFragment[] = [];
+    for (let i = 0; i < samples; i++) {
+      process.stderr.write(`[extract] sample ${i + 1}/${samples}\n`);
+      const s = await extractSample(systemPrompt, jsonSchema, unstructuredText, false);
+      frags.push(s.fragment);
+      mentions.push(...s.mentions);
+    }
+    fragment = mergeByVote(frags);
   }
-
-  const frags: GraphFragment[] = [];
-  for (let i = 0; i < samples; i++) {
-    process.stderr.write(`[extract] sample ${i + 1}/${samples}\n`);
-    frags.push(await extractSample(systemPrompt, jsonSchema, unstructuredText, false));
-  }
-  return mergeByVote(frags);
+  // Unknown-type drops become ontology-proposal evidence (§2.1). Fail-safe inside; never blocks the fragment.
+  if (mentions.length > 0) await recordOntologyMentions(mentions);
+  return fragment;
 }

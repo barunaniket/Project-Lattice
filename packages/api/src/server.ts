@@ -84,6 +84,10 @@ import {
   listViolations,
   ensureCardinalityCache,
   type ViolationStatus,
+  listOntology,
+  proposeOntologyType,
+  reviewOntologyType,
+  type OntologyKind,
   laneStats,
   laneIntervals,
   laneAlerts,
@@ -574,6 +578,46 @@ export function startApiServer(scheduler: Scheduler): http.Server {
       setProposedPatternStatus(name, status)
         .then((ok) => sendJson(res, ok ? 200 : 404, { ok, name, status }))
         .catch((err) => sendJson(res, 500, { error: "audit act failed", message: (err as Error).message }));
+      return;
+    }
+
+    // Ontology learning (§2.1) — core + periphery type system with a propose/approve queue.
+    //   GET  /ontology            -> { core, periphery, proposals, dismissed }
+    //   POST /ontology/propose    -> { kind:'node'|'edge', name, rationale? }
+    //   POST /ontology/review     -> { kind, name, action:'approve'|'dismiss' } (approve goes live now)
+    if (url.pathname === "/ontology" && req.method === "GET") {
+      listOntology()
+        .then((view) => sendJson(res, 200, view))
+        .catch((err) => sendJson(res, 500, { error: "ontology read failed", message: (err as Error).message }));
+      return;
+    }
+    if (url.pathname === "/ontology/propose" && req.method === "POST") {
+      readJsonBody(req)
+        .then(async (body) => {
+          const kind = body?.kind as OntologyKind;
+          if ((kind !== "node" && kind !== "edge") || typeof body?.name !== "string") {
+            sendJson(res, 400, { error: "need {kind:'node'|'edge', name, rationale?}" });
+            return;
+          }
+          const result = await proposeOntologyType({ kind, name: body.name, rationale: body?.rationale });
+          sendJson(res, result.ok ? 200 : 400, result);
+        })
+        .catch((err) => sendJson(res, 500, { error: "ontology propose failed", message: (err as Error).message }));
+      return;
+    }
+    if (url.pathname === "/ontology/review" && req.method === "POST") {
+      readJsonBody(req)
+        .then(async (body) => {
+          const kind = body?.kind as OntologyKind;
+          const action = body?.action as string;
+          if ((kind !== "node" && kind !== "edge") || typeof body?.name !== "string" || !["approve", "dismiss"].includes(action)) {
+            sendJson(res, 400, { error: "need {kind:'node'|'edge', name, action:'approve'|'dismiss'}" });
+            return;
+          }
+          const ok = await reviewOntologyType(kind, body.name, action as "approve" | "dismiss");
+          sendJson(res, ok ? 200 : 404, { ok, kind, name: body.name, action });
+        })
+        .catch((err) => sendJson(res, 500, { error: "ontology review failed", message: (err as Error).message }));
       return;
     }
 
