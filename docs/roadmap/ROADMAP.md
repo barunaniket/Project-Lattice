@@ -48,10 +48,10 @@ entry below.
 
 | Quick win | Effort | Why it's worth it | Where |
 |---|---|---|---|
-| **Sargable status filter** | trivial | `coalesce(n.status,'active')='active'` defeats the `:LatticeNode(status)` index on the hottest reads. Rewrite to `WHERE n.status='active'`. | `graph-view.ts`, `impact.ts` |
-| **Embed-before-lock** *(live-run finding)* | low | The Mistral embed network call runs **inside `graphMutationLock`**, blocking all healers for its latency. Compute vectors before taking the lock. | `database.ts reconcileAndCommitGraph` (lock at `ingest.ts:314`, `brain-drain.ts:39`) |
-| **Agent 2-key failover + retry** *(live-run finding)* | low | Agents use a single NVIDIA key with no retry → hard-fail on 429. Give the runtime the probe-and-route / 2-key awareness the extractor already has. (Worked as an external wrapper in the Skyhaul run.) | `agents/.../runtime/llm.ts` |
-| **Loosen the SQL safety judge** *(live-run finding)* | low | The layer-3 judge false-rejected a plain `SELECT COUNT(*)` **twice** across runs. Sharpen the prompt or add a cheap static allowlist for COUNT/SUM-style read-only aggregates. | `agents/.../sql/sql-judge.ts` |
+| ~~**Sargable status filter**~~ | trivial | ✅ shipped — hot filters use `WHERE n.status='active'` (non-null status backfilled in `db.ts`). | `graph-view.ts`, `impact.ts` |
+| ~~**Embed-before-lock**~~ | low | ✅ shipped — `precomputeFragmentEmbeddings` runs the embed call BEFORE `graphMutationLock`; only genuine cache misses embed in-lock. | `database.ts` |
+| ~~**Agent 2-key failover + retry**~~ | low | ✅ shipped — the agent runtime has the same multi-key 429 failover + bounded backoff as the extractor. | `agents/.../runtime/llm.ts` |
+| ~~**Loosen the SQL safety judge**~~ | low | ✅ shipped — `isObviouslySafeAggregate` static allowlist: plain COUNT/SUM/AVG/MIN/MAX aggregates skip the judge (and survive judge-lane outages). | `agents/.../sql/sql-judge.ts` |
 | ~~**Multi-hop round-trip collapse**~~ | low-med | ✅ shipped — ONE round trip via Memgraph `*BFS` expansion (shortest-hop semantics, closest-first cap, induced edges in the same statement). | `rag/retrieve.ts` |
 | ~~**D5 — Contradiction awareness**~~ | low | ✅ shipped with §2.2 — `GET /contradictions`, link-and-flag healer, `:Argument` sides. | [§D5](#d5-contradiction-awareness-not-just-resolution--shipped-api-surface), §2.2 |
 | ~~**D6 — Knowledge-gap reports**~~ | low | ✅ shipped — deterministic weekly digest (`:KnowledgeReport`, `GET /report/knowledge`). | [§D6](#d6-knowledge-gap-detection--shipped-weekly-digest) |
@@ -105,14 +105,21 @@ substrate everything below builds on. Kept here as a one-line ledger, not as ope
   @100k), guarded by `test/dedup-blocking.test.ts`. **Hotspot #1 (sub-quadratic blocking via ANN/LSH)** is
   the deliberate next step — it carries a recall tradeoff, so it's an explicit decision, not a silent perf
   change. Backlog: full-graph scans, the sargable filter (below), memory, sustained soak.
-- ⬜ **Sargable rewrite** — a couple of `coalesce(n.status,'active')='active'` filters defeat the status
-  index; rewrite to `WHERE n.status='active'`. *(Now tracked as a measured scale item in SCALE.md.)*
+- ✅ **Sargable rewrite** *(verified shipped)* — hot-path `WHERE` filters use `n.status='active'`
+  directly (`db.ts` backfills a non-null status so the index stays correct); the remaining `coalesce`
+  in `graph-view.ts` is a RETURN projection, not a filter.
 - ✅ **Multi-hop retrieval round-trips** *(shipped)* — `graphContextMultiHop` is now ONE Cypher round trip
   (Memgraph `*BFS` expansion + induced edges in the same statement; was ~4 sequential calls per `/ask`).
   Uncovered a Memgraph gotcha along the way (null-in-carried-map silently empties a downstream
   `OPTIONAL MATCH`) — recorded in CLAUDE.md.
-- ⬜ **Agent-memory steps 3–4** — action-boundary fields (`safe_to_act_when`/`expires_at`/`avoid`) on
-  promoted memories; commitments via the `Scheduler` for timed follow-ups.
+- ✅ **Agent-memory steps 3–4** *(shipped)* — **action boundaries**: `safe_to_act_when`/`expires_at`/
+  `avoid` ride on agent memories (recorded by agents directly, or extracted by the promotion pipeline's
+  structured `FACT|SAFE_WHEN|EXPIRES|AVOID` output, parsed by the pure `parsePromotedFact`); recall
+  filters expired memories (fail-safe: unreadable expiry = expired) and `formatRecall` renders the
+  boundaries into agent prompts. **Commitments**: durable `:Commitment` follow-ups (restart-proof, the
+  `:BrainTask` pattern) swept by a `commitments` daemon loop that flips overdue records to `due` —
+  surfaced at `GET /commitments`, never acted on autonomously. `POST /commitments
+  {description, dueAt: ISO | epoch ms | '+3d'/'+2h'/'+30m'}`, `POST /commitments/act`.
 
 ---
 
@@ -196,18 +203,25 @@ feature [D4 Impact analysis](#d4-impact-analysis--change-intelligence--open).**
 
 ## Tier 2 — adaptable, nuanced, governable (target ≈9.5)
 
-### 2.1 Ontology learning / schema evolution  — ⬜ OPEN
-**Current:** `ALLOWED_NODE_TYPES` (Policy/Condition/Action/Person/System/Process) and
-`ALLOWED_EDGE_TYPES` (HAS_RULE/TRIGGERS/RESPONSIBLE_FOR/DEPENDS_ON/OVERRIDES/IS_SUBCOMPONENT_OF) are
-**fixed enums** in `extractor.ts` (closed-world). New kinds of knowledge get forced into a wrong type
-or dropped.
+### 2.1 Ontology learning / schema evolution  — ✅ SHIPPED
+> **Shipped:** a **core + periphery ontology** (`ontology.ts`). The core enums stay fixed (healers/
+> skills/constraints rely on them); deployment-approved **periphery types** live as `:OntologyType`
+> nodes behind the same propose/approve discipline as the pattern auditor. Evidence, not guesses:
+> extraction now **lenient-parses then sanitizes** (`sanitizeFragment`) — an unknown type costs only
+> its own node/edge (previously it failed the WHOLE fragment parse) and is recorded as a proposal with
+> a mention counter + example ("the model keeps wanting a Team node — 37 mentions"). Approval goes
+> live immediately: the type is injected into the extraction prompt + response schema and accepted by
+> validation (ontology-cache-aware `GraphFragmentSchema`; a cold cache = legacy core-only behavior).
+> Garbage names are rejected by a hygiene guard. `GET /ontology`, `POST /ontology/propose`,
+> `POST /ontology/review`.
 
-**Implementation path:**
-- Let the **pattern auditor** (`healers/auditor.ts`, already built) also propose new node/edge types —
-  not just new detector patterns.
-- Add an **`:OntologyProposal` review queue** alongside the existing proposal queue.
-- Keep a *core* ontology (fixed, high-confidence) plus a *periphery* ontology (proposed, provisional,
-  flagged). Human-approved before promotion — same propose/approve discipline.
+**Was:** `ALLOWED_NODE_TYPES` (Policy/Condition/Action/Person/System/Process) and
+`ALLOWED_EDGE_TYPES` were **fixed enums** in `extractor.ts` (closed-world). New kinds of knowledge got
+forced into a wrong type or silently dropped — worse, one unknown type killed the whole fragment.
+
+**Still open (polish):** the pattern auditor proposing types from its LLM sweep (extraction-drop
+evidence is the stronger signal and already flows); ontology-aware constraint rules (§2.5 validates
+against core only today).
 
 ### 2.2 Argumentation frameworks for legitimate conflicts  — ✅ SHIPPED
 > **Shipped:** a confirmed conflict is now **link-and-flag by default** (`contradictions.ts` +
@@ -238,27 +252,38 @@ cosine pre-filter, never for structural inference. Neither heuristics nor text-o
 - Use GNN link prediction to *suggest* candidate edges for the reasoner ("topology suggests X likely
   depends on Y, but no edge exists — worth checking?"). *Effort: high · Impact: medium.*
 
-### 2.4 Event-driven architecture — replace polling  — ⬜ OPEN
-**Current:** `Scheduler` (`scheduler.ts`) runs all loops on fixed cadences (60s heal, daily audit,
-etc.) — the daemon starts ~8 non-overlapping polling loops (`daemon.ts`). The brain is always up to
-60s stale.
+### 2.4 Event-driven architecture — replace polling  — 🟢 LITE SHIPPED (heal wake)
+> **Shipped (the lite version that captures ~all the value):** `Scheduler.wake(name, debounceMs)` +
+> an in-process graph-mutation bus (`events.ts`). Every commit (`reconcileAndCommitGraph`) emits after
+> dirty-marking; the daemon wakes the **heal loop**, which now reacts **~1–2s after a write instead of
+> up to 60s** — debounced (a burst of commits = ONE extra tick), coalescing, non-overlap preserved,
+> and the 60s timer remains the catch-up sweep. Wake counts surface on `/metrics` heartbeats. Knobs:
+> `LATTICE_HEAL_WAKE_ENABLED` (true), `LATTICE_HEAL_WAKE_DEBOUNCE_MS` (1500).
+>
+> **Why no Memgraph-trigger sidecar:** every graph write already flows through the daemon under
+> `graphMutationLock`, so in-process events cover 100% of mutation sources. A sidecar becomes relevant
+> only if an out-of-band writer ever appears.
 
-**Implementation path:**
-- Use Memgraph triggers/streams (or a sidecar) to emit events on graph mutation.
-- Heal triggers fire on relevant mutations (new `owns` edge → immediately check timeline conflicts),
-  not on a timer.
-- Keep the timer as a **catch-up sweep** for anything the event path missed. Makes the brain feel
-  instantaneous.
+**Was:** `Scheduler` ran all loops on fixed cadences — the brain was always up to 60s stale.
 
-### 2.5 Formal integrity constraints (SHACL-like)  — ⬜ OPEN
-**Current:** `healers/integrity.ts` checks three **hardcoded** repair kinds (dangling edges, self-loops,
-bad validity windows) in baked-in Cypher.
+**Still open:** event wakes for other loops (insights, constraints) if their latency ever matters.
 
-**Implementation path:**
-- A lightweight constraint language (SHACL-for-property-graphs): "every `owns` edge must have exactly
-  one active edge per system," "every customer-facing `System` must have an owner and an on-call."
-- Store constraints as **`:IntegrityConstraint {rule, severity, created_by}`** nodes; the integrity
-  healer checks all active constraints, not just the hardcoded three. Companies define business rules.
+### 2.5 Formal integrity constraints (SHACL-like)  — ✅ SHIPPED
+> **Shipped:** declarative **`:IntegrityConstraint`** business rules (`healers/constraints.ts`),
+> checked by a new `constraints` daemon loop (5m). Rule kinds: **required_edge** ("every System must
+> have a RESPONSIBLE_FOR owner"), **forbidden_edge** ("no DEPENDS_ON into a Person"), and
+> **cardinality_max** (delegated to the existing `:CardinalityConstraint` breach pipeline, which
+> heals) — one API covers all three. Rules are whitelisted + parameterized (the `skills/steps.ts`
+> philosophy), never raw Cypher; a typo'd type fails loudly at creation. Violations are **reported,
+> never auto-repaired** (`:ConstraintViolation` records that auto-resolve when a sweep finds the rule
+> satisfied; a cap-truncated sweep skips auto-resolution). Open violations fold into the D6 digest.
+> Example rules ship **disabled** (templates). `GET/POST /constraints`, `POST /constraints/act`,
+> `GET /constraints/violations`, `GET /constraints/refresh`. Knobs: `LATTICE_CONSTRAINTS_ENABLED`,
+> `LATTICE_CONSTRAINT_INTERVAL_MS`, `LATTICE_CONSTRAINT_MAX_PER_SWEEP`.
+
+**Was:** `healers/integrity.ts` checked three **hardcoded** repair kinds (dangling edges, self-loops,
+bad validity windows) in baked-in Cypher — those structural auto-repairs are unchanged and still live
+there; the constraint layer adds the *business-rule* tier on top.
 
 ## Architecture score trajectory
 
@@ -366,12 +391,17 @@ Not "self-heal when a contradiction appears" but "flag knowledge that's *probabl
 notices." **This is [§1.2 temporal reasoning + knowledge-decay](#12-temporal-reasoning-beyond-supersession--partial)
 exposed as a feature.** Glean/Copilot don't do this.
 
-### D2. Organizational intelligence — the "meta" layer  — 🟡 PARTIAL
+### D2. Organizational intelligence — the "meta" layer  — 🟡 PARTIAL (velocity + expertise ✅)
 The brain should know *about its own knowledge*. Today `insights/detectors.ts` has **SPOF**
-(`risk_spof`), **unowned systems** (`risk_unowned`), **ownership conflict**, and **trend-watch**.
-Still open: expertise finding ("who knows most about the billing migration?") · knowledge silos ("Eng
-knows X, CS doesn't") · decision bottlenecks · change velocity ("payment flow changed 4× in 30 days") ·
-information-flow lag between teams. **This is Blomfield's "living map of how a company works."**
+(`risk_spof`), **unowned systems** (`risk_unowned`), **ownership conflict**, **trend-watch**, and
+(new) **change velocity** — flags entities whose facts were asserted/retired ≥
+`LATTICE_VELOCITY_MIN_CHANGES` (4) times inside `LATTICE_VELOCITY_WINDOW_DAYS` (30) ("payment flow
+changed 4× in 30 days"), purely structural over the bitemporal edge log; folds into the D6 digest's
+risks. **Expertise finding** also shipped (`insights/expertise.ts`, `GET /expertise?entity=`): "who
+knows most about X", ranked deterministically as 2× active facts + 1× retired facts — the current
+owner leads but the previous owner (institutional memory) stays on the list.
+Still open: knowledge silos ("Eng knows X, CS doesn't") · decision bottlenecks · information-flow lag
+between teams. **This is Blomfield's "living map of how a company works."**
 
 ### D3. Executable procedures with live resolution  — 🟢 EXECUTOR v1+v2 SHIPPED — *the moat*
 The single most differentiated feature. `:Procedure` nodes with trigger/steps/escalation exist;
@@ -486,7 +516,7 @@ the system is improving and *how*.
 | Security hardening | table stakes | med | critical | 🟡 |
 | Onboarding wizard | table stakes | low-med | high | 🟡 |
 | **Executable procedures (executor)** | **differentiator** | high | **very high** | 🟢 **v1+v2 shipped (live resolution + send-behind-approval, dry-run default)** |
-| Organizational intelligence | differentiator | med | very high | 🟡 |
+| Organizational intelligence | differentiator | med | very high | 🟡 (change velocity + expertise ✅) |
 | Proactive staleness detection | differentiator | med | high | ✅ |
 | Impact analysis | differentiator | med | high | ⬜ |
 | Contradiction awareness | differentiator | low | high | ✅ (API; frontend panel open) |
@@ -496,11 +526,11 @@ the system is improving and *how*.
 | Temporal reasoning | architecture T1 | med | high | ✅ |
 | Uncertainty quantification | architecture T1 | med | high | ✅ |
 | Explainability traces | architecture T1 | low-med | high | ✅ |
-| Ontology learning | architecture T2 | med | medium | ⬜ |
+| Ontology learning | architecture T2 | med | medium | ✅ |
 | Argumentation frameworks | architecture T2 | med | medium | ✅ |
 | GNN augmentation | architecture T2 | high | medium | ⬜ |
-| Event-driven architecture | architecture T2 | med | medium | ⬜ |
-| Formal constraints | architecture T2 | med | medium | ⬜ |
+| Event-driven architecture | architecture T2 | med | medium | 🟢 (heal wake lite) |
+| Formal constraints | architecture T2 | med | medium | ✅ |
 | Multi-modal / federation / compliance / simulation / maintenance agents | future | high–very high | high | ⬜ |
 
 ---
@@ -511,9 +541,10 @@ the system is improving and *how*.
   shipped (§1.1–§1.4): the self-healing graph is now a *reasoning system* that projects forward (causal
   impact/what-if), reasons about time (point-in-time, narrative, decay), calibrates its confidence
   (closed-loop calibration + conformal gate), and explains itself (judge argument traces + `/explain`).
-- **To reach 9.5:** add **ontology learning, argumentation, GNN, event-driven, formal constraints**
-  (Tier 2) — force-multipliers that make the system adaptable, nuanced, structurally aware, responsive,
-  and governable.
+- **To reach 9.5:** Tier 2 is now **4/5 shipped** — **ontology learning ✅, argumentation ✅,
+  event-driven 🟢 (heal wake lite), formal constraints ✅**; only **GNN augmentation** remains open.
+  The system is now adaptable (periphery ontology), nuanced (argumentation), responsive (event wake),
+  and governable (declarative constraints); structural awareness (GNN) is the missing piece.
 - **To make it a product:** **3 connectors (Slack + wiki + email), permissions, a query UI, an admin
   dashboard.** Unglamorous, but the line between "YC demo" and "a company uses this."
 - **Highest-leverage single move — now largely done:** **D3 — executable procedures with live graph
