@@ -308,6 +308,12 @@ const base = {
   // constraint (resolving what we didn't re-check would be a silent lie).
   constraintMaxPerSweep: envInt("LATTICE_CONSTRAINT_MAX_PER_SWEEP", 100),
 
+  // --- Event-driven heal wake (§2.4 lite) ---
+  // An ingest/brain commit wakes the heal loop (debounced, coalescing) so healing reacts in ~1-2s
+  // instead of waiting out healIntervalMs; the interval timer remains the catch-up sweep.
+  healWakeEnabled: envBool("LATTICE_HEAL_WAKE_ENABLED", true),
+  healWakeDebounceMs: envInt("LATTICE_HEAL_WAKE_DEBOUNCE_MS", 1500),
+
   // --- Smarter heal loop ---
   // Incremental healing: only judge regions touched since the last cycle (dirty-set scoping). The
   // graph is still scanned (cheap, in-memory), but scarce LLM judge calls are spent only where the

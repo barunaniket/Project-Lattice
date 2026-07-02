@@ -21,6 +21,8 @@ export { Mutex, graphMutationLock } from "./lock.js";
 export { throttle, laneIntervals, isRateLimit } from "./throttle.js";
 export { Scheduler } from "./scheduler.js";
 export type { Heartbeat } from "./scheduler.js";
+export { onGraphMutation, emitGraphMutation, resetGraphMutationListeners } from "./events.js";
+export type { GraphMutationListener } from "./events.js";
 export { startDaemon } from "./daemon.js";
 export { provenanceFor, bestProvenance } from "./provenance.js";
 export type { Provenance, SourceClass } from "./provenance.js";

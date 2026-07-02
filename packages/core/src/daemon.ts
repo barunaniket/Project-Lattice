@@ -27,6 +27,7 @@ import { runCalibrationUpdate, ensureCalibrationCache } from "./calibration.js";
 import { ensureCardinalityCache } from "./cardinality.js";
 import { ensureConstraintSeeds, runConstraintSweep } from "./healers/constraints.js";
 import { ensureOntologyCache } from "./ontology.js";
+import { onGraphMutation } from "./events.js";
 import { runCausalAnalysis } from "./healers/causal.js";
 import { config } from "./config.js";
 import { loadRuntimeConfig } from "./runtime-config.js";
@@ -84,6 +85,13 @@ export async function startDaemon(): Promise<Scheduler> {
   scheduler.startLoop("report", () => config.reportIntervalMs, async () => ({ items: await runKnowledgeReport() }));
   // Formal integrity constraints (§2.5): declarative business rules, report-only (no LLM, no mutation).
   scheduler.startLoop("constraints", () => config.constraintIntervalMs, async () => ({ items: await runConstraintSweep() }));
+
+  // §2.4 event-driven lite: every graph commit (reconcileAndCommitGraph) wakes the heal loop —
+  // debounced + coalescing, non-overlap preserved — so healing reacts in ~1-2s instead of waiting
+  // out healIntervalMs. The 60s timer above remains the catch-up sweep for anything the event missed.
+  if (config.healWakeEnabled) {
+    onGraphMutation(() => void scheduler.wake("heal", config.healWakeDebounceMs));
+  }
 
   log.info("daemon loops running");
   return scheduler;
