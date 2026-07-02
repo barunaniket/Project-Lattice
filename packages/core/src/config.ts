@@ -342,6 +342,10 @@ const base = {
   // median lifespan for its (edge-type, source-class); cap flagged facts per insights sweep.
   staleFactor: envFloat("LATTICE_STALE_FACTOR", 2),
   staleMaxPerSweep: envInt("LATTICE_STALE_MAX_PER_SWEEP", 10),
+  // D2 change velocity: flag an entity whose facts were asserted/retired >= minChanges times inside
+  // the window ("the payment flow changed 4x in 30 days"). Purely structural over bitemporal edges.
+  velocityWindowDays: envInt("LATTICE_VELOCITY_WINDOW_DAYS", 30),
+  velocityMinChanges: envInt("LATTICE_VELOCITY_MIN_CHANGES", 4),
   // D6 knowledge-gap reports: the loop ticks daily; a new report is generated when the newest one is
   // older than reportPeriodDays (weekly digest by default).
   reportIntervalMs: envInt("LATTICE_REPORT_INTERVAL_MS", 24 * 60 * 60_000),

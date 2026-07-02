@@ -55,6 +55,22 @@ export interface ReportInputs {
 
 const pct = (x: number | null): string => (x === null ? "n/a" : `${(x * 100).toFixed(1)}%`);
 
+/** Bucket detector output into the digest's sections. Pure — unit-tested. */
+export function situationBuckets(situations: Situation[]): {
+  gaps: Situation[];
+  risks: Situation[];
+  stale: Situation[];
+} {
+  return {
+    gaps: situations.filter((s) => s.kind === "risk_unowned"),
+    // change_velocity (D2) reads as a risk: an area in flux is an area whose docs/procedures are rotting.
+    risks: situations.filter(
+      (s) => s.kind === "risk_spof" || s.kind === "conflict_ownership" || s.kind === "change_velocity"
+    ),
+    stale: situations.filter((s) => s.kind === "stale_fact"),
+  };
+}
+
 /** Deterministic renderer — pure so the digest's shape is unit-testable without a DB. */
 export function renderKnowledgeReport(inp: ReportInputs): string {
   const lines: string[] = [];
@@ -128,9 +144,7 @@ export async function generateKnowledgeReport(): Promise<KnowledgeReport> {
     learningStats(),
     listViolations("open", 20).catch(() => [] as ConstraintViolation[]),
   ]);
-  const gaps = situations.filter((s) => s.kind === "risk_unowned");
-  const risks = situations.filter((s) => s.kind === "risk_spof" || s.kind === "conflict_ownership");
-  const stale = situations.filter((s) => s.kind === "stale_fact");
+  const { gaps, risks, stale } = situationBuckets(situations);
 
   const now = Date.now();
   const report: KnowledgeReport = {

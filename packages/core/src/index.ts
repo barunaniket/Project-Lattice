@@ -105,12 +105,15 @@ export {
   resetInsights,
 } from "./insights/insights.js";
 export type { Insight, InsightStatus } from "./insights/insights.js";
-export { detectSituations, detectStaleFacts } from "./insights/detectors.js";
+export { detectSituations, detectStaleFacts, detectChangeVelocity } from "./insights/detectors.js";
 export type { Situation, SituationKind } from "./insights/detectors.js";
+export { findExperts } from "./insights/expertise.js";
+export type { ExpertiseEntry, ExpertiseView } from "./insights/expertise.js";
 export { learningStats, revertTrend } from "./learning-stats.js";
 export type { LearningStats, RevertTrend } from "./learning-stats.js";
 export {
   renderKnowledgeReport,
+  situationBuckets,
   generateKnowledgeReport,
   latestKnowledgeReport,
   listKnowledgeReports,

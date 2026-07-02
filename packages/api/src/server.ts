@@ -92,6 +92,7 @@ import {
   listCommitments,
   resolveCommitment,
   type CommitmentStatus,
+  findExperts,
   laneStats,
   laneIntervals,
   laneAlerts,
@@ -582,6 +583,21 @@ export function startApiServer(scheduler: Scheduler): http.Server {
       setProposedPatternStatus(name, status)
         .then((ok) => sendJson(res, ok ? 200 : 404, { ok, name, status }))
         .catch((err) => sendJson(res, 500, { error: "audit act failed", message: (err as Error).message }));
+      return;
+    }
+
+    // Expertise finding (D2) — "who knows most about X", ranked from the bitemporal fact record.
+    //   GET /expertise?entity=<id or label>[&k=5]
+    if (url.pathname === "/expertise") {
+      const entity = url.searchParams.get("entity") ?? "";
+      if (entity.trim() === "") {
+        sendJson(res, 400, { error: "missing ?entity= (an entity id or label)" });
+        return;
+      }
+      const k = Math.max(1, Math.min(20, Number(url.searchParams.get("k") ?? 5) || 5));
+      findExperts(entity, k)
+        .then((view) => sendJson(res, view.entity === null ? 404 : 200, view))
+        .catch((err) => sendJson(res, 500, { error: "expertise failed", message: (err as Error).message }));
       return;
     }
 
