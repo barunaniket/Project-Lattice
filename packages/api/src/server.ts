@@ -88,6 +88,10 @@ import {
   proposeOntologyType,
   reviewOntologyType,
   type OntologyKind,
+  createCommitment,
+  listCommitments,
+  resolveCommitment,
+  type CommitmentStatus,
   laneStats,
   laneIntervals,
   laneAlerts,
@@ -578,6 +582,44 @@ export function startApiServer(scheduler: Scheduler): http.Server {
       setProposedPatternStatus(name, status)
         .then((ok) => sendJson(res, ok ? 200 : 404, { ok, name, status }))
         .catch((err) => sendJson(res, 500, { error: "audit act failed", message: (err as Error).message }));
+      return;
+    }
+
+    // Commitments (agent-memory step 4) — durable timed follow-ups.
+    //   GET  /commitments[?status=open|pending|due|done|cancelled]  (default open = pending + due)
+    //   POST /commitments        -> { description, dueAt } (epoch ms | ISO | '+3d'/'+2h'/'+30m')
+    //   POST /commitments/act    -> { id, action:'done'|'cancel' }
+    if (url.pathname === "/commitments" && req.method === "GET") {
+      const raw = url.searchParams.get("status") ?? "open";
+      if (!["open", "pending", "due", "done", "cancelled"].includes(raw)) {
+        sendJson(res, 400, { error: "status must be open|pending|due|done|cancelled" });
+        return;
+      }
+      listCommitments(raw as CommitmentStatus | "open")
+        .then((commitments) => sendJson(res, 200, { commitments }))
+        .catch((err) => sendJson(res, 500, { error: "commitments read failed", message: (err as Error).message }));
+      return;
+    }
+    if (url.pathname === "/commitments" && req.method === "POST") {
+      readJsonBody(req)
+        .then((body) => createCommitment({ description: body?.description ?? "", dueAt: body?.dueAt }))
+        .then((result) => sendJson(res, result.ok ? 200 : 400, result))
+        .catch((err) => sendJson(res, 500, { error: "commitment create failed", message: (err as Error).message }));
+      return;
+    }
+    if (url.pathname === "/commitments/act" && req.method === "POST") {
+      readJsonBody(req)
+        .then(async (body) => {
+          const id = typeof body?.id === "string" ? body.id : "";
+          const action = body?.action as string;
+          if (!id || !["done", "cancel"].includes(action)) {
+            sendJson(res, 400, { error: "need {id, action:'done'|'cancel'}" });
+            return;
+          }
+          const ok = await resolveCommitment(id, action as "done" | "cancel");
+          sendJson(res, ok ? 200 : 404, { ok, id, action });
+        })
+        .catch((err) => sendJson(res, 500, { error: "commitment act failed", message: (err as Error).message }));
       return;
     }
 

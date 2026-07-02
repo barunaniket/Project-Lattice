@@ -39,14 +39,19 @@ export function formatRecall(recall: AgentRunMemory[] | undefined): string {
   if (!recall?.length) return "";
   const wins = recall.filter((r) => r.status === "ok");
   const fails = recall.filter((r) => r.status === "failed");
+  // Action boundaries (agent-memory step 3): conditions/cautions attached to a memory travel with it
+  // into the prompt, so the agent knows when acting on a past run is (un)safe.
+  const bounds = (r: AgentRunMemory): string =>
+    (r.safeToActWhen ? `\n    ⚠ safe to act only when: ${r.safeToActWhen}` : "") +
+    (r.avoid ? `\n    ⚠ avoid: ${r.avoid}` : "");
   const winLines = wins
     .map(
       (r) =>
-        `- "${r.request}"${r.detail ? `\n    → ${r.detail}` : ""}${r.attempts && r.attempts > 1 ? ` (took ${r.attempts} attempts)` : ""}`
+        `- "${r.request}"${r.detail ? `\n    → ${r.detail}` : ""}${r.attempts && r.attempts > 1 ? ` (took ${r.attempts} attempts)` : ""}${bounds(r)}`
     )
     .join("\n");
   const failLines = fails
-    .map((r) => `- "${r.request}" → ${(r.error ?? "failed").split("\n")[0]}`)
+    .map((r) => `- "${r.request}" → ${(r.error ?? "failed").split("\n")[0]}${bounds(r)}`)
     .join("\n");
   return [
     "=== YOUR PAST RUNS ON SIMILAR TASKS (your own memory) ===",

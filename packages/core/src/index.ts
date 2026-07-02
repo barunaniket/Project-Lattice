@@ -122,9 +122,20 @@ export {
   resetAgentMemory,
   recordAgentRun,
   recallAgentRuns,
+  memoryExpired,
 } from "./agent-memory-store.js";
 export type { AgentRunInput, AgentRunMemory } from "./agent-memory-store.js";
-export { runAgentMemoryPromotion } from "./agent-promotion.js";
+export { runAgentMemoryPromotion, parsePromotedFact } from "./agent-promotion.js";
+export type { PromotedFact } from "./agent-promotion.js";
+export {
+  parseDueAt,
+  createCommitment,
+  runCommitmentSweep,
+  resolveCommitment,
+  listCommitments,
+  resetCommitments,
+} from "./commitments.js";
+export type { Commitment, CommitmentStatus } from "./commitments.js";
 export {
   proposeProcedure,
   listProcedures,

@@ -130,6 +130,9 @@ const base = {
   agentPromotionEnabled: envBool("LATTICE_AGENT_PROMOTION", false),
   agentPromotionIntervalMs: envInt("LATTICE_AGENT_PROMOTION_INTERVAL_MS", 60 * 60_000),
   agentPromotionBatch: envInt("LATTICE_AGENT_PROMOTION_BATCH", 10),
+  // Commitments (agent-memory step 4): durable :Commitment follow-ups; the sweep flips overdue
+  // pending records to 'due' (surfaced at GET /commitments — the system never acts on one itself).
+  commitmentIntervalMs: envInt("LATTICE_COMMITMENT_INTERVAL_MS", 60_000),
   // Skills layer (MVP): low-cadence mining of recurring decision-rules (procedures) from messages.
   skillsMiningIntervalMs: envInt("LATTICE_SKILLS_MINING_INTERVAL_MS", 60 * 60_000),
   skillsMiningSampleSize: envInt("LATTICE_SKILLS_MINING_SAMPLE_SIZE", 30),

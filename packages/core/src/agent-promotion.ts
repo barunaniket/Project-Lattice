@@ -23,6 +23,39 @@ import { createLogger } from "./logger.js";
 
 const log = createLogger("agent-promotion");
 
+/** A promoted fact plus its action boundaries (step 3). */
+export interface PromotedFact {
+  fact: string;
+  safeToActWhen: string | null;
+  expiresAt: string | null;
+  avoid: string | null;
+}
+
+/**
+ * Parse the promoter's one-line output into a fact + action boundaries. Robust by construction:
+ * "NONE"/empty -> null; the structured `FACT: ... | SAFE_WHEN: ... | EXPIRES: ... | AVOID: ...` form
+ * fills the boundaries ("always"/"never"/"none" mean unbounded); a legacy bare sentence is accepted
+ * as a fact with no boundaries. Pure — unit-tested.
+ */
+export function parsePromotedFact(raw: string): PromotedFact | null {
+  const out = (raw ?? "").trim();
+  if (!out || /^NONE$/i.test(out)) return null;
+  const m = out.match(/^FACT:\s*(.*?)\s*\|\s*SAFE_WHEN:\s*(.*?)\s*\|\s*EXPIRES:\s*(.*?)\s*\|\s*AVOID:\s*(.*)$/i);
+  if (!m) return { fact: out, safeToActWhen: null, expiresAt: null, avoid: null };
+  const [, fact, safeWhen, expires, avoid] = m.map((x) => (x ?? "").trim());
+  if (!fact) return null;
+  const none = (s: string): boolean => /^(always|never|none|n\/a|-)?$/i.test(s);
+  // An expiry the boundary consumer can't parse is worse than none — memoryExpired() fails safe on
+  // garbage, which would silently hide the memory from recall forever. Only keep a real date.
+  const expiresOk = !none(expires) && !Number.isNaN(Date.parse(expires));
+  return {
+    fact,
+    safeToActWhen: none(safeWhen) ? null : safeWhen,
+    expiresAt: expiresOk ? expires : null,
+    avoid: none(avoid) ? null : avoid,
+  };
+}
+
 /** One promotion sweep. Returns the number of facts committed to the brain. */
 export async function runAgentMemoryPromotion(): Promise<number> {
   if (!config.agentPromotionEnabled) return 0;
@@ -37,21 +70,25 @@ export async function runAgentMemoryPromotion(): Promise<number> {
         continue;
       }
 
-      // 1. Promoter: is there a durable, company-wide fact in this run?
-      const fact = (
+      // 1. Promoter: is there a durable, company-wide fact in this run? Also extract ACTION
+      //    BOUNDARIES (step 3): when acting on it is safe, when it stops being trustworthy, cautions.
+      const promoted = parsePromotedFact(
         await chatComplete(
           "An AI agent completed a task. Decide if its run reveals a DURABLE, company-wide FACT worth " +
             "recording in the company knowledge base (an ownership, dependency, policy, or relationship). " +
-            "If yes, state it in ONE plain sentence. If not — most agent runs are just task outputs — " +
-            "reply with exactly: NONE",
+            "If yes, reply on ONE line, EXACTLY in this format:\n" +
+            "FACT: <one sentence> | SAFE_WHEN: <condition for acting on it, or 'always'> | " +
+            "EXPIRES: <YYYY-MM-DD after which it should not be trusted, or 'never'> | AVOID: <a caution, or 'none'>\n" +
+            "If not — most agent runs are just task outputs — reply with exactly: NONE",
           `AGENT: ${p.agent}\nREQUEST: ${p.request}\nDETAIL: ${p.detail ?? ""}`,
-          { temperature: 0.2, maxTokens: 120 }
+          { temperature: 0.2, maxTokens: 160 }
         )
-      ).trim();
-      if (!fact || /^NONE$/i.test(fact)) {
+      );
+      if (promoted === null) {
         await markAgentMemoryPromoted(p.id);
         continue;
       }
+      const fact = promoted.fact;
 
       // 2. Judge-with-reference: safe + non-contradictory vs the brain?
       const ref = await retrieve(fact, 4);
@@ -82,7 +119,12 @@ export async function runAgentMemoryPromotion(): Promise<number> {
         committed++;
         log.info("promoted agent memory to brain (lowest authority)", { agent: p.agent, fact: fact.slice(0, 80) });
       }
-      await markAgentMemoryPromoted(p.id);
+      // Step 3: the extracted action boundaries ride on the memory point, so future recalls carry them.
+      await markAgentMemoryPromoted(p.id, {
+        safeToActWhen: promoted.safeToActWhen,
+        expiresAt: promoted.expiresAt,
+        avoid: promoted.avoid,
+      });
     } catch (err) {
       log.warn("promotion failed for point; skipping", { id: p.id, err: (err as Error).message });
     }
