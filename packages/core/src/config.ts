@@ -254,6 +254,9 @@ const base = {
   communitiesCollection: envStr("LATTICE_COMMUNITIES_COLLECTION", "lattice_communities"),
   // /graph is polled frequently by the frontend; cache the projection briefly to coalesce rapid polls.
   graphCacheTtlMs: envInt("LATTICE_GRAPH_CACHE_TTL_MS", 1000),
+  // Bound the /graph payload: return at most this many nodes (freshest-first) + their induced edges,
+  // with total counts. A browser canvas can't render a 100k-node graph; this keeps the poll O(cap).
+  graphViewMaxNodes: envInt("LATTICE_GRAPH_VIEW_MAX_NODES", 1500),
   embeddingDim: envInt("LATTICE_EMBEDDING_DIM", 1024), // nv-embedqa-e5-v5 = 1024
   // Smaller chunks keep a buried single-sentence fact from being averaged away inside a large,
   // filler-heavy chunk (the benchmark's needle failed at 2400 because one vector summarized ~2400

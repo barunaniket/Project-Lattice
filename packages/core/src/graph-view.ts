@@ -81,6 +81,11 @@ export interface GraphView {
   insights: number;
   /** Open :Contradiction records — places the company currently disagrees with itself (D5). */
   contradictions: number;
+  /** Total node/edge counts in the graph (the returned nodes/edges are a bounded freshest-first slice). */
+  totalNodes: number;
+  totalEdges: number;
+  /** True when the graph exceeds the view cap — the canvas is showing a recent slice, not everything. */
+  truncated: boolean;
   generatedAt: number;
 }
 
@@ -93,13 +98,26 @@ export async function getGraphView(healLimit = 25, at: string | null = null): Pr
   if (at == null && viewCache && viewCache.healLimit === healLimit && now - viewCache.at < config.graphCacheTtlMs) {
     return viewCache.view;
   }
+  // Bound the payload: the canvas can't render (and a browser can't receive) a 100k-node graph on a
+  // 3s poll. Return a FRESHEST-FIRST slice capped at `graphViewMaxNodes`, plus total counts so the UI
+  // can say "showing N of M". A trusted internal int (Memgraph needs LIMIT as a literal).
+  const nodeCap = Math.max(1, Math.floor(config.graphViewMaxNodes));
   const view = await withSession(async (session) => {
+    // Separate counts — a single combined query with `MATCH ()-[:CONNECTION]->()` would drop the row
+    // entirely on a graph with zero edges (cartesian with an empty match), zeroing the node count too.
+    const nodeCountRes = await session.run(`MATCH (n:LatticeNode) RETURN count(n) AS c`);
+    const edgeCountRes = await session.run(`MATCH ()-[r:CONNECTION]->() RETURN count(r) AS c`);
+    const totalNodes = Number(nodeCountRes.records[0]?.get("c") ?? 0);
+    const totalEdges = Number(edgeCountRes.records[0]?.get("c") ?? 0);
+
     const nodesRes = await session.run(`
       MATCH (n:LatticeNode)
       RETURN n.id AS id, n.type AS type, n.label AS label,
              coalesce(n.status, 'active') AS status, n.merged_into AS mergedInto,
              n.source_class AS sourceClass, n.source_authority AS sourceAuthority,
              coalesce(n.corroboration, 0) AS corroboration
+      ORDER BY coalesce(n.last_seen, n.created_at, 0) DESC
+      LIMIT ${nodeCap}
     `);
     const nodes: GraphViewNode[] = nodesRes.records.map((r) => {
       const sourceAuthority = r.get("sourceAuthority") != null ? Number(r.get("sourceAuthority")) : null;
@@ -117,12 +135,16 @@ export async function getGraphView(healLimit = 25, at: string | null = null): Pr
       };
     });
 
+    // Edges are the INDUCED subgraph among the returned nodes (both endpoints in the slice) — so the
+    // edge payload is bounded by the node cap too, and every edge the canvas draws has both ends present.
+    const nodeIdSet = nodes.map((n) => n.id);
     // When `at` is set, keep only edges valid at that instant (valid_from <= at < valid_to) — a
     // point-in-time projection. "Infinity" sorts after any YYYY-MM-DD, so string comparison is correct.
     const edgesRes = await session.run(
       `
       MATCH (a:LatticeNode)-[r:CONNECTION]->(b:LatticeNode)
-      WHERE ($at IS NULL OR (coalesce(r.valid_from, '') <= $at AND $at < r.valid_to))
+      WHERE a.id IN $nodeIds AND b.id IN $nodeIds
+        AND ($at IS NULL OR (coalesce(r.valid_from, '') <= $at AND $at < r.valid_to))
       RETURN a.id AS source, b.id AS target, r.type AS type, r.description AS description,
              r.document_date AS documentDate, r.valid_to AS validTo,
              r.source_class AS sourceClass, r.source_authority AS sourceAuthority,
@@ -130,7 +152,7 @@ export async function getGraphView(healLimit = 25, at: string | null = null): Pr
              coalesce(r.inferred, false) AS inferred, r.inference_type AS inferenceType,
              coalesce(r.derived_from, []) AS derivedFrom
     `,
-      { at }
+      { at, nodeIds: nodeIdSet }
     );
     const edges: GraphViewEdge[] = edgesRes.records.map((r) => {
       const validTo = r.get("validTo") ?? null;
@@ -160,11 +182,16 @@ export async function getGraphView(healLimit = 25, at: string | null = null): Pr
     });
 
     // Brain-derived causal links (separate relationship type; not part of the stated CONNECTION graph).
-    const causalRes = await session.run(`
+    // Induced among the returned nodes for the same bounded-payload reason as the CONNECTION edges.
+    const causalRes = await session.run(
+      `
       MATCH (a:LatticeNode)-[r:CAUSES]->(b:LatticeNode)
+      WHERE a.id IN $nodeIds AND b.id IN $nodeIds
       RETURN a.id AS source, b.id AS target, coalesce(r.lag_days, 0) AS lagDays,
              coalesce(r.confidence, 0) AS confidence, r.cause_change AS causeChange, r.effect_change AS effectChange
-    `);
+    `,
+      { nodeIds: nodeIdSet }
+    );
     const causalEdges: GraphViewCausalEdge[] = causalRes.records.map((r) => ({
       source: r.get("source"),
       target: r.get("target"),
@@ -202,7 +229,10 @@ export async function getGraphView(healLimit = 25, at: string | null = null): Pr
     const communities = await communityCount();
     const insights = await insightCount();
     const contradictions = await openContradictionCount();
-    return { nodes, edges, causalEdges, heals, ingest, brainQueue, communities, insights, contradictions, generatedAt: Date.now() };
+    return {
+      nodes, edges, causalEdges, heals, ingest, brainQueue, communities, insights, contradictions,
+      totalNodes, totalEdges, truncated: totalNodes > nodes.length, generatedAt: Date.now(),
+    };
   });
   if (at == null) viewCache = { healLimit, view, at: Date.now() };
   return view;
