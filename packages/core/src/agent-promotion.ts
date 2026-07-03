@@ -14,7 +14,8 @@
 import { scrollAgentMemory, markAgentMemoryPromoted } from "./agent-memory-store.js";
 import { chatComplete } from "./llm.js";
 import { streamAndExtractGraph } from "./extractor.js";
-import { reconcileAndCommitGraph, getExistingSystemEntities } from "./database.js";
+import { reconcileAndCommitGraph } from "./database.js";
+import { selectRelevantEntities } from "./entity-linking.js";
 import { retrieve } from "./rag/retrieve.js";
 import { provenanceFor } from "./provenance.js";
 import { graphMutationLock } from "./lock.js";
@@ -110,7 +111,7 @@ export async function runAgentMemoryPromotion(): Promise<number> {
       }
 
       // 3. Commit at LOWEST authority (source_class 'agent'), via the normal extract + reconcile path.
-      const existing = await getExistingSystemEntities();
+      const existing = await selectRelevantEntities(fact);
       const frag = await streamAndExtractGraph(fact, existing);
       if (frag.nodes.length > 0) {
         await graphMutationLock.runExclusive(() =>

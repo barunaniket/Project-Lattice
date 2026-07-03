@@ -19,7 +19,8 @@ import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { withSession, initSchema, closeDriver } from "../src/db.js";
 import { streamAndExtractGraph, GraphFragment } from "../src/extractor.js";
-import { getExistingSystemEntities, reconcileAndCommitGraph } from "../src/database.js";
+import { reconcileAndCommitGraph } from "../src/database.js";
+import { selectRelevantEntities } from "../src/entity-linking.js";
 import { provenanceFor } from "../src/provenance.js";
 import { runAllHealers } from "../src/healers/index.js";
 
@@ -88,8 +89,8 @@ async function main(): Promise<void> {
   // ---- run the real pipeline ----
   const fragments: Record<string, GraphFragment> = {};
   for (const doc of data.documents) {
-    const existing = await getExistingSystemEntities();
-    process.stderr.write(`\n[eval] ingesting ${doc.id} (db has ${existing.length} entities)\n`);
+    const existing = await selectRelevantEntities(doc.text);
+    process.stderr.write(`\n[eval] ingesting ${doc.id} (reference list: ${existing.length} entities)\n`);
     const frag = await streamAndExtractGraph(doc.text, existing);
     frag.document_date = doc.date;
     fragments[doc.id] = frag;

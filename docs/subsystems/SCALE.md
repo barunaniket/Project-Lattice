@@ -234,6 +234,26 @@ flattening it is hotspot #1 (the ANN/LSH step above).
 
 ---
 
+## Finding #2 — the extraction reference list was unbounded  — ✅ FIXED (entity linking, 2026-07-03)
+
+`getExistingSystemEntities` returned **every active node** and the whole list was serialized into
+every extraction prompt (`- ID: ... (Type: ..., Label: ...)` per node). At demo scale it's the perfect
+dedup hint; at volume it's a triple wall: prompt-token cost scales with N on every call, the model
+can't attend to the one relevant entity inside thousands of lines, and past the context window it
+physically can't fit. The failure mode is **silent** — the extractor just stops reusing ids and mints
+duplicates, which the dedup healer then has to judge-and-merge (so this wall also *feeds* Finding #1's
+candidate load).
+
+**The fix — `entity-linking.ts` (the "librarian"):** an in-memory entity **directory** (id/type/label
+only, ~a few MB at 100k) kept fresh by the graph-mutation event bus + TTL, and per-document
+**selection**: at/≤ `LATTICE_LINK_FULL_LIST_MAX` (300) the full list is passed (legacy behavior,
+byte-for-byte); above it a deterministic lexical ranker (token overlap over label+id tokens, verbatim
+bonus, threshold 0.5) picks the `LATTICE_LINK_TOP_K` (40) candidates the document actually mentions.
+No LLM/embedding calls in the hot path; the alias table + dedup healer (event-woken) remain the
+semantic backstop. Kill switch: `LATTICE_LINK_ENABLED=false` restores the exact legacy path.
+Observability: `entityLinking` block on `/metrics` (`topKServed > 0` = the graph outgrew full-list
+mode). Guarded by `test/entity-linking.test.ts`.
+
 ## Backlog — other suspected scale hotspots (not yet measured)
 
 From the assessment + code audit, to be quantified with the harness next:

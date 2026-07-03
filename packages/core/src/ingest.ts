@@ -15,7 +15,8 @@ import { createHash } from "node:crypto";
 import { withSession } from "./db.js";
 import { graphMutationLock } from "./lock.js";
 import { streamAndExtractGraph } from "./extractor.js";
-import { getExistingSystemEntities, reconcileAndCommitGraph, precomputeFragmentEmbeddings } from "./database.js";
+import { reconcileAndCommitGraph, precomputeFragmentEmbeddings } from "./database.js";
+import { selectRelevantEntities } from "./entity-linking.js";
 import { chunkText } from "./rag/chunk.js";
 import { indexChunks, setChunkEntities } from "./rag/vectorstore.js";
 import { isImportant } from "./rag/importance.js";
@@ -306,7 +307,9 @@ export async function drainBrainBatchOnce(): Promise<number> {
     const combined = batch
       .map((d, i) => `=== message ${i + 1} (${d.documentDate}) ===\n${d.text}`)
       .join("\n\n");
-    const existing = await getExistingSystemEntities();
+    // Entity linking: only the entities this batch plausibly mentions ride the prompt (full list on
+    // small graphs) — not the whole graph.
+    const existing = await selectRelevantEntities(combined);
     const fragment = await streamAndExtractGraph(combined, existing);
     fragment.document_date = batch[0].documentDate; // whole batch shares one date
 
