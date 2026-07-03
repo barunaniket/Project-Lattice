@@ -8,7 +8,8 @@
  */
 
 import { graphMutationLock } from "./lock.js";
-import { getExistingSystemEntities, reconcileAndCommitGraph, precomputeFragmentEmbeddings } from "./database.js";
+import { reconcileAndCommitGraph, precomputeFragmentEmbeddings } from "./database.js";
+import { selectRelevantEntities } from "./entity-linking.js";
 import { streamAndExtractGraph } from "./extractor.js";
 import { getNeighbors, tagChunkEntities } from "./rag/vectorstore.js";
 import {
@@ -31,7 +32,9 @@ async function processBrainTask(task: BrainTask): Promise<void> {
       return;
     }
 
-    const existing = await getExistingSystemEntities();
+    // Entity linking: only the entities this chunk plausibly mentions ride the prompt (full list on
+    // small graphs) — not the whole graph.
+    const existing = await selectRelevantEntities(text);
     const fragment = await streamAndExtractGraph(text, existing);
     if (task.documentDate) fragment.document_date = task.documentDate;
 

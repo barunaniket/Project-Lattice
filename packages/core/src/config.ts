@@ -133,6 +133,14 @@ const base = {
   // Commitments (agent-memory step 4): durable :Commitment follow-ups; the sweep flips overdue
   // pending records to 'due' (surfaced at GET /commitments — the system never acts on one itself).
   commitmentIntervalMs: envInt("LATTICE_COMMITMENT_INTERVAL_MS", 60_000),
+  // Entity linking: the extraction reference list comes from an event-fresh directory instead of an
+  // unbounded all-nodes read. At/below linkFullListMax active entities the FULL list is passed
+  // (legacy behavior); above it only the linkTopK lexically-relevant candidates ride the prompt.
+  // linkEnabled=false is the kill switch back to the exact legacy path.
+  linkEnabled: envBool("LATTICE_LINK_ENABLED", true),
+  linkFullListMax: envInt("LATTICE_LINK_FULL_LIST_MAX", 300),
+  linkTopK: envInt("LATTICE_LINK_TOP_K", 40),
+  linkDirectoryTtlMs: envInt("LATTICE_LINK_TTL_MS", 5 * 60_000),
   // Skills layer (MVP): low-cadence mining of recurring decision-rules (procedures) from messages.
   skillsMiningIntervalMs: envInt("LATTICE_SKILLS_MINING_INTERVAL_MS", 60 * 60_000),
   skillsMiningSampleSize: envInt("LATTICE_SKILLS_MINING_SAMPLE_SIZE", 30),

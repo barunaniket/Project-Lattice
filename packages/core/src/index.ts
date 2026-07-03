@@ -51,6 +51,14 @@ export {
 } from "./database.js";
 
 export {
+  selectRelevantEntities,
+  normalizeForLink,
+  entityLinkingStats,
+  resetEntityDirectory,
+} from "./entity-linking.js";
+export type { EntityRef } from "./entity-linking.js";
+
+export {
   enqueueDocument,
   drainOnce,
   recoverInFlight,

@@ -97,6 +97,7 @@ import {
   laneIntervals,
   laneAlerts,
   dedupCacheStats,
+  entityLinkingStats,
   healTimings,
   config,
   createLogger,
@@ -922,13 +923,16 @@ export function startApiServer(scheduler: Scheduler): http.Server {
       // Dedup active-node cache: size + estimated bytes + warm state, so the soak can confirm the
       // scope-before-load win (the per-cycle embedding haul moved from Memgraph into this cache).
       const dedupCache = dedupCacheStats();
+      // Entity-linking directory: size + full-list vs top-k selections, so the reference-list
+      // slimming is observable (topKServed > 0 means the graph outgrew full-list mode).
+      const entityLinking = entityLinkingStats();
       // Per-healer wall-clock (ms) of the last cycle — attributes where cycle time goes (the
       // scope-before-load work targets integrity / reasoner / dedup specifically).
       const healMs = healTimings();
       // Procedure-run counts are a quick DB count; fold them in but never let them break /metrics.
       procedureRunCounts()
-        .then((procedureRuns) => sendJson(res, 200, { now, loops: heartbeats, lanes, memory, alerts, dedupCache, healMs, procedureRuns }))
-        .catch(() => sendJson(res, 200, { now, loops: heartbeats, lanes, memory, alerts, dedupCache, healMs }));
+        .then((procedureRuns) => sendJson(res, 200, { now, loops: heartbeats, lanes, memory, alerts, dedupCache, entityLinking, healMs, procedureRuns }))
+        .catch(() => sendJson(res, 200, { now, loops: heartbeats, lanes, memory, alerts, dedupCache, entityLinking, healMs }));
       return;
     }
 

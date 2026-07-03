@@ -120,6 +120,13 @@ substrate everything below builds on. Kept here as a one-line ledger, not as ope
   `:BrainTask` pattern) swept by a `commitments` daemon loop that flips overdue records to `due` —
   surfaced at `GET /commitments`, never acted on autonomously. `POST /commitments
   {description, dueAt: ISO | epoch ms | '+3d'/'+2h'/'+30m'}`, `POST /commitments/act`.
+- ✅ **Entity linking — the extraction reference list is now retrieval, not the whole graph**
+  *(shipped; the hidden scale ceiling every downstream layer inherited — see SCALE.md Finding #2)*.
+  `entity-linking.ts`: an event-fresh in-memory entity directory; the FULL list still rides the prompt
+  at ≤300 active entities (legacy behavior), above that only the top-k lexically-relevant candidates
+  do. No LLM/embedding in the hot path; alias table + the event-woken dedup healer stay as the
+  semantic backstop; `LATTICE_LINK_ENABLED=false` is the kill switch. Prevention at the head of the
+  pipeline — fewer duplicate entities minted, less judge spend downstream.
 
 ---
 
