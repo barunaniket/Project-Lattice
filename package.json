@@ -16,6 +16,8 @@
     "insights": "tsx --env-file=.env packages/core/src/cli-insights.ts",
     "howto": "tsx --env-file=.env packages/core/src/cli-howto.ts",
     "connect:slack": "tsx --env-file=.env packages/api/src/cli-connect-slack.ts",
+    "connect:notion": "tsx --env-file=.env packages/api/src/cli-connect-notion.ts",
+    "connect:email": "tsx --env-file=.env packages/api/src/cli-connect-email.ts",
     "agent:pdf": "tsx --env-file=.env packages/agents/src/cli-pdf.ts",
     "agent:docx": "tsx --env-file=.env packages/agents/src/cli-docx.ts",
     "agent:xlsx": "tsx --env-file=.env packages/agents/src/cli-xlsx.ts",

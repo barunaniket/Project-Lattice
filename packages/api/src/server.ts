@@ -109,6 +109,8 @@ import {
   createLogger,
 } from "@lattice/core";
 import { importSlackExport } from "./connectors/slack/index.js";
+import { importNotionExport } from "./connectors/notion/index.js";
+import { importEmailExport } from "./connectors/email/index.js";
 import type { ImportResult } from "./connectors/types.js";
 
 const log = createLogger("health");
@@ -429,7 +431,7 @@ export function startApiServer(scheduler: Scheduler): http.Server {
     //   GET /connectors                              -> available connectors + last import
     //   GET /connectors/slack/import?path=<dir>&channels=a,b&since=YYYY-MM-DD  -> ingest a Slack export
     if (url.pathname === "/connectors") {
-      sendJson(res, 200, { connectors: [{ id: "slack", lastImport }] });
+      sendJson(res, 200, { connectors: [{ id: "slack" }, { id: "notion" }, { id: "email" }], lastImport });
       return;
     }
     // Source health (T5): durable per-source import status — is each source still syncing?
@@ -462,6 +464,36 @@ export function startApiServer(scheduler: Scheduler): http.Server {
         .catch(async (err) => {
           await recordSourceRun({ source: "slack", ok: false, detail: (err as Error).message });
           sendJson(res, 500, { error: "slack import failed", message: (err as Error).message });
+        });
+      return;
+    }
+    // GET /connectors/notion/import?path=<export dir>[&since=YYYY-MM-DD] — Notion markdown export.
+    // GET /connectors/email/import?path=<.eml dir | .mbox>[&since=YYYY-MM-DD] — email archive.
+    const connectorImport = url.pathname.match(/^\/connectors\/(notion|email)\/import$/);
+    if (connectorImport) {
+      const source = connectorImport[1] as "notion" | "email";
+      const path = url.searchParams.get("path") ?? "";
+      if (!path) {
+        sendJson(res, 400, { error: `need ?path=<${source} export path>` });
+        return;
+      }
+      const sinceDate = url.searchParams.get("since") ?? undefined;
+      const importer = source === "notion" ? importNotionExport : importEmailExport;
+      importer(path, { sinceDate })
+        .then(async (r) => {
+          lastImport = r;
+          await recordSourceRun({
+            source,
+            ok: r.errors === 0,
+            docs: r.docs,
+            errors: r.errors,
+            detail: `${r.docs} docs imported, ${r.skipped} skipped`,
+          });
+          sendJson(res, 200, r);
+        })
+        .catch(async (err) => {
+          await recordSourceRun({ source, ok: false, detail: (err as Error).message });
+          sendJson(res, 500, { error: `${source} import failed`, message: (err as Error).message });
         });
       return;
     }
