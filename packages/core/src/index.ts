@@ -21,6 +21,8 @@ export { Mutex, graphMutationLock } from "./lock.js";
 export { throttle, laneIntervals, isRateLimit } from "./throttle.js";
 export { Scheduler } from "./scheduler.js";
 export type { Heartbeat } from "./scheduler.js";
+export { onGraphMutation, emitGraphMutation, resetGraphMutationListeners } from "./events.js";
+export type { GraphMutationListener } from "./events.js";
 export { startDaemon } from "./daemon.js";
 export { provenanceFor, bestProvenance } from "./provenance.js";
 export type { Provenance, SourceClass } from "./provenance.js";
@@ -103,12 +105,15 @@ export {
   resetInsights,
 } from "./insights/insights.js";
 export type { Insight, InsightStatus } from "./insights/insights.js";
-export { detectSituations, detectStaleFacts } from "./insights/detectors.js";
+export { detectSituations, detectStaleFacts, detectChangeVelocity } from "./insights/detectors.js";
 export type { Situation, SituationKind } from "./insights/detectors.js";
+export { findExperts } from "./insights/expertise.js";
+export type { ExpertiseEntry, ExpertiseView } from "./insights/expertise.js";
 export { learningStats, revertTrend } from "./learning-stats.js";
 export type { LearningStats, RevertTrend } from "./learning-stats.js";
 export {
   renderKnowledgeReport,
+  situationBuckets,
   generateKnowledgeReport,
   latestKnowledgeReport,
   listKnowledgeReports,
@@ -120,9 +125,20 @@ export {
   resetAgentMemory,
   recordAgentRun,
   recallAgentRuns,
+  memoryExpired,
 } from "./agent-memory-store.js";
 export type { AgentRunInput, AgentRunMemory } from "./agent-memory-store.js";
-export { runAgentMemoryPromotion } from "./agent-promotion.js";
+export { runAgentMemoryPromotion, parsePromotedFact } from "./agent-promotion.js";
+export type { PromotedFact } from "./agent-promotion.js";
+export {
+  parseDueAt,
+  createCommitment,
+  runCommitmentSweep,
+  resolveCommitment,
+  listCommitments,
+  resetCommitments,
+} from "./commitments.js";
+export type { Commitment, CommitmentStatus } from "./commitments.js";
 export {
   proposeProcedure,
   listProcedures,
@@ -231,6 +247,29 @@ export type {
   LinkContradictionInput,
 } from "./contradictions.js";
 export { runReasonerHealer, reviseBeliefs } from "./healers/reasoner.js";
+export {
+  parseConstraintRule,
+  violationKey,
+  listConstraints,
+  createConstraint,
+  setConstraintEnabled,
+  deleteConstraint,
+  runConstraintSweep,
+  listViolations,
+  openViolationCount,
+  ensureConstraintSeeds,
+  resetConstraints,
+} from "./healers/constraints.js";
+export type {
+  ConstraintRule,
+  ConstraintSeverity,
+  IntegrityConstraint,
+  ConstraintViolation,
+  ViolationStatus,
+  CreateConstraintInput,
+} from "./healers/constraints.js";
+export { ensureCardinalityCache } from "./cardinality.js";
+export type { CardinalityConstraint } from "./cardinality.js";
 export { runCausalAnalysis } from "./healers/causal.js";
 export {
   computeImpact,
@@ -248,6 +287,7 @@ export type { HealStats } from "./healers/heal-stats.js";
 
 export {
   streamAndExtractGraph,
+  sanitizeFragment,
   GraphFragmentSchema,
   NodeSchema,
   EdgeSchema,
@@ -256,3 +296,25 @@ export {
   openai,
 } from "./extractor.js";
 export type { GraphFragment } from "./extractor.js";
+export {
+  CORE_NODE_TYPES,
+  CORE_EDGE_TYPES,
+  normalizeTypeName,
+  knownNodeType,
+  knownEdgeType,
+  peripheryTypes,
+  ensureOntologyCache,
+  refreshOntologyCache,
+  recordOntologyMentions,
+  proposeOntologyType,
+  reviewOntologyType,
+  listOntology,
+  resetOntology,
+} from "./ontology.js";
+export type {
+  OntologyKind,
+  OntologyTypeStatus,
+  OntologyTypeRecord,
+  OntologyMention,
+  OntologyView,
+} from "./ontology.js";

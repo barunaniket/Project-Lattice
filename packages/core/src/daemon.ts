@@ -25,6 +25,10 @@ import { runDecayStats, ensureDecayCache } from "./temporal.js";
 import { runKnowledgeReport } from "./insights/report.js";
 import { runCalibrationUpdate, ensureCalibrationCache } from "./calibration.js";
 import { ensureCardinalityCache } from "./cardinality.js";
+import { ensureConstraintSeeds, runConstraintSweep } from "./healers/constraints.js";
+import { ensureOntologyCache } from "./ontology.js";
+import { runCommitmentSweep } from "./commitments.js";
+import { onGraphMutation } from "./events.js";
 import { runCausalAnalysis } from "./healers/causal.js";
 import { config } from "./config.js";
 import { loadRuntimeConfig } from "./runtime-config.js";
@@ -46,6 +50,8 @@ export async function startDaemon(): Promise<Scheduler> {
   await ensureDecayCache(); // warm the knowledge-decay half-life cache (per-type recency)
   await ensureCalibrationCache(); // warm the empirical confidence-calibration curve
   await ensureCardinalityCache(); // warm + seed the single-holder cardinality constraints
+  await ensureConstraintSeeds(); // seed example §2.5 business-rule constraints (disabled templates)
+  await ensureOntologyCache(); // warm the approved periphery ontology (extraction hot path reads it)
   await recoverInFlight(); // re-queue anything stuck 'processing' from a previous crash
   await recoverBrainTasks(); // re-queue async brain tasks stuck from a previous crash
   await recoverProcedureRuns(); // resume procedure runs left mid-tick by a previous crash
@@ -78,6 +84,17 @@ export async function startDaemon(): Promise<Scheduler> {
   scheduler.startLoop("causal", () => config.causalIntervalMs, async () => ({ items: await runCausalAnalysis() }));
   // Knowledge-gap digest (D6): daily tick, generates a deterministic weekly report (no LLM).
   scheduler.startLoop("report", () => config.reportIntervalMs, async () => ({ items: await runKnowledgeReport() }));
+  // Formal integrity constraints (§2.5): declarative business rules, report-only (no LLM, no mutation).
+  scheduler.startLoop("constraints", () => config.constraintIntervalMs, async () => ({ items: await runConstraintSweep() }));
+  // Commitments (agent-memory step 4): flip overdue follow-ups to 'due' so a human sees them.
+  scheduler.startLoop("commitments", () => config.commitmentIntervalMs, async () => ({ items: await runCommitmentSweep() }));
+
+  // §2.4 event-driven lite: every graph commit (reconcileAndCommitGraph) wakes the heal loop —
+  // debounced + coalescing, non-overlap preserved — so healing reacts in ~1-2s instead of waiting
+  // out healIntervalMs. The 60s timer above remains the catch-up sweep for anything the event missed.
+  if (config.healWakeEnabled) {
+    onGraphMutation(() => void scheduler.wake("heal", config.healWakeDebounceMs));
+  }
 
   log.info("daemon loops running");
   return scheduler;

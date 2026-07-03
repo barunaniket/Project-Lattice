@@ -45,6 +45,12 @@ export interface AgentRunInput {
   error?: string;
   /** Optional agent-specific note worth recalling later (e.g. the SQL query the agent wrote). */
   detail?: string;
+  /** Action boundary (step 3): a condition under which acting on this memory is safe ("only during business hours"). */
+  safeToActWhen?: string;
+  /** Action boundary (step 3): ISO date/datetime after which this memory should not be acted on. */
+  expiresAt?: string;
+  /** Action boundary (step 3): a caution learned from this run ("don't re-send the invoice"). */
+  avoid?: string;
 }
 
 /** A past run surfaced by recall, with its similarity score to the current request. */
@@ -56,8 +62,21 @@ export interface AgentRunMemory {
   attempts?: number;
   error?: string;
   detail?: string;
+  safeToActWhen?: string;
+  expiresAt?: string;
+  avoid?: string;
   ts: number;
   score: number;
+}
+
+/**
+ * Has an action-boundary expiry passed? Unparseable dates are treated as EXPIRED (fail-safe: an
+ * agent must never act on a memory whose boundary it can't read). No expiry = never expires.
+ */
+export function memoryExpired(expiresAt: string | null | undefined, now = Date.now()): boolean {
+  if (!expiresAt) return false;
+  const t = Date.parse(expiresAt);
+  return Number.isNaN(t) || t <= now;
 }
 
 /** Create the agent-memory collection if missing. Sets `ready`; safe to call repeatedly. Never throws. */
@@ -125,6 +144,9 @@ export async function recordAgentRun(input: AgentRunInput): Promise<void> {
             used_graph: input.usedGraph ?? null,
             error: input.error ?? null,
             detail: input.detail ?? null,
+            safe_to_act_when: input.safeToActWhen ?? null,
+            expires_at: input.expiresAt ?? null,
+            avoid: input.avoid ?? null,
             ts: Date.now(),
           },
         },
@@ -150,20 +172,26 @@ export async function recallAgentRuns(agent: string, request: string, k = 3): Pr
       with_payload: true,
       filter: { must: [{ key: "agent", match: { value: agent } }] },
     });
-    return res.map((p) => {
-      const payload = (p.payload ?? {}) as Record<string, unknown>;
-      return {
-        agent: (payload.agent as string) ?? agent,
-        request: (payload.request as string) ?? "",
-        status: ((payload.status as string) === "failed" ? "failed" : "ok") as "ok" | "failed",
-        artifactPath: (payload.artifact_path as string) ?? undefined,
-        attempts: (payload.attempts as number) ?? undefined,
-        error: (payload.error as string) ?? undefined,
-        detail: (payload.detail as string) ?? undefined,
-        ts: (payload.ts as number) ?? 0,
-        score: p.score,
-      };
-    });
+    return res
+      .map((p) => {
+        const payload = (p.payload ?? {}) as Record<string, unknown>;
+        return {
+          agent: (payload.agent as string) ?? agent,
+          request: (payload.request as string) ?? "",
+          status: ((payload.status as string) === "failed" ? "failed" : "ok") as "ok" | "failed",
+          artifactPath: (payload.artifact_path as string) ?? undefined,
+          attempts: (payload.attempts as number) ?? undefined,
+          error: (payload.error as string) ?? undefined,
+          detail: (payload.detail as string) ?? undefined,
+          safeToActWhen: (payload.safe_to_act_when as string) ?? undefined,
+          expiresAt: (payload.expires_at as string) ?? undefined,
+          avoid: (payload.avoid as string) ?? undefined,
+          ts: (payload.ts as number) ?? 0,
+          score: p.score,
+        };
+      })
+      // Action boundary (step 3): an expired memory is never surfaced — acting on it would be unsafe.
+      .filter((m) => !memoryExpired(m.expiresAt));
   } catch (err) {
     log.warn("recallAgentRuns failed", { agent, err: (err as Error).message });
     return [];
@@ -205,11 +233,22 @@ export async function scrollAgentMemory(limit = 10): Promise<AgentMemoryPoint[]>
   }
 }
 
-/** Mark an agent-memory point as already considered for promotion (so it isn't re-processed). */
-export async function markAgentMemoryPromoted(id: string): Promise<void> {
+/**
+ * Mark an agent-memory point as already considered for promotion (so it isn't re-processed).
+ * When the promoter extracted action boundaries (step 3), they are written onto the point so future
+ * recalls of this memory carry them.
+ */
+export async function markAgentMemoryPromoted(
+  id: string,
+  boundaries?: { safeToActWhen?: string | null; expiresAt?: string | null; avoid?: string | null }
+): Promise<void> {
   if (!(await ensureReady())) return;
   try {
-    await client.setPayload(config.agentMemoryCollection, { payload: { promoted: true }, points: [id], wait: true });
+    const payload: Record<string, unknown> = { promoted: true };
+    if (boundaries?.safeToActWhen) payload.safe_to_act_when = boundaries.safeToActWhen;
+    if (boundaries?.expiresAt) payload.expires_at = boundaries.expiresAt;
+    if (boundaries?.avoid) payload.avoid = boundaries.avoid;
+    await client.setPayload(config.agentMemoryCollection, { payload, points: [id], wait: true });
   } catch (err) {
     log.warn("markAgentMemoryPromoted failed", { id, err: (err as Error).message });
   }

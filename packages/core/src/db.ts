@@ -67,6 +67,15 @@ export async function initSchema(): Promise<void> {
       // Argumentation layer: open-disagreement lookups (healer skip-set + /contradictions) filter on status.
       "CREATE INDEX ON :Contradiction(status)",
       "CREATE INDEX ON :Contradiction(id)",
+      // §2.5 formal constraints: sweeps MERGE violations by key and list/resolve them by status.
+      "CREATE INDEX ON :IntegrityConstraint(name)",
+      "CREATE INDEX ON :ConstraintViolation(key)",
+      "CREATE INDEX ON :ConstraintViolation(status)",
+      // §2.1 ontology: proposal mentions MERGE by name; the periphery cache loads by status.
+      "CREATE INDEX ON :OntologyType(name)",
+      "CREATE INDEX ON :OntologyType(status)",
+      // Commitments (agent-memory step 4): the sweep scans pending-by-due-time every minute.
+      "CREATE INDEX ON :Commitment(status)",
     ];
     for (const stmt of statements) {
       try {

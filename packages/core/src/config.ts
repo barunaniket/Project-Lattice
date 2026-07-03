@@ -130,6 +130,9 @@ const base = {
   agentPromotionEnabled: envBool("LATTICE_AGENT_PROMOTION", false),
   agentPromotionIntervalMs: envInt("LATTICE_AGENT_PROMOTION_INTERVAL_MS", 60 * 60_000),
   agentPromotionBatch: envInt("LATTICE_AGENT_PROMOTION_BATCH", 10),
+  // Commitments (agent-memory step 4): durable :Commitment follow-ups; the sweep flips overdue
+  // pending records to 'due' (surfaced at GET /commitments — the system never acts on one itself).
+  commitmentIntervalMs: envInt("LATTICE_COMMITMENT_INTERVAL_MS", 60_000),
   // Skills layer (MVP): low-cadence mining of recurring decision-rules (procedures) from messages.
   skillsMiningIntervalMs: envInt("LATTICE_SKILLS_MINING_INTERVAL_MS", 60 * 60_000),
   skillsMiningSampleSize: envInt("LATTICE_SKILLS_MINING_SAMPLE_SIZE", 30),
@@ -299,6 +302,21 @@ const base = {
   // Max breaches resolved per heal cycle (each may issue a few judge calls). Breaches are rare.
   cardinalityBudgetPerCycle: envInt("LATTICE_CARDINALITY_BUDGET", 10),
 
+  // --- Formal integrity constraints (§2.5, declarative business rules) ---
+  // Data-driven :IntegrityConstraint rules (required_edge / forbidden_edge) checked on their own loop;
+  // violations are REPORTED as :ConstraintViolation records (auto-resolve when fixed), never repaired.
+  constraintsEnabled: envBool("LATTICE_CONSTRAINTS_ENABLED", true),
+  constraintIntervalMs: envInt("LATTICE_CONSTRAINT_INTERVAL_MS", 5 * 60_000),
+  // Per-constraint findings cap per sweep. A truncated sweep skips auto-resolution for that
+  // constraint (resolving what we didn't re-check would be a silent lie).
+  constraintMaxPerSweep: envInt("LATTICE_CONSTRAINT_MAX_PER_SWEEP", 100),
+
+  // --- Event-driven heal wake (§2.4 lite) ---
+  // An ingest/brain commit wakes the heal loop (debounced, coalescing) so healing reacts in ~1-2s
+  // instead of waiting out healIntervalMs; the interval timer remains the catch-up sweep.
+  healWakeEnabled: envBool("LATTICE_HEAL_WAKE_ENABLED", true),
+  healWakeDebounceMs: envInt("LATTICE_HEAL_WAKE_DEBOUNCE_MS", 1500),
+
   // --- Smarter heal loop ---
   // Incremental healing: only judge regions touched since the last cycle (dirty-set scoping). The
   // graph is still scanned (cheap, in-memory), but scarce LLM judge calls are spent only where the
@@ -324,6 +342,10 @@ const base = {
   // median lifespan for its (edge-type, source-class); cap flagged facts per insights sweep.
   staleFactor: envFloat("LATTICE_STALE_FACTOR", 2),
   staleMaxPerSweep: envInt("LATTICE_STALE_MAX_PER_SWEEP", 10),
+  // D2 change velocity: flag an entity whose facts were asserted/retired >= minChanges times inside
+  // the window ("the payment flow changed 4x in 30 days"). Purely structural over bitemporal edges.
+  velocityWindowDays: envInt("LATTICE_VELOCITY_WINDOW_DAYS", 30),
+  velocityMinChanges: envInt("LATTICE_VELOCITY_MIN_CHANGES", 4),
   // D6 knowledge-gap reports: the loop ticks daily; a new report is generated when the newest one is
   // older than reportPeriodDays (weekly digest by default).
   reportIntervalMs: envInt("LATTICE_REPORT_INTERVAL_MS", 24 * 60 * 60_000),

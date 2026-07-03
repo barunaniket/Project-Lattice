@@ -12,7 +12,13 @@ import { computeConfidence } from "../confidence.js";
 import { loadDecayStats } from "../temporal.js";
 import { config } from "../config.js";
 
-export type SituationKind = "risk_spof" | "risk_unowned" | "conflict_ownership" | "trend_watch" | "stale_fact";
+export type SituationKind =
+  | "risk_spof"
+  | "risk_unowned"
+  | "conflict_ownership"
+  | "trend_watch"
+  | "stale_fact"
+  | "change_velocity";
 
 export interface SituationEvidence {
   text: string;
@@ -221,6 +227,50 @@ export async function detectStaleFacts(): Promise<Situation[]> {
   return out;
 }
 
+/**
+ * D2 — change velocity: entities whose facts churned unusually fast in a recent window ("the payment
+ * flow changed 4x in 30 days — either it's genuinely in flux or the graph is thrashing"). Purely
+ * structural over the bitemporal edges: a change = an edge asserted (valid_from) OR retired
+ * (valid_to) inside the window. Deterministic; inferred edges excluded.
+ */
+export async function detectChangeVelocity(): Promise<Situation[]> {
+  const sinceIso = new Date(Date.now() - config.velocityWindowDays * DAY_MS).toISOString().slice(0, 10);
+  return withSession(async (s) => {
+    const res = await s.run(
+      `
+      MATCH (n:LatticeNode)-[r:CONNECTION]-(:LatticeNode)
+      WHERE n.status = 'active' AND coalesce(r.inferred, false) = false
+        AND ((coalesce(r.valid_from, '') <> '' AND r.valid_from >= $sinceIso)
+             OR (r.valid_to <> $inf AND r.valid_to >= $sinceIso))
+      WITH n, count(r) AS changes
+      WHERE changes >= $minChanges
+      RETURN n.id AS id, n.label AS label, n.type AS type, changes
+      ORDER BY changes DESC LIMIT 5
+      `,
+      { sinceIso, inf: config.validToInfinity, minChanges: config.velocityMinChanges }
+    );
+    return res.records.map((rec) => {
+      const changes = Number(rec.get("changes"));
+      return {
+        kind: "change_velocity" as const,
+        key: `change_velocity:${rec.get("id")}`,
+        title: `"${rec.get("label")}" changed ${changes}x in the last ${config.velocityWindowDays} days`,
+        entityIds: [rec.get("id")],
+        evidence: [
+          {
+            text:
+              `Facts about "${rec.get("label")}" (${rec.get("type")}) were asserted or retired ${changes} times ` +
+              `since ${sinceIso} (threshold ${config.velocityMinChanges}). High churn means the area is in flux — ` +
+              `documentation and procedures referencing it are likely already out of date.`,
+            confidence: 0.7, // structural count over the bitemporal log (the churn itself is certain)
+          },
+        ],
+        needsExternal: false,
+      };
+    });
+  });
+}
+
 /** Run all read-only detectors and return the combined situation list. */
 export async function detectSituations(): Promise<Situation[]> {
   const groups = await Promise.all([
@@ -229,6 +279,7 @@ export async function detectSituations(): Promise<Situation[]> {
     detectOwnershipConflict(),
     detectTrendWatch(),
     detectStaleFacts(),
+    detectChangeVelocity(),
   ]);
   return groups.flat();
 }

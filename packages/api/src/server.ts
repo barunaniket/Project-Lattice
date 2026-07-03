@@ -76,6 +76,23 @@ import {
   computeImpact,
   predictImpact,
   whatIf,
+  listConstraints,
+  createConstraint,
+  setConstraintEnabled,
+  deleteConstraint,
+  runConstraintSweep,
+  listViolations,
+  ensureCardinalityCache,
+  type ViolationStatus,
+  listOntology,
+  proposeOntologyType,
+  reviewOntologyType,
+  type OntologyKind,
+  createCommitment,
+  listCommitments,
+  resolveCommitment,
+  type CommitmentStatus,
+  findExperts,
   laneStats,
   laneIntervals,
   laneAlerts,
@@ -566,6 +583,155 @@ export function startApiServer(scheduler: Scheduler): http.Server {
       setProposedPatternStatus(name, status)
         .then((ok) => sendJson(res, ok ? 200 : 404, { ok, name, status }))
         .catch((err) => sendJson(res, 500, { error: "audit act failed", message: (err as Error).message }));
+      return;
+    }
+
+    // Expertise finding (D2) — "who knows most about X", ranked from the bitemporal fact record.
+    //   GET /expertise?entity=<id or label>[&k=5]
+    if (url.pathname === "/expertise") {
+      const entity = url.searchParams.get("entity") ?? "";
+      if (entity.trim() === "") {
+        sendJson(res, 400, { error: "missing ?entity= (an entity id or label)" });
+        return;
+      }
+      const k = Math.max(1, Math.min(20, Number(url.searchParams.get("k") ?? 5) || 5));
+      findExperts(entity, k)
+        .then((view) => sendJson(res, view.entity === null ? 404 : 200, view))
+        .catch((err) => sendJson(res, 500, { error: "expertise failed", message: (err as Error).message }));
+      return;
+    }
+
+    // Commitments (agent-memory step 4) — durable timed follow-ups.
+    //   GET  /commitments[?status=open|pending|due|done|cancelled]  (default open = pending + due)
+    //   POST /commitments        -> { description, dueAt } (epoch ms | ISO | '+3d'/'+2h'/'+30m')
+    //   POST /commitments/act    -> { id, action:'done'|'cancel' }
+    if (url.pathname === "/commitments" && req.method === "GET") {
+      const raw = url.searchParams.get("status") ?? "open";
+      if (!["open", "pending", "due", "done", "cancelled"].includes(raw)) {
+        sendJson(res, 400, { error: "status must be open|pending|due|done|cancelled" });
+        return;
+      }
+      listCommitments(raw as CommitmentStatus | "open")
+        .then((commitments) => sendJson(res, 200, { commitments }))
+        .catch((err) => sendJson(res, 500, { error: "commitments read failed", message: (err as Error).message }));
+      return;
+    }
+    if (url.pathname === "/commitments" && req.method === "POST") {
+      readJsonBody(req)
+        .then((body) => createCommitment({ description: body?.description ?? "", dueAt: body?.dueAt }))
+        .then((result) => sendJson(res, result.ok ? 200 : 400, result))
+        .catch((err) => sendJson(res, 500, { error: "commitment create failed", message: (err as Error).message }));
+      return;
+    }
+    if (url.pathname === "/commitments/act" && req.method === "POST") {
+      readJsonBody(req)
+        .then(async (body) => {
+          const id = typeof body?.id === "string" ? body.id : "";
+          const action = body?.action as string;
+          if (!id || !["done", "cancel"].includes(action)) {
+            sendJson(res, 400, { error: "need {id, action:'done'|'cancel'}" });
+            return;
+          }
+          const ok = await resolveCommitment(id, action as "done" | "cancel");
+          sendJson(res, ok ? 200 : 404, { ok, id, action });
+        })
+        .catch((err) => sendJson(res, 500, { error: "commitment act failed", message: (err as Error).message }));
+      return;
+    }
+
+    // Ontology learning (§2.1) — core + periphery type system with a propose/approve queue.
+    //   GET  /ontology            -> { core, periphery, proposals, dismissed }
+    //   POST /ontology/propose    -> { kind:'node'|'edge', name, rationale? }
+    //   POST /ontology/review     -> { kind, name, action:'approve'|'dismiss' } (approve goes live now)
+    if (url.pathname === "/ontology" && req.method === "GET") {
+      listOntology()
+        .then((view) => sendJson(res, 200, view))
+        .catch((err) => sendJson(res, 500, { error: "ontology read failed", message: (err as Error).message }));
+      return;
+    }
+    if (url.pathname === "/ontology/propose" && req.method === "POST") {
+      readJsonBody(req)
+        .then(async (body) => {
+          const kind = body?.kind as OntologyKind;
+          if ((kind !== "node" && kind !== "edge") || typeof body?.name !== "string") {
+            sendJson(res, 400, { error: "need {kind:'node'|'edge', name, rationale?}" });
+            return;
+          }
+          const result = await proposeOntologyType({ kind, name: body.name, rationale: body?.rationale });
+          sendJson(res, result.ok ? 200 : 400, result);
+        })
+        .catch((err) => sendJson(res, 500, { error: "ontology propose failed", message: (err as Error).message }));
+      return;
+    }
+    if (url.pathname === "/ontology/review" && req.method === "POST") {
+      readJsonBody(req)
+        .then(async (body) => {
+          const kind = body?.kind as OntologyKind;
+          const action = body?.action as string;
+          if ((kind !== "node" && kind !== "edge") || typeof body?.name !== "string" || !["approve", "dismiss"].includes(action)) {
+            sendJson(res, 400, { error: "need {kind:'node'|'edge', name, action:'approve'|'dismiss'}" });
+            return;
+          }
+          const ok = await reviewOntologyType(kind, body.name, action as "approve" | "dismiss");
+          sendJson(res, ok ? 200 : 404, { ok, kind, name: body.name, action });
+        })
+        .catch((err) => sendJson(res, 500, { error: "ontology review failed", message: (err as Error).message }));
+      return;
+    }
+
+    // Formal integrity constraints (§2.5) — declarative business rules, report-only.
+    //   GET  /constraints                     -> rule definitions (both stores) for the governance view
+    //   POST /constraints                     -> create/update a rule {name, rule:{kind,...}, severity?, enabled?}
+    //   POST /constraints/act                 -> {name, action:'enable'|'disable'|'delete'}
+    //   GET  /constraints/violations[?status=open|resolved|all]
+    //   GET  /constraints/refresh             -> run one sweep now
+    if (url.pathname === "/constraints" && req.method === "GET") {
+      Promise.all([listConstraints(), ensureCardinalityCache(), listViolations("open", 1)])
+        .then(([constraints, cardinality, open]) =>
+          sendJson(res, 200, { constraints, cardinality, hasOpenViolations: open.length > 0 })
+        )
+        .catch((err) => sendJson(res, 500, { error: "constraints read failed", message: (err as Error).message }));
+      return;
+    }
+    if (url.pathname === "/constraints" && req.method === "POST") {
+      readJsonBody(req)
+        .then((body) => createConstraint(body ?? {}))
+        .then((result) => sendJson(res, result.ok ? 200 : 400, result))
+        .catch((err) => sendJson(res, 500, { error: "constraint create failed", message: (err as Error).message }));
+      return;
+    }
+    if (url.pathname === "/constraints/act" && req.method === "POST") {
+      readJsonBody(req)
+        .then(async (body) => {
+          const name = typeof body?.name === "string" ? body.name : "";
+          const action = body?.action as string;
+          if (!name || !["enable", "disable", "delete"].includes(action)) {
+            sendJson(res, 400, { error: "need {name, action:'enable'|'disable'|'delete'}" });
+            return;
+          }
+          const ok =
+            action === "delete" ? await deleteConstraint(name) : await setConstraintEnabled(name, action === "enable");
+          sendJson(res, ok ? 200 : 404, { ok, name, action });
+        })
+        .catch((err) => sendJson(res, 500, { error: "constraint act failed", message: (err as Error).message }));
+      return;
+    }
+    if (url.pathname === "/constraints/violations") {
+      const raw = url.searchParams.get("status") ?? "open";
+      const status = raw === "all" ? undefined : (raw as ViolationStatus);
+      if (raw !== "all" && raw !== "open" && raw !== "resolved") {
+        sendJson(res, 400, { error: "status must be open|resolved|all" });
+        return;
+      }
+      listViolations(status)
+        .then((violations) => sendJson(res, 200, { violations }))
+        .catch((err) => sendJson(res, 500, { error: "violations read failed", message: (err as Error).message }));
+      return;
+    }
+    if (url.pathname === "/constraints/refresh") {
+      runConstraintSweep()
+        .then((open) => sendJson(res, 200, { open }))
+        .catch((err) => sendJson(res, 500, { error: "constraint sweep failed", message: (err as Error).message }));
       return;
     }
 
