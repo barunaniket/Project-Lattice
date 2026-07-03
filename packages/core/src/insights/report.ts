@@ -63,9 +63,15 @@ export function situationBuckets(situations: Situation[]): {
 } {
   return {
     gaps: situations.filter((s) => s.kind === "risk_unowned"),
-    // change_velocity (D2) reads as a risk: an area in flux is an area whose docs/procedures are rotting.
+    // The D2 meta-layer signals all read as risks: churn (velocity), single-source knowledge (silo),
+    // and stale lagging copies (info-flow lag) are each a way the org quietly loses the truth.
     risks: situations.filter(
-      (s) => s.kind === "risk_spof" || s.kind === "conflict_ownership" || s.kind === "change_velocity"
+      (s) =>
+        s.kind === "risk_spof" ||
+        s.kind === "conflict_ownership" ||
+        s.kind === "change_velocity" ||
+        s.kind === "knowledge_silo" ||
+        s.kind === "info_flow_lag"
     ),
     stale: situations.filter((s) => s.kind === "stale_fact"),
   };

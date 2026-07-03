@@ -122,7 +122,13 @@ export {
   resetInsights,
 } from "./insights/insights.js";
 export type { Insight, InsightStatus } from "./insights/insights.js";
-export { detectSituations, detectStaleFacts, detectChangeVelocity } from "./insights/detectors.js";
+export {
+  detectSituations,
+  detectStaleFacts,
+  detectChangeVelocity,
+  detectKnowledgeSilos,
+  detectInfoFlowLag,
+} from "./insights/detectors.js";
 export type { Situation, SituationKind } from "./insights/detectors.js";
 export { findExperts } from "./insights/expertise.js";
 export type { ExpertiseEntry, ExpertiseView } from "./insights/expertise.js";

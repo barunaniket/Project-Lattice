@@ -365,6 +365,10 @@ const base = {
   // the window ("the payment flow changed 4x in 30 days"). Purely structural over bitemporal edges.
   velocityWindowDays: envInt("LATTICE_VELOCITY_WINDOW_DAYS", 30),
   velocityMinChanges: envInt("LATTICE_VELOCITY_MIN_CHANGES", 4),
+  // D2 knowledge silo: an entity with >= this many facts, all from ONE source class, is silo'd.
+  siloMinDegree: envInt("LATTICE_SILO_MIN_DEGREE", 4),
+  // D2 info-flow lag: flag when one source class's newest fact trails another's by >= this many days.
+  infoFlowLagDays: envInt("LATTICE_INFOFLOW_LAG_DAYS", 21),
   // D6 knowledge-gap reports: the loop ticks daily; a new report is generated when the newest one is
   // older than reportPeriodDays (weekly digest by default).
   reportIntervalMs: envInt("LATTICE_REPORT_INTERVAL_MS", 24 * 60 * 60_000),
