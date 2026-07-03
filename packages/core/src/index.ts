@@ -47,8 +47,8 @@ export {
   withRetry,
 } from "./llm.js";
 export type { InferenceContext, ContradictionContext, JudgeVerdict } from "./llm.js";
-export { laneStats, laneAlerts } from "./llm-telemetry.js";
-export type { LaneStat, LaneAlert, Lane } from "./llm-telemetry.js";
+export { laneStats, laneAlerts, laneCosts, recordLaneTokens, resetLaneTokens } from "./llm-telemetry.js";
+export type { LaneStat, LaneAlert, Lane, LaneCost, CostSnapshot } from "./llm-telemetry.js";
 
 export {
   reconcileAndCommitGraph,
@@ -126,8 +126,8 @@ export { detectSituations, detectStaleFacts, detectChangeVelocity } from "./insi
 export type { Situation, SituationKind } from "./insights/detectors.js";
 export { findExperts } from "./insights/expertise.js";
 export type { ExpertiseEntry, ExpertiseView } from "./insights/expertise.js";
-export { learningStats, revertTrend } from "./learning-stats.js";
-export type { LearningStats, RevertTrend } from "./learning-stats.js";
+export { learningStats, revertTrend, revertRateAlert } from "./learning-stats.js";
+export type { LearningStats, RevertTrend, QualityAlert } from "./learning-stats.js";
 export {
   renderKnowledgeReport,
   situationBuckets,

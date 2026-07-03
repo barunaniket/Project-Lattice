@@ -95,6 +95,8 @@ import {
   findExperts,
   topSalient,
   salienceSpikes,
+  laneCosts,
+  revertRateAlert,
   laneStats,
   laneIntervals,
   laneAlerts,
@@ -604,6 +606,42 @@ export function startApiServer(scheduler: Scheduler): http.Server {
       return;
     }
 
+    // Operator alerting (T5): one endpoint that says "what is wrong right now".
+    //   GET /alerts -> { alerts: [lane outages, stalled loops, revert-rate spike, cost burn], costs }
+    if (url.pathname === "/alerts") {
+      const staleLoops = heartbeats
+        .filter((hb) => !isFresh(hb, now))
+        .map((hb) => ({
+          kind: "loop_stalled" as const,
+          severity: "critical" as const,
+          message: `loop "${hb.name}" is overdue (last finished ${hb.finishedAt ? new Date(hb.finishedAt).toISOString() : "never"})`,
+        }));
+      const costs = laneCosts();
+      const costAlerts =
+        config.costAlertUsdPerDay > 0 && costs.projectedUsdPerDay > config.costAlertUsdPerDay
+          ? [
+              {
+                kind: "cost_burn" as const,
+                severity: "warning" as const,
+                message: `projected LLM spend $${costs.projectedUsdPerDay}/day exceeds the $${config.costAlertUsdPerDay}/day alert threshold`,
+              },
+            ]
+          : [];
+      learningStats()
+        .then((L) => {
+          const quality = revertRateAlert(L.revertRate.last7d, L.revertRate.prior7d, config.revertAlertRate);
+          const alerts = [
+            ...laneAlerts().map((a) => ({ kind: "lane_down" as const, ...a })),
+            ...staleLoops,
+            ...(quality ? [quality] : []),
+            ...costAlerts,
+          ];
+          sendJson(res, 200, { alerts, costs });
+        })
+        .catch((err) => sendJson(res, 500, { error: "alerts failed", message: (err as Error).message }));
+      return;
+    }
+
     // Dynamic salience — "what is the company focused on right now" (in-memory attention signal).
     //   GET /salience[?n=50]     -> top-n salient entities (normalized 0..1)
     //   GET /salience/spikes     -> entities whose salience jumped in the last window
@@ -941,13 +979,15 @@ export function startApiServer(scheduler: Scheduler): http.Server {
       // Entity-linking directory: size + full-list vs top-k selections, so the reference-list
       // slimming is observable (topKServed > 0 means the graph outgrew full-list mode).
       const entityLinking = entityLinkingStats();
+      // Estimated token volume + spend per lane (T5 cost tracking; rates are opt-in env knobs).
+      const costs = laneCosts();
       // Per-healer wall-clock (ms) of the last cycle — attributes where cycle time goes (the
       // scope-before-load work targets integrity / reasoner / dedup specifically).
       const healMs = healTimings();
       // Procedure-run counts are a quick DB count; fold them in but never let them break /metrics.
       procedureRunCounts()
-        .then((procedureRuns) => sendJson(res, 200, { now, loops: heartbeats, lanes, memory, alerts, dedupCache, entityLinking, healMs, procedureRuns }))
-        .catch(() => sendJson(res, 200, { now, loops: heartbeats, lanes, memory, alerts, dedupCache, entityLinking, healMs }));
+        .then((procedureRuns) => sendJson(res, 200, { now, loops: heartbeats, lanes, memory, alerts, costs, dedupCache, entityLinking, healMs, procedureRuns }))
+        .catch(() => sendJson(res, 200, { now, loops: heartbeats, lanes, memory, alerts, costs, dedupCache, entityLinking, healMs }));
       return;
     }
 

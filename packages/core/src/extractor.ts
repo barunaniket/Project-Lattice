@@ -4,7 +4,7 @@ import { zodToJsonSchema } from "zod-to-json-schema";
 import "dotenv/config";
 import { config } from "./config.js";
 import { throttle, isRateLimit, sleep } from "./throttle.js";
-import { recordLaneCall } from "./llm-telemetry.js";
+import { recordLaneCall, recordLaneTokens } from "./llm-telemetry.js";
 import { loadAliases, formatAliasHint } from "./alias.js";
 import {
   CORE_NODE_TYPES,
@@ -363,7 +363,9 @@ async function extractSample(
     const completion = await callWithRetry((client) =>
       client.chat.completions.create(buildParams(systemPrompt, jsonSchema, unstructuredText, false))
     );
-    return parseFragment(completion.choices[0]?.message?.content?.trim() || "{}");
+    const raw = completion.choices[0]?.message?.content?.trim() || "{}";
+    recordLaneTokens("extraction", systemPrompt.length + unstructuredText.length + raw.length);
+    return parseFragment(raw);
   }
 
   // buildParams returns `any`, so the SDK can't pick the streaming overload — cast to the async
@@ -382,6 +384,7 @@ async function extractSample(
     process.stdout.write(textChunk);
   }
   console.log("\n\n[Stream Complete] Validating schema integrity via Zod...");
+  recordLaneTokens("extraction", systemPrompt.length + unstructuredText.length + fullJsonBuffer.length);
   return parseFragment(fullJsonBuffer);
 }
 

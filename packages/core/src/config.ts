@@ -147,6 +147,11 @@ const base = {
   salienceQueryWeight: envFloat("LATTICE_SALIENCE_QUERY_WEIGHT", 0.4),
   salienceMaxTracked: envInt("LATTICE_SALIENCE_MAX_TRACKED", 5000),
   salienceSpikeThreshold: envFloat("LATTICE_SALIENCE_SPIKE_THRESHOLD", 0.3),
+  // T5 alerting: revert-rate alert fires at/above this weekly rate (0 disables); cost alert fires
+  // when the projected $/day exceeds this (0 disables). Per-lane $ rates live in llm-telemetry
+  // (LATTICE_COST_PER_MTOK_EXTRACTION / _JUDGE / _EMBEDDING, default 0 = free/local).
+  revertAlertRate: envFloat("LATTICE_REVERT_ALERT_RATE", 0.1),
+  costAlertUsdPerDay: envFloat("LATTICE_COST_ALERT_USD_PER_DAY", 0),
   // Skills layer (MVP): low-cadence mining of recurring decision-rules (procedures) from messages.
   skillsMiningIntervalMs: envInt("LATTICE_SKILLS_MINING_INTERVAL_MS", 60 * 60_000),
   skillsMiningSampleSize: envInt("LATTICE_SKILLS_MINING_SAMPLE_SIZE", 30),

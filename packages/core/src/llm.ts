@@ -13,7 +13,7 @@ import { openai } from "./extractor.js";
 import { config } from "./config.js";
 import { createLogger } from "./logger.js";
 import { sleep, throttle, isRateLimit } from "./throttle.js";
-import { laneFor, recordLaneCall } from "./llm-telemetry.js";
+import { laneFor, recordLaneCall, recordLaneTokens } from "./llm-telemetry.js";
 
 const log = createLogger("llm");
 
@@ -113,6 +113,7 @@ export async function embed(text: string, inputType: "passage" | "query" = "pass
       ...embedExtras(inputType),
     } as any)
   );
+  recordLaneTokens("embedding", text.length);
   return res.data[0].embedding as number[];
 }
 
@@ -136,6 +137,7 @@ export async function embedBatch(texts: string[], inputType: "passage" | "query"
     // The API preserves order and echoes an `index`; sort defensively before collecting.
     const sorted = [...res.data].sort((a, b) => (a.index ?? 0) - (b.index ?? 0));
     for (const d of sorted) out.push(d.embedding as number[]);
+    recordLaneTokens("embedding", batch.reduce((n, t) => n + t.length, 0));
   }
   return out;
 }
@@ -288,7 +290,9 @@ export async function chatComplete(
         stream: false,
       })
     );
-    return res.choices[0]?.message?.content?.trim() ?? "";
+    const out = res.choices[0]?.message?.content?.trim() ?? "";
+    recordLaneTokens("judge", system.length + user.length + out.length);
+    return out;
   } catch (err) {
     log.warn("chatComplete failed", { err: (err as Error).message });
     return "";
@@ -320,7 +324,9 @@ export async function reasonComplete(
         ...(config.extractionThinking ? {} : { chat_template_kwargs: { thinking: false } }),
       } as unknown as Parameters<typeof openai.chat.completions.create>[0])
     );
-    return (res as { choices: { message?: { content?: string } }[] }).choices[0]?.message?.content?.trim() ?? "";
+    const out = (res as { choices: { message?: { content?: string } }[] }).choices[0]?.message?.content?.trim() ?? "";
+    recordLaneTokens("extraction", system.length + user.length + out.length);
+    return out;
   } catch (err) {
     log.warn("reasonComplete failed", { err: (err as Error).message });
     return "";
