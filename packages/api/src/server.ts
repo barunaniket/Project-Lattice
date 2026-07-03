@@ -11,7 +11,6 @@
  */
 
 import http from "node:http";
-import { timingSafeEqual } from "node:crypto";
 import {
   Scheduler,
   type Heartbeat,
@@ -99,6 +98,17 @@ import {
   revertRateAlert,
   recordSourceRun,
   listSourceHealth,
+  resolvePrincipal,
+  authConfigured,
+  roleRank,
+  ensureVisibilityCache,
+  maxConfiguredRole,
+  listVisibilityRules,
+  setVisibilityRule,
+  deleteVisibilityRule,
+  recordQueryAudit,
+  listQueryAudit,
+  type Role,
   laneStats,
   laneIntervals,
   laneAlerts,
@@ -111,6 +121,7 @@ import {
 import { importSlackExport } from "./connectors/slack/index.js";
 import { importNotionExport } from "./connectors/notion/index.js";
 import { importEmailExport } from "./connectors/email/index.js";
+import { requiredRoleFor } from "./access-routes.js";
 import type { ImportResult } from "./connectors/types.js";
 
 const log = createLogger("health");
@@ -161,20 +172,10 @@ function readJsonBody(req: http.IncomingMessage): Promise<any> {
   });
 }
 
-/**
- * Gate for the sealed control plane. When `config.controlToken` is set, every request must carry
- * `Authorization: Bearer <token>` (constant-time compared) — the daemon then trusts only the
- * gateway, which holds the token. When the token is empty we stay open (legacy/dev: the canvas
- * hits the daemon directly). Returns true if the request may proceed.
- */
-function isAuthorized(req: http.IncomingMessage): boolean {
-  const expected = config.controlToken;
-  if (expected === "") return true; // unsealed: no auth required
+/** Bearer token from the Authorization header, or null. */
+function bearerOf(req: http.IncomingMessage): string | null {
   const header = req.headers["authorization"] ?? "";
-  const presented = header.startsWith("Bearer ") ? header.slice(7) : "";
-  // Length check first (timingSafeEqual throws on unequal lengths), then constant-time compare.
-  if (presented.length !== expected.length) return false;
-  return timingSafeEqual(Buffer.from(presented), Buffer.from(expected));
+  return header.startsWith("Bearer ") ? header.slice(7) : null;
 }
 
 export function startApiServer(scheduler: Scheduler): http.Server {
@@ -188,14 +189,71 @@ export function startApiServer(scheduler: Scheduler): http.Server {
       return;
     }
 
-    if (!isAuthorized(req)) {
-      sendJson(res, 401, { error: "unauthorized", message: "missing or invalid control token" });
-      return;
-    }
-
     const now = Date.now();
     const heartbeats = scheduler.getHeartbeats();
     const url = new URL(req.url ?? "/", `http://localhost:${config.healthPort}`);
+
+    // ACCESS v1 — principal + default-deny route table. /health stays public (liveness probes).
+    // With no LATTICE_TOKENS and no controlToken configured, resolvePrincipal returns an anonymous
+    // admin — the legacy fully-open dev behavior, unchanged until a deployment opts in.
+    const isPublic = url.pathname === "/health";
+    const principal = isPublic ? { name: "public", role: "viewer" as Role } : resolvePrincipal(bearerOf(req));
+    if (!principal) {
+      sendJson(res, 401, { error: "unauthorized", message: "missing or invalid bearer token" });
+      return;
+    }
+    if (!isPublic) {
+      const required = requiredRoleFor(req.method ?? "GET", url.pathname);
+      if (required === null) {
+        // Default-deny: an endpoint that isn't classified in the route table serves nothing.
+        sendJson(res, 403, { error: "forbidden", message: "unknown route (default-deny)" });
+        return;
+      }
+      if (roleRank(principal.role) < roleRank(required)) {
+        sendJson(res, 403, { error: "forbidden", message: `requires role '${required}'` });
+        return;
+      }
+    }
+
+    // Identity echo — lets a client (and the query UI) discover its own role.
+    if (url.pathname === "/whoami") {
+      sendJson(res, 200, { principal: principal.name, role: principal.role, authConfigured: authConfigured() });
+      return;
+    }
+    // Visibility-rule governance (admin): fact-level access by provenance class.
+    if (url.pathname === "/access/rules" && req.method === "GET") {
+      listVisibilityRules()
+        .then((rules) => sendJson(res, 200, { rules }))
+        .catch((err) => sendJson(res, 500, { error: "rules read failed", message: (err as Error).message }));
+      return;
+    }
+    if (url.pathname === "/access/rules" && req.method === "POST") {
+      readJsonBody(req)
+        .then(async (body) => {
+          const sc = typeof body?.sourceClass === "string" ? body.sourceClass.trim() : "";
+          const role = body?.minRole as Role;
+          if (body?.action === "delete" && sc) {
+            sendJson(res, 200, { ok: await deleteVisibilityRule(sc), sourceClass: sc });
+            return;
+          }
+          if (!sc || !["viewer", "editor", "admin"].includes(role)) {
+            sendJson(res, 400, { error: "need {sourceClass, minRole:'viewer'|'editor'|'admin'} or {sourceClass, action:'delete'}" });
+            return;
+          }
+          await setVisibilityRule(sc, role);
+          sendJson(res, 200, { ok: true, sourceClass: sc, minRole: role });
+        })
+        .catch((err) => sendJson(res, 500, { error: "rule write failed", message: (err as Error).message }));
+      return;
+    }
+    // Query audit (admin): who saw what, when.
+    if (url.pathname === "/audit") {
+      const limit = Math.max(1, Math.min(500, Number(url.searchParams.get("limit") ?? 100) || 100));
+      listQueryAudit(limit)
+        .then((audit) => sendJson(res, 200, { audit }))
+        .catch((err) => sendJson(res, 500, { error: "audit read failed", message: (err as Error).message }));
+      return;
+    }
 
     // Hybrid retrieval: GET /query?q=...&k=6&mode=auto|local|global
     //   local/relational -> { mode, passages, context } (RAG + multi-hop brain enrichment)
@@ -213,13 +271,27 @@ export function startApiServer(scheduler: Scheduler): http.Server {
       (async () => {
         const mode: QueryMode = requested === "auto" ? await routeQuery(q) : (requested as QueryMode);
         if (mode === "global") {
+          // Community summaries blend all source classes with no per-member provenance — coarse
+          // role gate (same rule as answerQuestion's global branch).
+          await ensureVisibilityCache();
+          if (roleRank(principal.role) < roleRank(maxConfiguredRole())) {
+            return { mode, communities: [], restricted: true as const };
+          }
           const communities = await retrieveGlobal(q, k);
           return { mode, communities };
         }
-        const result = await retrieve(q, k, { at });
+        const result = await retrieve(q, k, { at, viewer: principal.role });
         return { mode, at: at ?? null, ...result };
       })()
-        .then((result) => sendJson(res, 200, result))
+        .then((result) => {
+          void recordQueryAudit({
+            principal: principal.name,
+            kind: "query",
+            q,
+            results: "passages" in result ? result.passages.length : (result.communities?.length ?? 0),
+          });
+          sendJson(res, 200, result);
+        })
         .catch((err) => {
           log.error("retrieve failed", { err });
           sendJson(res, 500, { error: "retrieve failed", message: (err as Error).message });
@@ -239,8 +311,11 @@ export function startApiServer(scheduler: Scheduler): http.Server {
       const k = Number(url.searchParams.get("k")) || config.retrieveTopK;
       const explain = url.searchParams.get("explain") === "true";
       const at = parseIsoDate(url.searchParams.get("at"));
-      answerQuestion(q, { mode, k, explain, at })
-        .then((a) => sendJson(res, 200, a))
+      answerQuestion(q, { mode, k, explain, at, viewer: principal.role })
+        .then((a) => {
+          void recordQueryAudit({ principal: principal.name, kind: "ask", q, results: a.citations.length });
+          sendJson(res, 200, a);
+        })
         .catch((err) => {
           log.error("answer failed", { err });
           sendJson(res, 500, { error: "answer failed", message: (err as Error).message });
@@ -253,7 +328,10 @@ export function startApiServer(scheduler: Scheduler): http.Server {
     const explainMatch = url.pathname.match(/^\/explain\/([\w-]+)$/);
     if (explainMatch && req.method === "GET") {
       getHealEvent(explainMatch[1])
-        .then((event) => sendJson(res, event ? 200 : 404, event ?? { error: "heal event not found", id: explainMatch[1] }))
+        .then((event) => {
+          void recordQueryAudit({ principal: principal.name, kind: "explain", q: explainMatch[1], results: event ? 1 : 0 });
+          sendJson(res, event ? 200 : 404, event ?? { error: "heal event not found", id: explainMatch[1] });
+        })
         .catch((err) => sendJson(res, 500, { error: "explain failed", message: (err as Error).message }));
       return;
     }

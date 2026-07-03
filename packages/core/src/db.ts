@@ -78,6 +78,9 @@ export async function initSchema(): Promise<void> {
       "CREATE INDEX ON :Commitment(status)",
       // Source health (T5): one record per source, MERGEd by id on every import run.
       "CREATE INDEX ON :SourceHealth(source)",
+      // Access v1: the audit trim + listing sort on timestamp; rules load by class.
+      "CREATE INDEX ON :QueryAudit(at)",
+      "CREATE INDEX ON :VisibilityRule(source_class)",
     ];
     for (const stmt of statements) {
       try {

@@ -132,6 +132,26 @@ export {
 export type { Situation, SituationKind } from "./insights/detectors.js";
 export { findExperts } from "./insights/expertise.js";
 export type { ExpertiseEntry, ExpertiseView } from "./insights/expertise.js";
+export {
+  roleRank,
+  parseTokenEntries,
+  authConfigured,
+  resolvePrincipal,
+  ensureVisibilityCache,
+  minRoleForClass,
+  canSeeClass,
+  canSeeInferred,
+  maxConfiguredRole,
+  setVisibilityRule,
+  deleteVisibilityRule,
+  listVisibilityRules,
+  recordQueryAudit,
+  listQueryAudit,
+  resetAccess,
+  __setVisibilityRulesForTest,
+  __setTokensForTest,
+} from "./access.js";
+export type { Role, Principal, VisibilityRule, QueryAuditRecord } from "./access.js";
 export { recordSourceRun, listSourceHealth, resetSourceHealth } from "./source-health.js";
 export type { SourceRunInput, SourceHealthRecord } from "./source-health.js";
 export { learningStats, revertTrend, revertRateAlert } from "./learning-stats.js";
