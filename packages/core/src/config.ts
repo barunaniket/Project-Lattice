@@ -421,10 +421,10 @@ const base = {
  * call-site changes. Only keys vetted by the tunables registry (`runtime-config.ts`) are ever put
  * here; restart-required keys (ports, model endpoints, DB URLs) are never overlaid at runtime.
  */
-const runtimeOverrides: Record<string, number | string> = {};
+const runtimeOverrides: Record<string, number | string | boolean> = {};
 
 /** Merge live overrides (called at boot from the persisted :LatticeConfig node, and on each update). */
-export function applyRuntimeOverrides(patch: Record<string, number | string>): void {
+export function applyRuntimeOverrides(patch: Record<string, number | string | boolean>): void {
   for (const [k, v] of Object.entries(patch)) runtimeOverrides[k] = v;
 }
 
@@ -434,7 +434,7 @@ export function clearRuntimeOverride(key: string): void {
 }
 
 /** Snapshot of the currently-applied live overrides. */
-export function currentOverrides(): Record<string, number | string> {
+export function currentOverrides(): Record<string, number | string | boolean> {
   return { ...runtimeOverrides };
 }
 

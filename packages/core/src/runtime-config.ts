@@ -22,7 +22,7 @@ import { createLogger } from "./logger.js";
 const log = createLogger("runtime-config");
 
 export type ConfigTier = "live" | "restart" | "envOnly";
-export type ConfigType = "int" | "float" | "string" | "enum";
+export type ConfigType = "int" | "float" | "string" | "enum" | "bool";
 
 export interface Knob {
   key: string;
@@ -86,6 +86,32 @@ export const TUNABLES: readonly Knob[] = [
   { key: "embeddingProvider", group: "Models", label: "Embedding provider", type: "enum", tier: "restart", options: ["nvidia", "mistral", "ollama"], description: "Embedding provider. Applies on next restart." },
   { key: "qdrantUrl", group: "Stores", label: "Qdrant URL", type: "string", tier: "restart", description: "Vector store URL. Applies on next restart." },
 
+  // --- Entity linking (retrieval-based extraction reference list) ---
+  { key: "linkEnabled", group: "Entity linking", label: "Enabled", type: "bool", tier: "live", description: "Off = legacy unbounded all-entities reference list." },
+  { key: "linkFullListMax", group: "Entity linking", label: "Full-list max", type: "int", tier: "live", min: 10, max: 5_000, description: "At/below this many active entities, pass the FULL list (legacy behavior); above it, top-K only." },
+  { key: "linkTopK", group: "Entity linking", label: "Top-K candidates", type: "int", tier: "live", min: 5, max: 200, description: "Lexically-relevant candidates passed to extraction above the full-list threshold." },
+
+  // --- Dynamic salience (in-memory attention signal) ---
+  { key: "salienceHalflifeHours", group: "Salience", label: "Half-life (hours)", type: "float", tier: "live", min: 0.5, max: 168, description: "How fast an entity's attention decays." },
+  { key: "salienceSpikeThreshold", group: "Salience", label: "Spike threshold", type: "float", tier: "live", min: 0.05, max: 1, description: "Normalized salience jump that qualifies as a spike." },
+
+  // --- Operator alerting + org intelligence (D2) ---
+  { key: "revertAlertRate", group: "Alerting", label: "Revert-rate alert", type: "float", tier: "live", min: 0, max: 1, description: "Weekly heal revert rate at/above which /alerts warns (0 disables)." },
+  { key: "costAlertUsdPerDay", group: "Alerting", label: "Cost alert ($/day)", type: "float", tier: "live", min: 0, max: 100_000, description: "Projected LLM $/day above which /alerts warns (0 disables)." },
+  { key: "velocityMinChanges", group: "Org intelligence", label: "Velocity min changes", type: "int", tier: "live", min: 2, max: 100, description: "Fact churn count in the window that flags a high-velocity entity." },
+  { key: "siloMinDegree", group: "Org intelligence", label: "Silo min degree", type: "int", tier: "live", min: 2, max: 100, description: "Facts (all from one source class) above which an entity is a knowledge silo." },
+  { key: "infoFlowLagDays", group: "Org intelligence", label: "Info-flow lag (days)", type: "int", tier: "live", min: 1, max: 365, description: "Per-class freshness gap that flags a lagging source." },
+
+  // --- Tier-2 governance + event wake ---
+  { key: "constraintsEnabled", group: "Constraints", label: "Enabled", type: "bool", tier: "live", description: "Evaluate §2.5 declarative business-rule constraints." },
+  { key: "constraintIntervalMs", group: "Constraints", label: "Sweep interval", type: "int", tier: "live", min: 30_000, max: 24 * 3_600_000, description: "How often the constraint sweep runs (ms)." },
+  { key: "healWakeEnabled", group: "Cadence", label: "Heal event-wake", type: "bool", tier: "live", description: "Wake the heal loop ~1-2s after each commit (vs waiting the interval)." },
+  { key: "healWakeDebounceMs", group: "Cadence", label: "Heal wake debounce", type: "int", tier: "live", min: 0, max: 60_000, description: "Coalesce a burst of commits into one wake (ms)." },
+  { key: "commitmentIntervalMs", group: "Cadence", label: "Commitment/WAIT interval", type: "int", tier: "live", min: 10_000, max: 3_600_000, description: "How often overdue commitments flip due + WAIT runs resume (ms)." },
+
+  // --- Scale / payload bounds ---
+  { key: "graphViewMaxNodes", group: "Scale", label: "/graph node cap", type: "int", tier: "live", min: 50, max: 20_000, description: "Max nodes the /graph projection returns (freshest-first) + induced edges." },
+
   // --- Connection bootstrap (display only) ---
   { key: "boltUrl", group: "Stores", label: "Memgraph Bolt URL", type: "string", tier: "envOnly", description: "Set in .env — needed to reach the store that holds overrides." },
 ];
@@ -94,9 +120,9 @@ const BY_KEY = new Map(TUNABLES.map((k) => [k.key, k]));
 
 interface ConfigEntry extends Knob {
   /** Current effective value (what the daemon is using right now). */
-  value: number | string;
+  value: number | string | boolean;
   /** Desired value persisted in the :LatticeConfig node, if any. */
-  pending: number | string | null;
+  pending: number | string | boolean | null;
   /** True when a "restart" knob has a persisted value not yet in effect. */
   requiresRestart: boolean;
   /** True when a "live" override is currently applied. */
@@ -116,7 +142,7 @@ export interface UpdateResult {
 }
 
 /** Read the persisted desired-overrides map from the singleton node. */
-async function readStored(): Promise<Record<string, number | string>> {
+async function readStored(): Promise<Record<string, number | string | boolean>> {
   return withSession(async (session) => {
     const res = await session.run("MATCH (c:LatticeConfig {id:'singleton'}) RETURN c.overrides AS overrides");
     const raw = res.records[0]?.get("overrides");
@@ -131,7 +157,7 @@ async function readStored(): Promise<Record<string, number | string>> {
 }
 
 /** Persist the desired-overrides map onto the singleton node (merge already done by caller). */
-async function writeStored(map: Record<string, number | string>): Promise<void> {
+async function writeStored(map: Record<string, number | string | boolean>): Promise<void> {
   await withSession(async (session) => {
     await session.run(
       "MERGE (c:LatticeConfig {id:'singleton'}) SET c.overrides = $overrides, c.updatedAt = timestamp()",
@@ -146,14 +172,14 @@ async function writeStored(map: Record<string, number | string>): Promise<void> 
  * the daemon initializes stores/loops so restart-tier values are in place.
  */
 export async function loadRuntimeConfig(): Promise<void> {
-  let stored: Record<string, number | string>;
+  let stored: Record<string, number | string | boolean>;
   try {
     stored = await readStored();
   } catch (err) {
     log.warn("could not load runtime config; using env defaults", { err: (err as Error).message });
     return;
   }
-  const apply: Record<string, number | string> = {};
+  const apply: Record<string, number | string | boolean> = {};
   for (const [key, value] of Object.entries(stored)) {
     const knob = BY_KEY.get(key);
     if (!knob || knob.tier === "envOnly") continue;
@@ -164,7 +190,7 @@ export async function loadRuntimeConfig(): Promise<void> {
 }
 
 /** Validate + coerce one value against its knob. Returns the coerced value or an error message. */
-function coerce(knob: Knob, raw: unknown): { value?: number | string; error?: string } {
+function coerce(knob: Knob, raw: unknown): { value?: number | string | boolean; error?: string } {
   if (knob.type === "int" || knob.type === "float") {
     const n = typeof raw === "number" ? raw : Number(raw);
     if (!Number.isFinite(n)) return { error: "not a number" };
@@ -172,6 +198,14 @@ function coerce(knob: Knob, raw: unknown): { value?: number | string; error?: st
     if (knob.min !== undefined && v < knob.min) return { error: `below min ${knob.min}` };
     if (knob.max !== undefined && v > knob.max) return { error: `above max ${knob.max}` };
     return { value: v };
+  }
+  if (knob.type === "bool") {
+    // Coerce to a REAL boolean — a stored string "false" would be truthy and silently invert the flag.
+    if (typeof raw === "boolean") return { value: raw };
+    const s = String(raw).trim().toLowerCase();
+    if (["true", "1", "yes", "on"].includes(s)) return { value: true };
+    if (["false", "0", "no", "off"].includes(s)) return { value: false };
+    return { error: "must be true or false" };
   }
   const s = String(raw).trim();
   if (knob.type === "enum" && knob.options && !knob.options.includes(s)) {
@@ -183,10 +217,10 @@ function coerce(knob: Knob, raw: unknown): { value?: number | string; error?: st
 
 /** Build the full config state (current values + pending overrides) for the console. */
 export async function getConfigState(): Promise<ConfigState> {
-  const stored = await readStored().catch(() => ({}) as Record<string, number | string>);
+  const stored = await readStored().catch(() => ({}) as Record<string, number | string | boolean>);
   const live = currentOverrides();
   const entries: ConfigEntry[] = TUNABLES.map((knob) => {
-    const value = (config as Record<string, unknown>)[knob.key] as number | string;
+    const value = (config as Record<string, unknown>)[knob.key] as number | string | boolean;
     const pending = knob.key in stored ? stored[knob.key] : null;
     const requiresRestart = knob.tier === "restart" && pending !== null && pending !== value;
     return { ...knob, value, pending, requiresRestart, overridden: knob.key in live };
@@ -205,8 +239,8 @@ export async function updateConfig(patch: Record<string, unknown>): Promise<Upda
   const applied: string[] = [];
   const pendingRestart: string[] = [];
 
-  const stored = await readStored().catch(() => ({}) as Record<string, number | string>);
-  const liveApply: Record<string, number | string> = {};
+  const stored = await readStored().catch(() => ({}) as Record<string, number | string | boolean>);
+  const liveApply: Record<string, number | string | boolean> = {};
 
   for (const [key, raw] of Object.entries(patch)) {
     const knob = BY_KEY.get(key);
@@ -242,7 +276,7 @@ export async function updateConfig(patch: Record<string, unknown>): Promise<Upda
 export async function resetConfig(key: string): Promise<ConfigState> {
   const knob = BY_KEY.get(key);
   if (knob && knob.tier !== "envOnly") {
-    const stored = await readStored().catch(() => ({}) as Record<string, number | string>);
+    const stored = await readStored().catch(() => ({}) as Record<string, number | string | boolean>);
     if (key in stored) {
       delete stored[key];
       await writeStored(stored);
