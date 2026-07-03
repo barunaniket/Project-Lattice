@@ -2,6 +2,7 @@ import { GraphFragment } from "./extractor.js";
 import { withSession } from "./db.js";
 import { embedBatch } from "./llm.js";
 import { emitGraphMutation } from "./events.js";
+import { recordMentions } from "./salience.js";
 import { openai } from "./extractor.js";
 import { config } from "./config.js";
 import { Provenance } from "./provenance.js";
@@ -282,6 +283,9 @@ export async function reconcileAndCommitGraph(
     touched.add(e.target);
   }
   await markNodesDirty([...touched]);
+
+  // Salience: this commit is a mention event for every touched entity (in-memory, never throws).
+  recordMentions([...touched]);
 
   // §2.4 event-driven lite: tell listeners a commit landed (the daemon wakes the heal loop). AFTER
   // the dirty marking above, so a woken cycle always sees this commit's dirty set. Emit never throws.

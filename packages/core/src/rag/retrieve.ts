@@ -8,6 +8,7 @@
 
 import { search, SearchHit } from "./vectorstore.js";
 import { withSession } from "../db.js";
+import { recordQueryHits } from "../salience.js";
 import { computeConfidence, computeConfidenceBreakdown } from "../confidence.js";
 import { config } from "../config.js";
 import { createLogger } from "../logger.js";
@@ -175,6 +176,7 @@ export async function retrieve(
   const hits: SearchHit[] = await search(question, k);
 
   const entityIds = [...new Set(hits.flatMap((h) => h.entityIds))];
+  recordQueryHits(entityIds); // salience: retrieval attention (in-memory, never throws)
   let context = { entities: [] as ContextEntity[], relationships: [] as ContextEdge[] };
   try {
     if (entityIds.length > 0) {

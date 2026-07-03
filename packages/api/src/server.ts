@@ -93,6 +93,8 @@ import {
   resolveCommitment,
   type CommitmentStatus,
   findExperts,
+  topSalient,
+  salienceSpikes,
   laneStats,
   laneIntervals,
   laneAlerts,
@@ -599,6 +601,19 @@ export function startApiServer(scheduler: Scheduler): http.Server {
       findExperts(entity, k)
         .then((view) => sendJson(res, view.entity === null ? 404 : 200, view))
         .catch((err) => sendJson(res, 500, { error: "expertise failed", message: (err as Error).message }));
+      return;
+    }
+
+    // Dynamic salience — "what is the company focused on right now" (in-memory attention signal).
+    //   GET /salience[?n=50]     -> top-n salient entities (normalized 0..1)
+    //   GET /salience/spikes     -> entities whose salience jumped in the last window
+    if (url.pathname === "/salience") {
+      const n = Math.max(1, Math.min(200, Number(url.searchParams.get("n") ?? 50) || 50));
+      sendJson(res, 200, { entities: topSalient(n) });
+      return;
+    }
+    if (url.pathname === "/salience/spikes") {
+      sendJson(res, 200, { spikes: salienceSpikes() });
       return;
     }
 

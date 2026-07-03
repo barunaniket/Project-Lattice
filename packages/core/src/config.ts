@@ -141,6 +141,12 @@ const base = {
   linkFullListMax: envInt("LATTICE_LINK_FULL_LIST_MAX", 300),
   linkTopK: envInt("LATTICE_LINK_TOP_K", 40),
   linkDirectoryTtlMs: envInt("LATTICE_LINK_TTL_MS", 5 * 60_000),
+  // Dynamic salience (in-memory attention signal; ephemeral, NEVER an input to mutation decisions).
+  salienceHalflifeHours: envFloat("LATTICE_SALIENCE_HALFLIFE_HOURS", 6),
+  salienceMentionWeight: envFloat("LATTICE_SALIENCE_MENTION_WEIGHT", 0.6),
+  salienceQueryWeight: envFloat("LATTICE_SALIENCE_QUERY_WEIGHT", 0.4),
+  salienceMaxTracked: envInt("LATTICE_SALIENCE_MAX_TRACKED", 5000),
+  salienceSpikeThreshold: envFloat("LATTICE_SALIENCE_SPIKE_THRESHOLD", 0.3),
   // Skills layer (MVP): low-cadence mining of recurring decision-rules (procedures) from messages.
   skillsMiningIntervalMs: envInt("LATTICE_SKILLS_MINING_INTERVAL_MS", 60 * 60_000),
   skillsMiningSampleSize: envInt("LATTICE_SKILLS_MINING_SAMPLE_SIZE", 30),

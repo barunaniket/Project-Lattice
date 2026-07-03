@@ -23,6 +23,15 @@ export { Scheduler } from "./scheduler.js";
 export type { Heartbeat } from "./scheduler.js";
 export { onGraphMutation, emitGraphMutation, resetGraphMutationListeners } from "./events.js";
 export type { GraphMutationListener } from "./events.js";
+export {
+  recordMentions,
+  recordQueryHits,
+  topSalient,
+  salienceOf,
+  salienceSpikes,
+  resetSalience,
+} from "./salience.js";
+export type { SalienceView } from "./salience.js";
 export { startDaemon } from "./daemon.js";
 export { provenanceFor, bestProvenance } from "./provenance.js";
 export type { Provenance, SourceClass } from "./provenance.js";
