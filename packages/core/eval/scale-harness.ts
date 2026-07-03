@@ -25,6 +25,7 @@ import "dotenv/config";
 import { performance } from "node:perf_hooks";
 import { withSession, initSchema, closeDriver } from "../src/db.js";
 import { buildCandidates, type NodeRow } from "../src/healers/dedup.js";
+import { unpackEmbedding } from "../src/embedding-codec.js";
 import { runAllHealers, healTimings } from "../src/healers/index.js";
 import { config } from "../src/config.js";
 import { makeNodeRows, seedGraph } from "./synthetic.js";
@@ -98,7 +99,7 @@ async function dbScanBench(n: number, dim: number): Promise<void> {
   const loadMs = performance.now() - t0;
   const nodes: NodeRow[] = recs.map((x) => ({
     id: x.get("id"), type: x.get("type"), label: x.get("label"),
-    embedding: (x.get("embedding") as number[]) ?? null, createdAt: Number(x.get("createdAt") ?? 0),
+    embedding: unpackEmbedding(x.get("embedding")), createdAt: Number(x.get("createdAt") ?? 0),
   }));
   const t1 = performance.now();
   const cands = buildCandidates(nodes, null);

@@ -18,6 +18,7 @@ import { createHash } from "node:crypto";
 import { withSession } from "../db.js";
 import { graphMutationLock } from "../lock.js";
 import { embed, cosineSimilarity, judgeDuplicate, type JudgeVerdict } from "../llm.js";
+import { packEmbedding } from "../embedding-codec.js";
 import { config } from "../config.js";
 import { recordHeal, DedupBefore, EdgeSnapshot } from "../heal-audit.js";
 import { recordAlias } from "../alias.js";
@@ -148,7 +149,7 @@ async function backfillEmbeddings(nodes: NodeRow[], budget: number): Promise<num
         withSession((s) =>
           s.run(`MATCH (x:LatticeNode { id: $id }) SET x.embedding = $vec, x.embedding_label = $label`, {
             id: n.id,
-            vec,
+            vec: packEmbedding(vec), // stored packed (base64 Float32)
             label: n.label,
           })
         )

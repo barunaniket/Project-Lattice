@@ -24,6 +24,7 @@
 
 import { withSession } from "../db.js";
 import { config } from "../config.js";
+import { unpackEmbedding } from "../embedding-codec.js";
 import { createLogger } from "../logger.js";
 import { prep } from "./dedup-prep.js";
 import { upsertIndex, removeIndex, clearIndex, reconcileIndex, indexSize } from "./dedup-index.js";
@@ -41,7 +42,7 @@ function rowOf(r: Rec): NodeRow {
     id: r.get("id") as string,
     type: r.get("type") as string,
     label: r.get("label") as string,
-    embedding: (r.get("embedding") as number[] | null) ?? null,
+    embedding: unpackEmbedding(r.get("embedding")),
     createdAt: Number(r.get("createdAt") ?? 0),
   };
 }

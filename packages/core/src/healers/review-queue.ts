@@ -13,6 +13,7 @@
 import { randomUUID } from "node:crypto";
 import { withSession } from "../db.js";
 import { graphMutationLock } from "../lock.js";
+import { unpackEmbedding } from "../embedding-codec.js";
 import { mergeNodes, chooseSurvivor, type NodeRow } from "./dedup.js";
 import { recordAlias } from "../alias.js";
 import { createLogger } from "../logger.js";
@@ -103,7 +104,7 @@ async function loadNodeRow(id: string): Promise<NodeRow | null> {
       id: x.get("id"),
       type: x.get("type"),
       label: x.get("label"),
-      embedding: (x.get("embedding") as number[] | null) ?? null,
+      embedding: unpackEmbedding(x.get("embedding")),
       createdAt: Number(x.get("createdAt") ?? 0),
     };
   });
