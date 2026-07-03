@@ -199,6 +199,7 @@ export {
   advanceRun,
   abortRun,
   getRunView,
+  resumeDueRuns,
   ExecutorError,
 } from "./skills/executor.js";
 export type { RunView, ExecutorErrorCode } from "./skills/executor.js";

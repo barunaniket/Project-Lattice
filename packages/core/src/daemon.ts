@@ -28,6 +28,7 @@ import { ensureCardinalityCache } from "./cardinality.js";
 import { ensureConstraintSeeds, runConstraintSweep } from "./healers/constraints.js";
 import { ensureOntologyCache } from "./ontology.js";
 import { runCommitmentSweep } from "./commitments.js";
+import { resumeDueRuns } from "./skills/executor.js";
 import { onGraphMutation } from "./events.js";
 import { runCausalAnalysis } from "./healers/causal.js";
 import { config } from "./config.js";
@@ -87,7 +88,12 @@ export async function startDaemon(): Promise<Scheduler> {
   // Formal integrity constraints (§2.5): declarative business rules, report-only (no LLM, no mutation).
   scheduler.startLoop("constraints", () => config.constraintIntervalMs, async () => ({ items: await runConstraintSweep() }));
   // Commitments (agent-memory step 4): flip overdue follow-ups to 'due' so a human sees them.
-  scheduler.startLoop("commitments", () => config.commitmentIntervalMs, async () => ({ items: await runCommitmentSweep() }));
+  // The same minutely tick also resumes procedure runs parked on a WAIT step (D3 v3 timed waits).
+  scheduler.startLoop(
+    "commitments",
+    () => config.commitmentIntervalMs,
+    async () => ({ items: (await runCommitmentSweep()) + (await resumeDueRuns()) })
+  );
 
   // §2.4 event-driven lite: every graph commit (reconcileAndCommitGraph) wakes the heal loop —
   // debounced + coalescing, non-overlap preserved — so healing reacts in ~1-2s instead of waiting

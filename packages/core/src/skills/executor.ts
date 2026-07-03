@@ -33,9 +33,11 @@ import {
   createRun,
   saveRun,
   getRun,
+  listDueWaitingRuns,
   type RunRecord,
 } from "./execution-store.js";
 import { dispatchAction } from "./outbound.js";
+import { parseDueAt } from "../commitments.js";
 
 const log = createLogger("skills:executor");
 
@@ -71,6 +73,7 @@ function varsView(run: RunRecord): Record<string, string> {
  */
 async function driveFrom(run: RunRecord, steps: StructuredStep[], startIndex: number): Promise<void> {
   run.status = "running";
+  run.wakeAt = null; // only a parked WAIT step sets this
   for (let i = startIndex; i < steps.length; i++) {
     run.currentStep = i;
     const step = steps[i];
@@ -117,6 +120,35 @@ async function driveFrom(run: RunRecord, steps: StructuredStep[], startIndex: nu
       run.history.push({ order: step.order, mode: step.mode, status: "verified", detail: rendered, at: Date.now() });
       continue;
     }
+    if (step.mode === "WAIT") {
+      // Multi-day timed wait (D3 v3): park the run durably with a wake time — the WAIT sweep resumes
+      // it when due, a restart can't lose it (wake_at is persisted), and a human can advance to cut
+      // it short. Fail-safe: an unparseable/absent duration defers to a human instead of guessing.
+      const due = parseDueAt(step.wait ?? "");
+      if (due === null) {
+        run.status = "awaiting_human";
+        run.history.push({
+          order: step.order,
+          mode: step.mode,
+          status: "deferred",
+          detail: `invalid WAIT duration "${step.wait ?? ""}" (use '+3d'/'+2h'/'+30m' or a future ISO datetime)`,
+          at: Date.now(),
+        });
+        await saveRun(run);
+        return;
+      }
+      run.status = "waiting";
+      run.wakeAt = due;
+      run.history.push({
+        order: step.order,
+        mode: step.mode,
+        status: "waiting",
+        detail: `${rendered} (until ${new Date(due).toISOString()})`,
+        at: Date.now(),
+      });
+      await saveRun(run);
+      return;
+    }
     if (step.mode === "HUMAN_ACT") {
       run.status = "awaiting_human";
       run.history.push({ order: step.order, mode: step.mode, status: "awaiting", detail: rendered, at: Date.now() });
@@ -157,6 +189,10 @@ function view(run: RunRecord, steps?: StructuredStep[]): RunView {
   let message = "";
   if (done) {
     message = `Run ${run.status}.`;
+  } else if (run.status === "waiting") {
+    const until = run.wakeAt ? new Date(run.wakeAt).toISOString() : "unknown";
+    prompt = `Waiting until ${until}. Advance to cut the wait short.`;
+    message = `Run is waiting (resumes automatically at ${until}).`;
   } else if (awaiting) {
     const last = run.history[run.history.length - 1];
     switch (last?.status) {
@@ -232,6 +268,18 @@ export async function advanceRun(runId: string, input?: string): Promise<RunView
   if (!run) throw new ExecutorError("not_found", `no run "${runId}"`);
   const steps = await loadSteps(run.procedureName);
   if (TERMINAL.has(run.status)) return view(run, steps);
+  if (run.status === "waiting") {
+    // A human may always cut a WAIT short — the wait is a default pace, not a lock.
+    run.history.push({
+      order: steps[run.currentStep]?.order ?? run.currentStep,
+      mode: "WAIT",
+      status: "woke",
+      detail: input ? `wait cut short by human: ${input}` : "wait cut short by human",
+      at: Date.now(),
+    });
+    await driveFrom(run, steps, run.currentStep + 1);
+    return view(run, steps);
+  }
   if (run.status !== "awaiting_human") {
     throw new ExecutorError("bad_state", `run "${runId}" is ${run.status}, cannot advance`);
   }
@@ -303,6 +351,37 @@ export async function advanceRun(runId: string, input?: string): Promise<RunView
       await driveFrom(run, steps, i);
   }
   return view(run, steps);
+}
+
+/**
+ * WAIT sweep (daemon loop entry): resume 'waiting' runs whose wake time has passed. Each resumes from
+ * the step AFTER its WAIT and drives until the next pause — exactly as if a human had advanced it.
+ * Fail-safe per run: one broken run never blocks the others. Returns how many woke.
+ */
+export async function resumeDueRuns(now = Date.now()): Promise<number> {
+  const due = await listDueWaitingRuns(now);
+  let woke = 0;
+  for (const run of due) {
+    try {
+      const steps = await loadSteps(run.procedureName);
+      run.history.push({
+        order: steps[run.currentStep]?.order ?? run.currentStep,
+        mode: "WAIT",
+        status: "woke",
+        detail: "wait elapsed",
+        at: now,
+      });
+      await driveFrom(run, steps, run.currentStep + 1);
+      woke++;
+      log.info("waiting run resumed", { id: run.id, procedure: run.procedureName });
+    } catch (err) {
+      log.warn("waiting run failed to resume; left waiting for the next sweep", {
+        id: run.id,
+        err: (err as Error).message,
+      });
+    }
+  }
+  return woke;
 }
 
 /** Abort a run (terminal). No-op if already finished. */

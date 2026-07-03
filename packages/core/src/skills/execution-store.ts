@@ -17,7 +17,7 @@ import { createLogger } from "../logger.js";
 
 const log = createLogger("skills:execution-store");
 
-export type RunStatus = "running" | "awaiting_human" | "completed" | "failed" | "aborted";
+export type RunStatus = "running" | "awaiting_human" | "waiting" | "completed" | "failed" | "aborted";
 
 /** One entry in a run's audit trail — what happened at each step. */
 export interface RunHistoryEntry {
@@ -33,7 +33,9 @@ export interface RunHistoryEntry {
     | "staged"
     | "sent"
     | "send_failed"
-    | "recovered";
+    | "recovered"
+    | "waiting"
+    | "woke";
   detail: string;
   at: number;
 }
@@ -70,6 +72,8 @@ export interface RunRecord {
   startedAt: number;
   updatedAt: number;
   finishedAt: number | null;
+  /** WAIT mode: epoch ms when a 'waiting' run comes due (durable — restarts don't lose the timer). */
+  wakeAt: number | null;
 }
 
 function parse<T>(raw: unknown, fallback: T): T {
@@ -91,6 +95,7 @@ function rowToRun(p: Record<string, unknown>): RunRecord {
     startedAt: Number(p.started_at ?? 0),
     updatedAt: Number(p.updated_at ?? 0),
     finishedAt: p.finished_at != null ? Number(p.finished_at) : null,
+    wakeAt: p.wake_at != null ? Number(p.wake_at) : null,
   };
 }
 
@@ -114,6 +119,7 @@ export async function createRun(
     startedAt: now,
     updatedAt: now,
     finishedAt: null,
+    wakeAt: null,
   };
   await withSession((s) =>
     s.run(
@@ -121,7 +127,8 @@ export async function createRun(
        CREATE (pr)-[:HAS_RUN]->(e:ProcedureExecution {
          id: $id, procedure_name: $name, status: 'running', current_step: 0,
          vars_json: '{}', context_json: $contextJson, history_json: '[]', staged_json: '[]',
-         triggered_by: $triggeredBy, started_at: $now, updated_at: $now, finished_at: null
+         triggered_by: $triggeredBy, started_at: $now, updated_at: $now, finished_at: null,
+         wake_at: null
        })`,
       { id: run.id, name: procedureName, contextJson: JSON.stringify(context), triggeredBy: run.triggeredBy, now }
     )
@@ -141,7 +148,7 @@ export async function saveRun(run: RunRecord): Promise<void> {
       `MATCH (e:ProcedureExecution { id: $id })
        SET e.status = $status, e.current_step = $currentStep,
            e.vars_json = $varsJson, e.history_json = $historyJson, e.staged_json = $stagedJson,
-           e.updated_at = $updatedAt, e.finished_at = $finishedAt`,
+           e.updated_at = $updatedAt, e.finished_at = $finishedAt, e.wake_at = $wakeAt`,
       {
         id: run.id,
         status: run.status,
@@ -151,6 +158,7 @@ export async function saveRun(run: RunRecord): Promise<void> {
         stagedJson: JSON.stringify(run.staged),
         updatedAt: run.updatedAt,
         finishedAt: run.finishedAt,
+        wakeAt: run.wakeAt,
       }
     )
   );
@@ -203,11 +211,24 @@ export async function recoverProcedureRuns(): Promise<number> {
   });
 }
 
+/** 'waiting' runs whose wake_at has passed — the WAIT sweep resumes these. */
+export async function listDueWaitingRuns(now = Date.now()): Promise<RunRecord[]> {
+  return withSession(async (s) => {
+    const r = await s.run(
+      `MATCH (e:ProcedureExecution { status: 'waiting' })
+       WHERE e.wake_at IS NOT NULL AND e.wake_at <= $now
+       RETURN e ORDER BY e.wake_at ASC LIMIT 20`,
+      { now }
+    );
+    return r.records.map((x) => rowToRun(x.get("e").properties));
+  });
+}
+
 /** Run counts by status — surfaced at /metrics. */
 export async function procedureRunCounts(): Promise<Record<RunStatus, number>> {
   return withSession(async (s) => {
     const r = await s.run(`MATCH (e:ProcedureExecution) RETURN e.status AS status, count(e) AS n`);
-    const counts: Record<RunStatus, number> = { running: 0, awaiting_human: 0, completed: 0, failed: 0, aborted: 0 };
+    const counts: Record<RunStatus, number> = { running: 0, awaiting_human: 0, waiting: 0, completed: 0, failed: 0, aborted: 0 };
     for (const rec of r.records) {
       const st = rec.get("status") as RunStatus;
       if (st in counts) counts[st] = Number(rec.get("n") ?? 0);
