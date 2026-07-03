@@ -1,0 +1,72 @@
+name: CI
+
+# The regression net for a codebase that will change for months. Two jobs:
+#   check       — fast, no services: typecheck + the unit/pure suite.
+#   integration — the DB-gated suite (LATTICE_RUN_DB_TESTS=1) against a real Memgraph service
+#                 container. No LLM keys needed: the judge/embedding lanes point at dead endpoints so
+#                 the healers fail SAFE (that path is exactly what several integration tests assert),
+#                 and no test makes a paid API call.
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+
+# A newer push to the same branch cancels the older in-flight run.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: Typecheck + unit tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      # package-lock.json is intentionally gitignored, so install (not ci) and skip the audit/fund noise.
+      - run: npm install --no-audit --no-fund
+      - name: Typecheck
+        run: npx tsc --noEmit
+      - name: Unit tests
+        run: npm test
+
+  integration:
+    name: DB-gated integration tests
+    runs-on: ubuntu-latest
+    services:
+      memgraph:
+        # Default storage mode is IN_MEMORY_TRANSACTIONAL — exactly what the tests need. No creds.
+        image: memgraph/memgraph-mage:latest
+        ports:
+          - 7687:7687
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      # package-lock.json is intentionally gitignored, so install (not ci) and skip the audit/fund noise.
+      - run: npm install --no-audit --no-fund
+      - name: Wait for Memgraph Bolt
+        run: |
+          for i in $(seq 1 30); do
+            if (echo > /dev/tcp/127.0.0.1/7687) >/dev/null 2>&1; then
+              echo "Memgraph Bolt is up"; exit 0
+            fi
+            echo "waiting for Memgraph ($i)…"; sleep 2
+          done
+          echo "Memgraph did not become reachable"; exit 1
+      - name: Integration tests (heal passes mutate a throwaway graph)
+        env:
+          LATTICE_RUN_DB_TESTS: '1'
+          LATTICE_BOLT_URL: bolt://localhost:7687
+          # Dead endpoints → judge/embedding lanes fail fast → healers fail safe. No API cost.
+          LATTICE_JUDGE_BASE_URL: http://127.0.0.1:9/v1
+          LATTICE_EMBEDDING_PROVIDER: ollama
+          LATTICE_LLM_MAX_RETRIES: '0'
+          LATTICE_LLM_TIMEOUT_MS: '2000'
+          # Disable the /graph view cache so back-to-back graph-view assertions don't see a stale slice.
+          LATTICE_GRAPH_CACHE_TTL_MS: '0'
+        run: npm test
