@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach } from "vitest";
 import { buildCandidates, type NodeRow } from "../src/healers/dedup.js";
 import { prep } from "../src/healers/dedup-prep.js";
-import { upsertIndex, clearIndex, probeIncrementalCandidates } from "../src/healers/dedup-index.js";
+import { upsertIndex, clearIndex, reconcileIndex, indexSize, probeIncrementalCandidates } from "../src/healers/dedup-index.js";
 
 // Recall guardrail for the OPT-IN incremental blocking index (Fix 1b). The index must propose the SAME
 // high-cosine + structural pairs the exact/full path does, but by PROBING a changed node's buckets
@@ -100,5 +100,45 @@ describe("dedup incremental blocking index (Fix 1b, opt-in)", () => {
 
     const probed = probeIncrementalCandidates(new Set(["acr"]));
     expect(probed.some((c) => pkey(c.a.id, c.b.id) === pkey("acr", "full"))).toBe(true);
+  });
+
+  it("reconcileIndex (re-warm) adds new nodes and drops vanished ones — no full rebuild", () => {
+    const dim = 32;
+    const r = rng(0xd1ff);
+    const base = unit(r, dim);
+    const a: NodeRow = { id: "a", type: "System", label: "aaa", embedding: base, createdAt: 1 };
+    const b: NodeRow = { id: "b", type: "System", label: "bbb", embedding: perturb(r, base, 0.02), createdAt: 2 };
+    const gone: NodeRow = { id: "gone", type: "System", label: "ggg", embedding: unit(r, dim), createdAt: 3 };
+    clearIndex();
+    for (const n of [a, b, gone]) upsertIndex(prep(n));
+    expect(indexSize()).toBe(3);
+
+    // Re-warm sees: a/b unchanged, `gone` removed, a new near-twin pair c/ctwin added.
+    const cbase = unit(r, dim);
+    const c: NodeRow = { id: "c", type: "System", label: "ccc", embedding: cbase, createdAt: 4 };
+    const ctwin: NodeRow = { id: "ctwin", type: "System", label: "ddd", embedding: perturb(r, cbase, 0.02), createdAt: 5 };
+    reconcileIndex([a, b, c, ctwin]);
+
+    expect(indexSize()).toBe(4); // gone dropped, c + ctwin added
+    expect(probeIncrementalCandidates(new Set(["a"])).some((x) => pkey(x.a.id, x.b.id) === pkey("a", "b"))).toBe(true);
+    expect(probeIncrementalCandidates(new Set(["c"])).some((x) => pkey(x.a.id, x.b.id) === pkey("c", "ctwin"))).toBe(true);
+    expect(probeIncrementalCandidates(new Set(["gone"]))).toHaveLength(0); // dropped from the index
+  });
+
+  it("reconcileIndex re-signs a node whose label changed (lexical buckets update)", () => {
+    const dim = 16;
+    const r = rng(0xab1e);
+    // Distinct embeddings (won't link by cosine). z is a multi-word name.
+    const a: NodeRow = { id: "a", type: "System", label: "Plain Name", embedding: unit(r, dim), createdAt: 1 };
+    const z: NodeRow = { id: "z", type: "System", label: "Customer Identity Service", embedding: unit(r, dim), createdAt: 2 };
+    clearIndex();
+    upsertIndex(prep(a));
+    upsertIndex(prep(z));
+    expect(probeIncrementalCandidates(new Set(["a"])).some((x) => pkey(x.a.id, x.b.id) === pkey("a", "z"))).toBe(false);
+
+    // a's label changes to "CIS" — the acronym of z. The re-warm reconcile must re-sign a so the
+    // acronym lexical bucket now links them.
+    reconcileIndex([{ ...a, label: "CIS" }, z]);
+    expect(probeIncrementalCandidates(new Set(["a"])).some((x) => pkey(x.a.id, x.b.id) === pkey("a", "z"))).toBe(true);
   });
 });

@@ -25,8 +25,8 @@
 import { cosineSimilarity } from "../llm.js";
 import { config } from "../config.js";
 import { lshKeys } from "./dedup-ann.js";
-import { nearDupTokens, numeronymMatch, type Prepped } from "./dedup-prep.js";
-import type { Candidate } from "./dedup.js";
+import { prep, nearDupTokens, numeronymMatch, type Prepped } from "./dedup-prep.js";
+import type { Candidate, NodeRow } from "./dedup.js";
 
 interface Entry {
   p: Prepped;
@@ -88,7 +88,7 @@ export function removeIndex(id: string): void {
   byId.delete(id);
 }
 
-/** Reset the whole index (cache warm / re-warm rebuilds it). */
+/** Reset the whole index (used on a hard cache reset, e.g. graph wipe). */
 export function clearIndex(): void {
   byId = new Map();
   acrMap = new Map();
@@ -104,6 +104,29 @@ export function clearIndex(): void {
 export function reindexNode(p: Prepped): void {
   if (!config.dedupAnnEnabled) return;
   upsertIndex(p);
+}
+
+/**
+ * Diff-based reconcile against the full active set — called on the cache's periodic re-warm. Only
+ * (re)signs nodes that are NEW or whose label changed, and drops nodes no longer present. This replaces
+ * a clear + re-sign-ALL, which at 100k is a ~50s / +2.5GB spike on EVERY re-warm (measured). For a
+ * settled graph this is nearly free, so the recurring re-warm stops scaling with N — only the one-time
+ * cold bootstrap (empty index) pays the full sign. Labels match ⇒ deterministic forms + LSH signature
+ * match ⇒ safe to skip (embeddings are derived from labels, so an unchanged label means an unchanged
+ * vector). The index stays a self-correcting mirror of the active set without the rebuild cost.
+ */
+export function reconcileIndex(rows: NodeRow[]): void {
+  const fresh = new Set<string>();
+  for (const n of rows) {
+    fresh.add(n.id);
+    if (!n.embedding) {
+      removeIndex(n.id); // active but unembeddable — can't be a cosine candidate
+      continue;
+    }
+    const e = byId.get(n.id);
+    if (!e || e.p.node.label !== n.label) upsertIndex(prep(n)); // new or label-changed → (re)sign
+  }
+  for (const id of [...byId.keys()]) if (!fresh.has(id)) removeIndex(id); // vanished → drop
 }
 
 export function indexSize(): number {
