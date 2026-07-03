@@ -97,6 +97,8 @@ import {
   salienceSpikes,
   laneCosts,
   revertRateAlert,
+  recordSourceRun,
+  listSourceHealth,
   laneStats,
   laneIntervals,
   laneAlerts,
@@ -430,6 +432,13 @@ export function startApiServer(scheduler: Scheduler): http.Server {
       sendJson(res, 200, { connectors: [{ id: "slack", lastImport }] });
       return;
     }
+    // Source health (T5): durable per-source import status — is each source still syncing?
+    if (url.pathname === "/sources") {
+      listSourceHealth()
+        .then((sources) => sendJson(res, 200, { sources }))
+        .catch((err) => sendJson(res, 500, { error: "sources read failed", message: (err as Error).message }));
+      return;
+    }
     if (url.pathname === "/connectors/slack/import") {
       const path = url.searchParams.get("path") ?? "";
       if (!path) {
@@ -439,11 +448,21 @@ export function startApiServer(scheduler: Scheduler): http.Server {
       const channels = url.searchParams.get("channels")?.split(",").map((c) => c.trim()).filter(Boolean);
       const sinceDate = url.searchParams.get("since") ?? undefined;
       importSlackExport(path, { channels, sinceDate })
-        .then((r) => {
+        .then(async (r) => {
           lastImport = r;
+          await recordSourceRun({
+            source: "slack",
+            ok: r.errors === 0,
+            docs: r.docs,
+            errors: r.errors,
+            detail: `${r.channels} channels, ${r.messages} messages, ${r.docs} docs`,
+          });
           sendJson(res, 200, r);
         })
-        .catch((err) => sendJson(res, 500, { error: "slack import failed", message: (err as Error).message }));
+        .catch(async (err) => {
+          await recordSourceRun({ source: "slack", ok: false, detail: (err as Error).message });
+          sendJson(res, 500, { error: "slack import failed", message: (err as Error).message });
+        });
       return;
     }
 

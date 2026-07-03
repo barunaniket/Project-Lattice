@@ -76,6 +76,8 @@ export async function initSchema(): Promise<void> {
       "CREATE INDEX ON :OntologyType(status)",
       // Commitments (agent-memory step 4): the sweep scans pending-by-due-time every minute.
       "CREATE INDEX ON :Commitment(status)",
+      // Source health (T5): one record per source, MERGEd by id on every import run.
+      "CREATE INDEX ON :SourceHealth(source)",
     ];
     for (const stmt of statements) {
       try {

@@ -126,6 +126,8 @@ export { detectSituations, detectStaleFacts, detectChangeVelocity } from "./insi
 export type { Situation, SituationKind } from "./insights/detectors.js";
 export { findExperts } from "./insights/expertise.js";
 export type { ExpertiseEntry, ExpertiseView } from "./insights/expertise.js";
+export { recordSourceRun, listSourceHealth, resetSourceHealth } from "./source-health.js";
+export type { SourceRunInput, SourceHealthRecord } from "./source-health.js";
 export { learningStats, revertTrend, revertRateAlert } from "./learning-stats.js";
 export type { LearningStats, RevertTrend, QualityAlert } from "./learning-stats.js";
 export {
