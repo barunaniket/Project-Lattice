@@ -49,6 +49,38 @@ export function revertTrend(last7d: number | null, prior7d: number | null): Reve
   return "flat";
 }
 
+export interface QualityAlert {
+  kind: "revert_rate";
+  severity: "warning" | "critical";
+  message: string;
+  last7d: number;
+  prior7d: number | null;
+}
+
+/**
+ * Heal-quality alert (T5 alerting): fire when this week's revert rate crosses `threshold` — the
+ * "humans keep correcting the healers" signal. Critical when it's ALSO worsening week-over-week.
+ * Pure — unit-tested; the /alerts route feeds it from learningStats().
+ */
+export function revertRateAlert(
+  last7d: number | null,
+  prior7d: number | null,
+  threshold: number
+): QualityAlert | null {
+  if (last7d === null || threshold <= 0 || last7d < threshold) return null;
+  const trend = revertTrend(last7d, prior7d);
+  return {
+    kind: "revert_rate",
+    severity: trend === "worsening" ? "critical" : "warning",
+    message:
+      `Heal revert rate is ${(last7d * 100).toFixed(1)}% this week (threshold ${(threshold * 100).toFixed(0)}%` +
+      (trend === "worsening" ? ", and WORSENING week-over-week" : "") +
+      ") — humans are correcting the healers often enough to review judge quality.",
+    last7d,
+    prior7d,
+  };
+}
+
 /** One read-only snapshot of every learning loop's output. Any store failing yields zeros, not a throw. */
 export async function learningStats(): Promise<LearningStats> {
   const now = Date.now();

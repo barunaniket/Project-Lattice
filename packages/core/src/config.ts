@@ -141,6 +141,17 @@ const base = {
   linkFullListMax: envInt("LATTICE_LINK_FULL_LIST_MAX", 300),
   linkTopK: envInt("LATTICE_LINK_TOP_K", 40),
   linkDirectoryTtlMs: envInt("LATTICE_LINK_TTL_MS", 5 * 60_000),
+  // Dynamic salience (in-memory attention signal; ephemeral, NEVER an input to mutation decisions).
+  salienceHalflifeHours: envFloat("LATTICE_SALIENCE_HALFLIFE_HOURS", 6),
+  salienceMentionWeight: envFloat("LATTICE_SALIENCE_MENTION_WEIGHT", 0.6),
+  salienceQueryWeight: envFloat("LATTICE_SALIENCE_QUERY_WEIGHT", 0.4),
+  salienceMaxTracked: envInt("LATTICE_SALIENCE_MAX_TRACKED", 5000),
+  salienceSpikeThreshold: envFloat("LATTICE_SALIENCE_SPIKE_THRESHOLD", 0.3),
+  // T5 alerting: revert-rate alert fires at/above this weekly rate (0 disables); cost alert fires
+  // when the projected $/day exceeds this (0 disables). Per-lane $ rates live in llm-telemetry
+  // (LATTICE_COST_PER_MTOK_EXTRACTION / _JUDGE / _EMBEDDING, default 0 = free/local).
+  revertAlertRate: envFloat("LATTICE_REVERT_ALERT_RATE", 0.1),
+  costAlertUsdPerDay: envFloat("LATTICE_COST_ALERT_USD_PER_DAY", 0),
   // Skills layer (MVP): low-cadence mining of recurring decision-rules (procedures) from messages.
   skillsMiningIntervalMs: envInt("LATTICE_SKILLS_MINING_INTERVAL_MS", 60 * 60_000),
   skillsMiningSampleSize: envInt("LATTICE_SKILLS_MINING_SAMPLE_SIZE", 30),
@@ -354,6 +365,10 @@ const base = {
   // the window ("the payment flow changed 4x in 30 days"). Purely structural over bitemporal edges.
   velocityWindowDays: envInt("LATTICE_VELOCITY_WINDOW_DAYS", 30),
   velocityMinChanges: envInt("LATTICE_VELOCITY_MIN_CHANGES", 4),
+  // D2 knowledge silo: an entity with >= this many facts, all from ONE source class, is silo'd.
+  siloMinDegree: envInt("LATTICE_SILO_MIN_DEGREE", 4),
+  // D2 info-flow lag: flag when one source class's newest fact trails another's by >= this many days.
+  infoFlowLagDays: envInt("LATTICE_INFOFLOW_LAG_DAYS", 21),
   // D6 knowledge-gap reports: the loop ticks daily; a new report is generated when the newest one is
   // older than reportPeriodDays (weekly digest by default).
   reportIntervalMs: envInt("LATTICE_REPORT_INTERVAL_MS", 24 * 60 * 60_000),

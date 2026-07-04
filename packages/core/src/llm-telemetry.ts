@@ -24,11 +24,15 @@ interface LaneAcc {
   lastCallAt: number;
   lastOkAt: number; // last SUCCESSFUL call — a stale value while the lane keeps erroring = an outage
   consecutiveFailures: number; // reset on any success; the silent-freeze signal when it climbs
+  tokensEst: number; // estimated tokens processed (chars/4 — providers don't all echo usage)
 }
 
 const LAT_CAP = 500;
-const blank = (): LaneAcc => ({ calls: 0, errors: 0, rateLimited: 0, opMsTotal: 0, waitMsTotal: 0, latencies: [], lastCallAt: 0, lastOkAt: 0, consecutiveFailures: 0 });
+const blank = (): LaneAcc => ({ calls: 0, errors: 0, rateLimited: 0, opMsTotal: 0, waitMsTotal: 0, latencies: [], lastCallAt: 0, lastOkAt: 0, consecutiveFailures: 0, tokensEst: 0 });
 const acc: Record<Lane, LaneAcc> = { extraction: blank(), embedding: blank(), judge: blank() };
+
+// Process start anchors the $/day projection. Overridable per call for tests.
+const processStartedAt = Date.now();
 
 /** Map a withRetry/extraction call label to the lane whose PROVIDER (and rate limit) it hits — this is
  * what the per-lane throttle paces on, so it must follow the endpoint, not the call's purpose.
@@ -58,6 +62,62 @@ export function recordLaneCall(lane: Lane, opMs: number, waitMs: number, rateLim
   }
   a.latencies.push(opMs);
   if (a.latencies.length > LAT_CAP) a.latencies.shift();
+}
+
+/**
+ * Record the text volume a call processed (prompt + completion CHARACTERS; ~4 chars/token). Providers
+ * don't uniformly echo usage (and the extraction path streams), so a deterministic character estimate
+ * beats a sometimes-missing exact count — this powers trend/cost tracking, not billing.
+ */
+export function recordLaneTokens(lane: Lane, chars: number): void {
+  if (chars > 0) acc[lane].tokensEst += Math.ceil(chars / 4);
+}
+
+// $ per 1M tokens per lane. Env-read directly (telemetry keeps zero imports to avoid cycles).
+// Default 0 = free/local lane (Ollama judge, local embedding) — cost tracking is opt-in per lane.
+const COST_PER_MTOK: Record<Lane, number> = {
+  extraction: Number(process.env.LATTICE_COST_PER_MTOK_EXTRACTION ?? 0) || 0,
+  embedding: Number(process.env.LATTICE_COST_PER_MTOK_EMBEDDING ?? 0) || 0,
+  judge: Number(process.env.LATTICE_COST_PER_MTOK_JUDGE ?? 0) || 0,
+};
+
+export interface LaneCost {
+  tokensEst: number;
+  ratePerMtok: number;
+  estCostUsd: number;
+}
+
+export interface CostSnapshot {
+  perLane: Record<Lane, LaneCost>;
+  totalUsd: number;
+  /** Linear extrapolation of the run-so-far burn to a 24h day. */
+  projectedUsdPerDay: number;
+  sinceMs: number;
+}
+
+/** Estimated spend so far + $/day projection (T5 cost tracking). `now` injectable for tests. */
+export function laneCosts(now = Date.now(), startedAt = processStartedAt): CostSnapshot {
+  const perLane = {} as Record<Lane, LaneCost>;
+  let totalUsd = 0;
+  for (const lane of Object.keys(acc) as Lane[]) {
+    const tokensEst = acc[lane].tokensEst;
+    const ratePerMtok = COST_PER_MTOK[lane];
+    const estCostUsd = +((tokensEst / 1_000_000) * ratePerMtok).toFixed(4);
+    perLane[lane] = { tokensEst, ratePerMtok, estCostUsd };
+    totalUsd += estCostUsd;
+  }
+  const elapsedMs = Math.max(60_000, now - startedAt); // floor: don't extrapolate from seconds of uptime
+  return {
+    perLane,
+    totalUsd: +totalUsd.toFixed(4),
+    projectedUsdPerDay: +((totalUsd / elapsedMs) * 24 * 60 * 60_000).toFixed(4),
+    sinceMs: now - startedAt,
+  };
+}
+
+/** Test helper: zero the token counters (call counters untouched — tests own their own lanes). */
+export function resetLaneTokens(): void {
+  for (const lane of Object.keys(acc) as Lane[]) acc[lane].tokensEst = 0;
 }
 
 function pct(arr: number[], p: number): number {

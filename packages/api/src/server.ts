@@ -11,7 +11,6 @@
  */
 
 import http from "node:http";
-import { timingSafeEqual } from "node:crypto";
 import {
   Scheduler,
   type Heartbeat,
@@ -93,6 +92,23 @@ import {
   resolveCommitment,
   type CommitmentStatus,
   findExperts,
+  topSalient,
+  salienceSpikes,
+  laneCosts,
+  revertRateAlert,
+  recordSourceRun,
+  listSourceHealth,
+  resolvePrincipal,
+  authConfigured,
+  roleRank,
+  ensureVisibilityCache,
+  maxConfiguredRole,
+  listVisibilityRules,
+  setVisibilityRule,
+  deleteVisibilityRule,
+  recordQueryAudit,
+  listQueryAudit,
+  type Role,
   laneStats,
   laneIntervals,
   laneAlerts,
@@ -103,6 +119,9 @@ import {
   createLogger,
 } from "@lattice/core";
 import { importSlackExport } from "./connectors/slack/index.js";
+import { importNotionExport } from "./connectors/notion/index.js";
+import { importEmailExport } from "./connectors/email/index.js";
+import { requiredRoleFor } from "./access-routes.js";
 import type { ImportResult } from "./connectors/types.js";
 
 const log = createLogger("health");
@@ -153,20 +172,10 @@ function readJsonBody(req: http.IncomingMessage): Promise<any> {
   });
 }
 
-/**
- * Gate for the sealed control plane. When `config.controlToken` is set, every request must carry
- * `Authorization: Bearer <token>` (constant-time compared) — the daemon then trusts only the
- * gateway, which holds the token. When the token is empty we stay open (legacy/dev: the canvas
- * hits the daemon directly). Returns true if the request may proceed.
- */
-function isAuthorized(req: http.IncomingMessage): boolean {
-  const expected = config.controlToken;
-  if (expected === "") return true; // unsealed: no auth required
+/** Bearer token from the Authorization header, or null. */
+function bearerOf(req: http.IncomingMessage): string | null {
   const header = req.headers["authorization"] ?? "";
-  const presented = header.startsWith("Bearer ") ? header.slice(7) : "";
-  // Length check first (timingSafeEqual throws on unequal lengths), then constant-time compare.
-  if (presented.length !== expected.length) return false;
-  return timingSafeEqual(Buffer.from(presented), Buffer.from(expected));
+  return header.startsWith("Bearer ") ? header.slice(7) : null;
 }
 
 export function startApiServer(scheduler: Scheduler): http.Server {
@@ -180,14 +189,71 @@ export function startApiServer(scheduler: Scheduler): http.Server {
       return;
     }
 
-    if (!isAuthorized(req)) {
-      sendJson(res, 401, { error: "unauthorized", message: "missing or invalid control token" });
-      return;
-    }
-
     const now = Date.now();
     const heartbeats = scheduler.getHeartbeats();
     const url = new URL(req.url ?? "/", `http://localhost:${config.healthPort}`);
+
+    // ACCESS v1 — principal + default-deny route table. /health stays public (liveness probes).
+    // With no LATTICE_TOKENS and no controlToken configured, resolvePrincipal returns an anonymous
+    // admin — the legacy fully-open dev behavior, unchanged until a deployment opts in.
+    const isPublic = url.pathname === "/health";
+    const principal = isPublic ? { name: "public", role: "viewer" as Role } : resolvePrincipal(bearerOf(req));
+    if (!principal) {
+      sendJson(res, 401, { error: "unauthorized", message: "missing or invalid bearer token" });
+      return;
+    }
+    if (!isPublic) {
+      const required = requiredRoleFor(req.method ?? "GET", url.pathname);
+      if (required === null) {
+        // Default-deny: an endpoint that isn't classified in the route table serves nothing.
+        sendJson(res, 403, { error: "forbidden", message: "unknown route (default-deny)" });
+        return;
+      }
+      if (roleRank(principal.role) < roleRank(required)) {
+        sendJson(res, 403, { error: "forbidden", message: `requires role '${required}'` });
+        return;
+      }
+    }
+
+    // Identity echo — lets a client (and the query UI) discover its own role.
+    if (url.pathname === "/whoami") {
+      sendJson(res, 200, { principal: principal.name, role: principal.role, authConfigured: authConfigured() });
+      return;
+    }
+    // Visibility-rule governance (admin): fact-level access by provenance class.
+    if (url.pathname === "/access/rules" && req.method === "GET") {
+      listVisibilityRules()
+        .then((rules) => sendJson(res, 200, { rules }))
+        .catch((err) => sendJson(res, 500, { error: "rules read failed", message: (err as Error).message }));
+      return;
+    }
+    if (url.pathname === "/access/rules" && req.method === "POST") {
+      readJsonBody(req)
+        .then(async (body) => {
+          const sc = typeof body?.sourceClass === "string" ? body.sourceClass.trim() : "";
+          const role = body?.minRole as Role;
+          if (body?.action === "delete" && sc) {
+            sendJson(res, 200, { ok: await deleteVisibilityRule(sc), sourceClass: sc });
+            return;
+          }
+          if (!sc || !["viewer", "editor", "admin"].includes(role)) {
+            sendJson(res, 400, { error: "need {sourceClass, minRole:'viewer'|'editor'|'admin'} or {sourceClass, action:'delete'}" });
+            return;
+          }
+          await setVisibilityRule(sc, role);
+          sendJson(res, 200, { ok: true, sourceClass: sc, minRole: role });
+        })
+        .catch((err) => sendJson(res, 500, { error: "rule write failed", message: (err as Error).message }));
+      return;
+    }
+    // Query audit (admin): who saw what, when.
+    if (url.pathname === "/audit") {
+      const limit = Math.max(1, Math.min(500, Number(url.searchParams.get("limit") ?? 100) || 100));
+      listQueryAudit(limit)
+        .then((audit) => sendJson(res, 200, { audit }))
+        .catch((err) => sendJson(res, 500, { error: "audit read failed", message: (err as Error).message }));
+      return;
+    }
 
     // Hybrid retrieval: GET /query?q=...&k=6&mode=auto|local|global
     //   local/relational -> { mode, passages, context } (RAG + multi-hop brain enrichment)
@@ -205,13 +271,27 @@ export function startApiServer(scheduler: Scheduler): http.Server {
       (async () => {
         const mode: QueryMode = requested === "auto" ? await routeQuery(q) : (requested as QueryMode);
         if (mode === "global") {
+          // Community summaries blend all source classes with no per-member provenance — coarse
+          // role gate (same rule as answerQuestion's global branch).
+          await ensureVisibilityCache();
+          if (roleRank(principal.role) < roleRank(maxConfiguredRole())) {
+            return { mode, communities: [], restricted: true as const };
+          }
           const communities = await retrieveGlobal(q, k);
           return { mode, communities };
         }
-        const result = await retrieve(q, k, { at });
+        const result = await retrieve(q, k, { at, viewer: principal.role });
         return { mode, at: at ?? null, ...result };
       })()
-        .then((result) => sendJson(res, 200, result))
+        .then((result) => {
+          void recordQueryAudit({
+            principal: principal.name,
+            kind: "query",
+            q,
+            results: "passages" in result ? result.passages.length : (result.communities?.length ?? 0),
+          });
+          sendJson(res, 200, result);
+        })
         .catch((err) => {
           log.error("retrieve failed", { err });
           sendJson(res, 500, { error: "retrieve failed", message: (err as Error).message });
@@ -231,8 +311,11 @@ export function startApiServer(scheduler: Scheduler): http.Server {
       const k = Number(url.searchParams.get("k")) || config.retrieveTopK;
       const explain = url.searchParams.get("explain") === "true";
       const at = parseIsoDate(url.searchParams.get("at"));
-      answerQuestion(q, { mode, k, explain, at })
-        .then((a) => sendJson(res, 200, a))
+      answerQuestion(q, { mode, k, explain, at, viewer: principal.role })
+        .then((a) => {
+          void recordQueryAudit({ principal: principal.name, kind: "ask", q, results: a.citations.length });
+          sendJson(res, 200, a);
+        })
         .catch((err) => {
           log.error("answer failed", { err });
           sendJson(res, 500, { error: "answer failed", message: (err as Error).message });
@@ -245,7 +328,10 @@ export function startApiServer(scheduler: Scheduler): http.Server {
     const explainMatch = url.pathname.match(/^\/explain\/([\w-]+)$/);
     if (explainMatch && req.method === "GET") {
       getHealEvent(explainMatch[1])
-        .then((event) => sendJson(res, event ? 200 : 404, event ?? { error: "heal event not found", id: explainMatch[1] }))
+        .then((event) => {
+          void recordQueryAudit({ principal: principal.name, kind: "explain", q: explainMatch[1], results: event ? 1 : 0 });
+          sendJson(res, event ? 200 : 404, event ?? { error: "heal event not found", id: explainMatch[1] });
+        })
         .catch((err) => sendJson(res, 500, { error: "explain failed", message: (err as Error).message }));
       return;
     }
@@ -423,7 +509,14 @@ export function startApiServer(scheduler: Scheduler): http.Server {
     //   GET /connectors                              -> available connectors + last import
     //   GET /connectors/slack/import?path=<dir>&channels=a,b&since=YYYY-MM-DD  -> ingest a Slack export
     if (url.pathname === "/connectors") {
-      sendJson(res, 200, { connectors: [{ id: "slack", lastImport }] });
+      sendJson(res, 200, { connectors: [{ id: "slack" }, { id: "notion" }, { id: "email" }], lastImport });
+      return;
+    }
+    // Source health (T5): durable per-source import status — is each source still syncing?
+    if (url.pathname === "/sources") {
+      listSourceHealth()
+        .then((sources) => sendJson(res, 200, { sources }))
+        .catch((err) => sendJson(res, 500, { error: "sources read failed", message: (err as Error).message }));
       return;
     }
     if (url.pathname === "/connectors/slack/import") {
@@ -435,11 +528,51 @@ export function startApiServer(scheduler: Scheduler): http.Server {
       const channels = url.searchParams.get("channels")?.split(",").map((c) => c.trim()).filter(Boolean);
       const sinceDate = url.searchParams.get("since") ?? undefined;
       importSlackExport(path, { channels, sinceDate })
-        .then((r) => {
+        .then(async (r) => {
           lastImport = r;
+          await recordSourceRun({
+            source: "slack",
+            ok: r.errors === 0,
+            docs: r.docs,
+            errors: r.errors,
+            detail: `${r.channels} channels, ${r.messages} messages, ${r.docs} docs`,
+          });
           sendJson(res, 200, r);
         })
-        .catch((err) => sendJson(res, 500, { error: "slack import failed", message: (err as Error).message }));
+        .catch(async (err) => {
+          await recordSourceRun({ source: "slack", ok: false, detail: (err as Error).message });
+          sendJson(res, 500, { error: "slack import failed", message: (err as Error).message });
+        });
+      return;
+    }
+    // GET /connectors/notion/import?path=<export dir>[&since=YYYY-MM-DD] — Notion markdown export.
+    // GET /connectors/email/import?path=<.eml dir | .mbox>[&since=YYYY-MM-DD] — email archive.
+    const connectorImport = url.pathname.match(/^\/connectors\/(notion|email)\/import$/);
+    if (connectorImport) {
+      const source = connectorImport[1] as "notion" | "email";
+      const path = url.searchParams.get("path") ?? "";
+      if (!path) {
+        sendJson(res, 400, { error: `need ?path=<${source} export path>` });
+        return;
+      }
+      const sinceDate = url.searchParams.get("since") ?? undefined;
+      const importer = source === "notion" ? importNotionExport : importEmailExport;
+      importer(path, { sinceDate })
+        .then(async (r) => {
+          lastImport = r;
+          await recordSourceRun({
+            source,
+            ok: r.errors === 0,
+            docs: r.docs,
+            errors: r.errors,
+            detail: `${r.docs} docs imported, ${r.skipped} skipped`,
+          });
+          sendJson(res, 200, r);
+        })
+        .catch(async (err) => {
+          await recordSourceRun({ source, ok: false, detail: (err as Error).message });
+          sendJson(res, 500, { error: `${source} import failed`, message: (err as Error).message });
+        });
       return;
     }
 
@@ -599,6 +732,55 @@ export function startApiServer(scheduler: Scheduler): http.Server {
       findExperts(entity, k)
         .then((view) => sendJson(res, view.entity === null ? 404 : 200, view))
         .catch((err) => sendJson(res, 500, { error: "expertise failed", message: (err as Error).message }));
+      return;
+    }
+
+    // Operator alerting (T5): one endpoint that says "what is wrong right now".
+    //   GET /alerts -> { alerts: [lane outages, stalled loops, revert-rate spike, cost burn], costs }
+    if (url.pathname === "/alerts") {
+      const staleLoops = heartbeats
+        .filter((hb) => !isFresh(hb, now))
+        .map((hb) => ({
+          kind: "loop_stalled" as const,
+          severity: "critical" as const,
+          message: `loop "${hb.name}" is overdue (last finished ${hb.finishedAt ? new Date(hb.finishedAt).toISOString() : "never"})`,
+        }));
+      const costs = laneCosts();
+      const costAlerts =
+        config.costAlertUsdPerDay > 0 && costs.projectedUsdPerDay > config.costAlertUsdPerDay
+          ? [
+              {
+                kind: "cost_burn" as const,
+                severity: "warning" as const,
+                message: `projected LLM spend $${costs.projectedUsdPerDay}/day exceeds the $${config.costAlertUsdPerDay}/day alert threshold`,
+              },
+            ]
+          : [];
+      learningStats()
+        .then((L) => {
+          const quality = revertRateAlert(L.revertRate.last7d, L.revertRate.prior7d, config.revertAlertRate);
+          const alerts = [
+            ...laneAlerts().map((a) => ({ kind: "lane_down" as const, ...a })),
+            ...staleLoops,
+            ...(quality ? [quality] : []),
+            ...costAlerts,
+          ];
+          sendJson(res, 200, { alerts, costs });
+        })
+        .catch((err) => sendJson(res, 500, { error: "alerts failed", message: (err as Error).message }));
+      return;
+    }
+
+    // Dynamic salience — "what is the company focused on right now" (in-memory attention signal).
+    //   GET /salience[?n=50]     -> top-n salient entities (normalized 0..1)
+    //   GET /salience/spikes     -> entities whose salience jumped in the last window
+    if (url.pathname === "/salience") {
+      const n = Math.max(1, Math.min(200, Number(url.searchParams.get("n") ?? 50) || 50));
+      sendJson(res, 200, { entities: topSalient(n) });
+      return;
+    }
+    if (url.pathname === "/salience/spikes") {
+      sendJson(res, 200, { spikes: salienceSpikes() });
       return;
     }
 
@@ -926,13 +1108,15 @@ export function startApiServer(scheduler: Scheduler): http.Server {
       // Entity-linking directory: size + full-list vs top-k selections, so the reference-list
       // slimming is observable (topKServed > 0 means the graph outgrew full-list mode).
       const entityLinking = entityLinkingStats();
+      // Estimated token volume + spend per lane (T5 cost tracking; rates are opt-in env knobs).
+      const costs = laneCosts();
       // Per-healer wall-clock (ms) of the last cycle — attributes where cycle time goes (the
       // scope-before-load work targets integrity / reasoner / dedup specifically).
       const healMs = healTimings();
       // Procedure-run counts are a quick DB count; fold them in but never let them break /metrics.
       procedureRunCounts()
-        .then((procedureRuns) => sendJson(res, 200, { now, loops: heartbeats, lanes, memory, alerts, dedupCache, entityLinking, healMs, procedureRuns }))
-        .catch(() => sendJson(res, 200, { now, loops: heartbeats, lanes, memory, alerts, dedupCache, entityLinking, healMs }));
+        .then((procedureRuns) => sendJson(res, 200, { now, loops: heartbeats, lanes, memory, alerts, costs, dedupCache, entityLinking, healMs, procedureRuns }))
+        .catch(() => sendJson(res, 200, { now, loops: heartbeats, lanes, memory, alerts, costs, dedupCache, entityLinking, healMs }));
       return;
     }
 

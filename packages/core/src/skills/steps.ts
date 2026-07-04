@@ -24,8 +24,8 @@ import { ALLOWED_EDGE_TYPES, ALLOWED_NODE_TYPES } from "../extractor.js";
 
 const log = createLogger("skills:steps");
 
-export type StepMode = "INFORM" | "HUMAN_ACT" | "AGENT_ACT" | "VERIFY";
-export const STEP_MODES: StepMode[] = ["INFORM", "HUMAN_ACT", "AGENT_ACT", "VERIFY"];
+export type StepMode = "INFORM" | "HUMAN_ACT" | "AGENT_ACT" | "VERIFY" | "WAIT";
+export const STEP_MODES: StepMode[] = ["INFORM", "HUMAN_ACT", "AGENT_ACT", "VERIFY", "WAIT"];
 
 /** Bind `var` to the node(s) at the far end of an active :CONNECTION of `edgeType` from/to `anchorLabel`. */
 export interface EdgeResolve {
@@ -80,6 +80,10 @@ export interface StructuredStep {
   condition?: Condition;
   /** AGENT_ACT only: where the approved draft is sent (default dry-run). */
   action?: ActionSpec;
+  /** WAIT only: how long to sleep — '+3d'/'+2h'/'+30m' relative, or an absolute ISO datetime. The run
+   * parks durably (status 'waiting', wake_at persisted) and survives restarts; a human can always
+   * advance to cut the wait short. */
+  wait?: string;
 }
 
 /** Result of resolving one spec: the bound value(s) and whether it was unambiguous. */
@@ -192,6 +196,7 @@ function rowToStep(p: Record<string, unknown>): StructuredStep {
     resolve,
     condition,
     action,
+    wait: (p.wait as string) || undefined,
   };
 }
 
@@ -211,7 +216,8 @@ export async function setProcedureSteps(procedureName: string, steps: Structured
         `MATCH (pr:Procedure { name: $name })
          CREATE (pr)-[:HAS_STEP { order: $order }]->(st:Step {
            order: $order, mode: $mode, text: $text,
-           resolve_json: $resolveJson, condition_json: $conditionJson, action_json: $actionJson
+           resolve_json: $resolveJson, condition_json: $conditionJson, action_json: $actionJson,
+           wait: $wait
          })`,
         {
           name: procedureName,
@@ -221,6 +227,7 @@ export async function setProcedureSteps(procedureName: string, steps: Structured
           resolveJson: step.resolve ? JSON.stringify(step.resolve) : null,
           conditionJson: step.condition ? JSON.stringify(step.condition) : null,
           actionJson: step.action ? JSON.stringify(step.action) : null,
+          wait: step.wait ?? null,
         }
       );
     }

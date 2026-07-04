@@ -16,6 +16,7 @@ import { chatComplete } from "./llm.js";
 import { confidenceLabel } from "./confidence.js";
 import { config } from "./config.js";
 import { getHealsForEdge } from "./heal-audit.js";
+import { ensureVisibilityCache, maxConfiguredRole, roleRank, type Role } from "./access.js";
 
 export interface Citation {
   n: number;
@@ -106,9 +107,9 @@ async function answerLocal(
   question: string,
   mode: QueryMode,
   k: number,
-  opts: { explain?: boolean; at?: string } = {}
+  opts: { explain?: boolean; at?: string; viewer?: Role } = {}
 ): Promise<Answer> {
-  const r = await retrieve(question, k, { at: opts.at });
+  const r = await retrieve(question, k, { at: opts.at, viewer: opts.viewer });
   if (r.passages.length === 0 && r.context.entities.length === 0) return refusal(question, mode);
 
   const citations: Citation[] = r.passages.map((p, i) => ({
@@ -241,11 +242,27 @@ async function answerGlobal(question: string, k: number): Promise<Answer> {
  */
 export async function answerQuestion(
   question: string,
-  opts: { mode?: QueryMode; k?: number; explain?: boolean; at?: string } = {}
+  opts: { mode?: QueryMode; k?: number; explain?: boolean; at?: string; viewer?: Role } = {}
 ): Promise<Answer> {
   const q = question.trim();
   if (!q) return refusal(question, "local");
   const k = opts.k ?? config.retrieveTopK;
   const mode = opts.mode ?? (await routeQuery(q));
-  return mode === "global" ? answerGlobal(q, k) : answerLocal(q, mode, k, { explain: opts.explain, at: opts.at });
+  if (mode === "global" && opts.viewer) {
+    // Community summaries blend facts from EVERY source class with no per-member provenance, so
+    // they can't be fact-filtered. Coarse gate (per the access design review): global mode requires
+    // the highest role any visibility rule demands. No rules configured -> open as before.
+    await ensureVisibilityCache();
+    if (roleRank(opts.viewer) < roleRank(maxConfiguredRole())) {
+      return {
+        ...refusal(q, "global"),
+        answer:
+          "Global theme summaries are restricted for your access level (they blend facts across all sources). " +
+          "Ask a specific question instead — fact-level access rules will apply.",
+      };
+    }
+  }
+  return mode === "global"
+    ? answerGlobal(q, k)
+    : answerLocal(q, mode, k, { explain: opts.explain, at: opts.at, viewer: opts.viewer });
 }

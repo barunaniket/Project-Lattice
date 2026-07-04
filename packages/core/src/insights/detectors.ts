@@ -18,7 +18,9 @@ export type SituationKind =
   | "conflict_ownership"
   | "trend_watch"
   | "stale_fact"
-  | "change_velocity";
+  | "change_velocity"
+  | "knowledge_silo"
+  | "info_flow_lag";
 
 export interface SituationEvidence {
   text: string;
@@ -271,6 +273,102 @@ export async function detectChangeVelocity(): Promise<Situation[]> {
   });
 }
 
+/**
+ * D2 — knowledge silo: a well-connected entity whose facts ALL come from one source class ("only
+ * Slack knows anything about the payment retry logic — if that channel history is lost or the one
+ * team goes quiet, the company forgets it"). Purely structural over fact provenance.
+ */
+export async function detectKnowledgeSilos(): Promise<Situation[]> {
+  return withSession(async (s) => {
+    const res = await s.run(
+      `
+      MATCH (n:LatticeNode)-[r:CONNECTION]-(:LatticeNode)
+      WHERE n.status = 'active' AND r.valid_to = $inf AND coalesce(r.inferred, false) = false
+      WITH n, count(r) AS degree, collect(DISTINCT coalesce(r.source_class, 'unknown')) AS classes
+      WHERE degree >= $minDegree AND size(classes) = 1 AND classes[0] <> 'unknown'
+      RETURN n.id AS id, n.label AS label, n.type AS type, degree, classes[0] AS onlyClass
+      ORDER BY degree DESC LIMIT 5
+      `,
+      { inf: config.validToInfinity, minDegree: config.siloMinDegree }
+    );
+    return res.records.map((rec) => {
+      const onlyClass = rec.get("onlyClass") as string;
+      const degree = Number(rec.get("degree"));
+      return {
+        kind: "knowledge_silo" as const,
+        key: `knowledge_silo:${rec.get("id")}`,
+        title: `"${rec.get("label")}" is known only through ${onlyClass} (${degree} facts, single source class)`,
+        entityIds: [rec.get("id")],
+        evidence: [
+          {
+            text:
+              `All ${degree} facts about "${rec.get("label")}" (${rec.get("type")}) come from ${onlyClass} ` +
+              `sources — no wiki page, no structured record, no second channel corroborates it. If that ` +
+              `source goes quiet or its history is lost, the company loses this knowledge entirely.`,
+            confidence: 0.7,
+          },
+        ],
+        needsExternal: false,
+      };
+    });
+  });
+}
+
+/**
+ * D2 — information-flow lag: one source class's newest fact about an entity trails another class's
+ * by weeks ("Slack knows things about Billing the wiki won't learn for a month — the wiki is a
+ * lagging copy"). Measured as the doc-date skew between per-class newest facts.
+ */
+export async function detectInfoFlowLag(): Promise<Situation[]> {
+  const rows = await withSession(async (s) => {
+    const res = await s.run(
+      `
+      MATCH (n:LatticeNode)-[r:CONNECTION]-(:LatticeNode)
+      WHERE n.status = 'active' AND r.valid_to = $inf AND coalesce(r.inferred, false) = false
+        AND coalesce(r.doc_ts, 0) > 0
+      WITH n, coalesce(r.source_class, 'unknown') AS sc, max(coalesce(r.doc_ts, 0)) AS newest
+      WITH n, collect({ sc: sc, newest: newest }) AS perClass
+      WHERE size(perClass) >= 2
+      RETURN n.id AS id, coalesce(n.label, n.id) AS label, n.type AS type, perClass
+      LIMIT 200
+      `,
+      { inf: config.validToInfinity }
+    );
+    return res.records.map((rec) => ({
+      id: rec.get("id") as string,
+      label: rec.get("label") as string,
+      type: (rec.get("type") ?? "") as string,
+      perClass: (rec.get("perClass") as Array<{ sc: string; newest: number }>) ?? [],
+    }));
+  });
+
+  const out: Situation[] = [];
+  for (const row of rows) {
+    const sorted = [...row.perClass].sort((a, b) => b.newest - a.newest);
+    const freshest = sorted[0];
+    const stalest = sorted[sorted.length - 1];
+    const lagDays = Math.floor((freshest.newest - stalest.newest) / DAY_MS);
+    if (lagDays < config.infoFlowLagDays) continue;
+    out.push({
+      kind: "info_flow_lag",
+      key: `info_flow_lag:${row.id}`,
+      title: `"${row.label}": ${stalest.sc} lags ${freshest.sc} by ${lagDays} days`,
+      entityIds: [row.id],
+      evidence: [
+        {
+          text:
+            `The newest ${stalest.sc} fact about "${row.label}" (${row.type}) is ${lagDays} days older than ` +
+            `the newest ${freshest.sc} fact — whoever relies on ${stalest.sc} for this entity is working ` +
+            `from stale information. Consider updating the lagging source or re-confirming its facts.`,
+          confidence: 0.65,
+        },
+      ],
+      needsExternal: false,
+    });
+  }
+  return out.sort((a, b) => a.key.localeCompare(b.key)).slice(0, 5);
+}
+
 /** Run all read-only detectors and return the combined situation list. */
 export async function detectSituations(): Promise<Situation[]> {
   const groups = await Promise.all([
@@ -280,6 +378,8 @@ export async function detectSituations(): Promise<Situation[]> {
     detectTrendWatch(),
     detectStaleFacts(),
     detectChangeVelocity(),
+    detectKnowledgeSilos(),
+    detectInfoFlowLag(),
   ]);
   return groups.flat();
 }

@@ -11,6 +11,7 @@ import {
   Edge,
 } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
+import { AskPanel } from './AskPanel.js';
 
 // The daemon's health server exposes the live graph at /graph. Override with VITE_LATTICE_API.
 const API_BASE: string = (import.meta as any).env?.VITE_LATTICE_API || 'http://localhost:8088';
@@ -223,6 +224,7 @@ function LatticeCanvas() {
       </div>
       <div style={{ flex: 1, position: 'relative' }}>
         {(connected || view.nodes.length > 0) && <HealFeed heals={view.heals} />}
+        {connected && <AskPanel apiBase={API_BASE} />}
         {!connected && view.nodes.length === 0 ? (
           <div style={{ display: 'flex', height: '100%', alignItems: 'center', justifyContent: 'center', color: '#64748b', flexDirection: 'column', gap: 8 }}>
             <div style={{ fontSize: 16 }}>Waiting for the Lattice daemon…</div>

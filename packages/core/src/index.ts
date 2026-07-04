@@ -23,6 +23,15 @@ export { Scheduler } from "./scheduler.js";
 export type { Heartbeat } from "./scheduler.js";
 export { onGraphMutation, emitGraphMutation, resetGraphMutationListeners } from "./events.js";
 export type { GraphMutationListener } from "./events.js";
+export {
+  recordMentions,
+  recordQueryHits,
+  topSalient,
+  salienceOf,
+  salienceSpikes,
+  resetSalience,
+} from "./salience.js";
+export type { SalienceView } from "./salience.js";
 export { startDaemon } from "./daemon.js";
 export { provenanceFor, bestProvenance } from "./provenance.js";
 export type { Provenance, SourceClass } from "./provenance.js";
@@ -38,8 +47,8 @@ export {
   withRetry,
 } from "./llm.js";
 export type { InferenceContext, ContradictionContext, JudgeVerdict } from "./llm.js";
-export { laneStats, laneAlerts } from "./llm-telemetry.js";
-export type { LaneStat, LaneAlert, Lane } from "./llm-telemetry.js";
+export { laneStats, laneAlerts, laneCosts, recordLaneTokens, resetLaneTokens } from "./llm-telemetry.js";
+export type { LaneStat, LaneAlert, Lane, LaneCost, CostSnapshot } from "./llm-telemetry.js";
 
 export {
   reconcileAndCommitGraph,
@@ -113,12 +122,40 @@ export {
   resetInsights,
 } from "./insights/insights.js";
 export type { Insight, InsightStatus } from "./insights/insights.js";
-export { detectSituations, detectStaleFacts, detectChangeVelocity } from "./insights/detectors.js";
+export {
+  detectSituations,
+  detectStaleFacts,
+  detectChangeVelocity,
+  detectKnowledgeSilos,
+  detectInfoFlowLag,
+} from "./insights/detectors.js";
 export type { Situation, SituationKind } from "./insights/detectors.js";
 export { findExperts } from "./insights/expertise.js";
 export type { ExpertiseEntry, ExpertiseView } from "./insights/expertise.js";
-export { learningStats, revertTrend } from "./learning-stats.js";
-export type { LearningStats, RevertTrend } from "./learning-stats.js";
+export {
+  roleRank,
+  parseTokenEntries,
+  authConfigured,
+  resolvePrincipal,
+  ensureVisibilityCache,
+  minRoleForClass,
+  canSeeClass,
+  canSeeInferred,
+  maxConfiguredRole,
+  setVisibilityRule,
+  deleteVisibilityRule,
+  listVisibilityRules,
+  recordQueryAudit,
+  listQueryAudit,
+  resetAccess,
+  __setVisibilityRulesForTest,
+  __setTokensForTest,
+} from "./access.js";
+export type { Role, Principal, VisibilityRule, QueryAuditRecord } from "./access.js";
+export { recordSourceRun, listSourceHealth, resetSourceHealth } from "./source-health.js";
+export type { SourceRunInput, SourceHealthRecord } from "./source-health.js";
+export { learningStats, revertTrend, revertRateAlert } from "./learning-stats.js";
+export type { LearningStats, RevertTrend, QualityAlert } from "./learning-stats.js";
 export {
   renderKnowledgeReport,
   situationBuckets,
@@ -182,6 +219,7 @@ export {
   advanceRun,
   abortRun,
   getRunView,
+  resumeDueRuns,
   ExecutorError,
 } from "./skills/executor.js";
 export type { RunView, ExecutorErrorCode } from "./skills/executor.js";

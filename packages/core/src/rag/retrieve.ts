@@ -8,6 +8,8 @@
 
 import { search, SearchHit } from "./vectorstore.js";
 import { withSession } from "../db.js";
+import { recordQueryHits } from "../salience.js";
+import { ensureVisibilityCache, canSeeClass, canSeeInferred, type Role } from "../access.js";
 import { computeConfidence, computeConfidenceBreakdown } from "../confidence.js";
 import { config } from "../config.js";
 import { createLogger } from "../logger.js";
@@ -42,6 +44,8 @@ export interface ContextEdge {
   inferred: boolean;
   /** 'transitive' | 'ownership' | … (null for stated facts). */
   inferenceType: string | null;
+  /** Provenance class of the fact ('doc'|'comms'|…) — what visibility rules key on. */
+  sourceClass: string | null;
 }
 export interface RetrievalResult {
   passages: Array<{
@@ -156,6 +160,7 @@ export async function graphContextMultiHop(
         confidence: bd.calibrated,
         inferred: row.inferred === true,
         inferenceType: row.inferenceType ?? null,
+        sourceClass: row.sourceClass ?? null,
       });
     }
 
@@ -170,11 +175,20 @@ export async function graphContextMultiHop(
 export async function retrieve(
   question: string,
   k = config.retrieveTopK,
-  opts: { at?: string } = {}
+  opts: { at?: string; viewer?: Role } = {}
 ): Promise<RetrievalResult> {
-  const hits: SearchHit[] = await search(question, k);
+  let hits: SearchHit[] = await search(question, k);
+
+  // ACCESS (enforced BELOW synthesis — the answer LLM must never see restricted evidence, because
+  // generated prose can't be post-filtered). Passages are dropped BEFORE their entities seed the
+  // graph walk, so hidden documents don't leak through enrichment either.
+  if (opts.viewer) {
+    await ensureVisibilityCache();
+    hits = hits.filter((h) => canSeeClass(opts.viewer!, h.sourceClass ?? null));
+  }
 
   const entityIds = [...new Set(hits.flatMap((h) => h.entityIds))];
+  recordQueryHits(entityIds); // salience: retrieval attention (in-memory, never throws)
   let context = { entities: [] as ContextEntity[], relationships: [] as ContextEdge[] };
   try {
     if (entityIds.length > 0) {
@@ -182,6 +196,14 @@ export async function retrieve(
     }
   } catch (err) {
     log.warn("graph enrichment failed; returning passages only", { err: (err as Error).message });
+  }
+
+  if (opts.viewer) {
+    // Fact-level filter: stated facts by their class rule; inferred facts by the conservative
+    // most-restrictive rule (premise visibility isn't cheaply provable — fail closed).
+    context.relationships = context.relationships.filter((rel) =>
+      rel.inferred ? canSeeInferred(opts.viewer!) : canSeeClass(opts.viewer!, rel.sourceClass)
+    );
   }
 
   return {

@@ -515,20 +515,21 @@ the system is improving and *how*.
 |---|---|---|---|---|
 | Per-lane throttle (carry-over) | foundation | med | HIGH | ✅ |
 | Slack/Teams connector | table stakes | med | critical | 🟡 (Slack ✅) |
-| Wiki connector (Confluence/Notion) | table stakes | med | critical | ⬜ |
-| Email connector (live mailbox) | table stakes | med | critical | ⬜ |
-| Permissions / access control | table stakes | high | critical (sales blocker) | ⬜ |
-| Natural-language query UI | table stakes | med | high | 🟡 (API only) |
-| Admin dashboard | table stakes | med | high | 🟡 |
+| Wiki connector (Confluence/Notion) | table stakes | med | critical | ✅ (Notion export-first `connect:notion`; live sync ⬜) |
+| Email connector (live mailbox) | table stakes | med | critical | 🟡 (.eml/.mbox import `connect:email` ✅; live IMAP ⬜) |
+| Permissions / access control | table stakes | high | critical (sales blocker) | 🟡 (v1 ✅: token principals + roles, `:VisibilityRule` enforced below synthesis, default-deny route table, `:QueryAudit`; SSO/DLP/per-fact aggregate filtering ⬜) |
+| Natural-language query UI | table stakes | med | high | 🟢 (Ask-the-brain panel ✅; multi-turn + facets ⬜) |
+| Admin dashboard | table stakes | med | high | 🟡 (cost tracking ✅ · `/alerts` ✅ · source health ✅; console panels ⬜) |
 | Security hardening | table stakes | med | critical | 🟡 |
 | Onboarding wizard | table stakes | low-med | high | 🟡 |
-| **Executable procedures (executor)** | **differentiator** | high | **very high** | 🟢 **v1+v2 shipped (live resolution + send-behind-approval, dry-run default)** |
-| Organizational intelligence | differentiator | med | very high | 🟡 (change velocity + expertise ✅) |
+| **Executable procedures (executor)** | **differentiator** | high | **very high** | 🟢 **v1+v2+v3-partial: live resolution, send-behind-approval (dry-run default), miner-emitted structured steps, durable WAIT timed pauses; email/Jira outbound ⬜** |
+| Organizational intelligence | differentiator | med | very high | 🟢 (velocity + expertise + silos + info-flow lag ✅; decision bottlenecks ⬜) |
 | Proactive staleness detection | differentiator | med | high | ✅ |
 | Impact analysis | differentiator | med | high | ⬜ |
 | Contradiction awareness | differentiator | low | high | ✅ (API; frontend panel open) |
 | Knowledge gap detection | differentiator | low | high | ✅ (weekly digest) |
 | Self-improvement visibility | differentiator | low | med | ✅ (API) |
+| Dynamic salience (CHARLES_MINSKY §5 cherry-pick) | differentiator | low | med | ✅ (in-memory attention signal, `/salience`) |
 | Causal reasoning | architecture T1 | high | very high | ✅ |
 | Temporal reasoning | architecture T1 | med | high | ✅ |
 | Uncertainty quantification | architecture T1 | med | high | ✅ |
