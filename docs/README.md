@@ -23,6 +23,7 @@ links onward to the others.
 | Doc | What it's for |
 |---|---|
 | [roadmap/ROADMAP.md](roadmap/ROADMAP.md) | The 8.5→9.5 roadmap: Tier-1/2 reasoning capabilities and the product tier (connectors, permissions, query UI, admin, executable procedures). Shipped foundation collapsed into §0. |
+| [roadmap/OPEN_ISSUES.md](roadmap/OPEN_ISSUES.md) | **Start here if you're picking up the work.** Open issues, risks, and the real-data validation playbook — a developer/agent-facing register (symptom → code location → measurement → fix → acceptance), led by the #1 unproven risk: the system has never run on real company data at volume. |
 | [roadmap/EFFICIENCY_REVIEW.md](roadmap/EFFICIENCY_REVIEW.md) | The engine-efficiency review packet — throughput, the model lanes, and the per-lane throttle work. |
 
 ## Subsystems
