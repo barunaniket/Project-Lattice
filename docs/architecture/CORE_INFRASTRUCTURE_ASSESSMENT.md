@@ -6,7 +6,7 @@
 
 ## TL;DR
 
-**As a company-brain *concept and reasoning engine*: surprisingly advanced.** The hard, differentiated part — a self-healing knowledge graph that reasons, derives new facts, and revises its beliefs — is built and verified working on live data.
+**As a company-brain *concept and reasoning engine*: surprisingly advanced.** The hard, differentiated part — a self-healing knowledge graph that reasons, derives new facts, and revises its beliefs — is built and verified working on **held-out synthetic/test datasets with a live LLM judge**. It has **never been run on real company data at volume** — extraction accuracy on messy real text, whether healing converges or drifts over weeks, and LLM throughput/cost at a real firehose are all unproven (see the Scale row).
 
 **As *core infrastructure*: a strong Stage-1 prototype, not a system you could trust a company's memory to yet.** There is one foundational gap that is disqualifying as currently configured.
 
@@ -26,13 +26,13 @@
 | **Self-healing decision quality** | **8.5** | **11/11 heal scenarios correct on a third, fresh dataset, live**; both ownership transfers resolved through the new cardinality-breach engine; 0 reverts across all runs; conservative review queue instead of over-merging. |
 | **Durability / crash safety** | **8** | Snapshots + WAL (SIGKILL-verified), idempotent durable queues, DLQ. The clean run finished with **0 errors / 0 DLQ / 0 reverts**. |
 | **Reasoning layer** | **7.5** | Temporal, decay, calibration, causal/impact, sensemaking all present and active. Knock: the reasoner can amplify an extraction error (at lowest authority, judge-gated, but still noise). |
-| **Control plane / ops** | **6.5** | Sealed daemon + gateway BFF + hot-reload config = genuinely good design. Still single-node, single-operator, password-auth, prototype code. |
+| **Control plane / ops** | **6.5→7** | Sealed daemon + gateway BFF + hot-reload config = genuinely good design; now with **access-control v1** (bearer-token RBAC principals, fact-level `:VisibilityRule` enforced below synthesis, default-deny routing, `:QueryAudit`) and **CI** (typecheck + unit + gated integration against a Memgraph service container). Still single-node/single-operator. |
 | **Rate-limit handling / throughput** | **6→7** | A *paced drip* hit ~0 429s (2 transient, absorbed) — previously only by **manual pacing**. **Now fixed architecturally:** the throttle is split into three independent per-lane chains, with the NVIDIA extraction lane bounded at ~75 RPM by default (`throttle.ts`), so a free judge/embedding call no longer queues behind it and naive bulk load can't saturate the way the 119-task burst did (50 failovers + 2 DLQs). *Shipped + unit-tested; the 7 is pending a live soak at volume to confirm.* |
-| **Observability** | **6→7** | `/heal/stats` + `/metrics` loop heartbeats, plus **per-lane LLM telemetry** now at `/metrics` (`lanes`: calls / latency avg+p50+p95 / 429s / throttle-wait / configured spacing). You can now measure the lane you most need to optimize. Still missing: cost ($/token) tracking and alerting. |
+| **Observability** | **7** | `/heal/stats` + `/metrics` loop heartbeats + **per-lane LLM telemetry** (calls / latency avg+p50+p95 / 429s / throttle-wait), plus **token/cost estimates + $/day projection** and a **`GET /alerts`** endpoint (lane outages, stalled loops, revert-rate spike, cost burn) and **`/sources`** source-health. Cost tracking + alerting — previously the gap — are now shipped. |
 | **Agent layer robustness** | **6** | Produces real brain-grounded artifacts with a working self-repair loop. Knock: single-key, no-retry runtime fragility (mitigated only by an external probe-and-route wrapper, not in the runtime) + an over-conservative SQL safety judge that false-rejects plain aggregates. |
 | **Scale** | **5→5.5** | Still unproven *at volume* (largest real run ~75 nodes), but no longer *unmeasured*: a free scale harness (`npm run scale`, see [SCALE.md](../subsystems/SCALE.md)) now quantifies the graph algorithms with synthetic data + a fake judge — no LLM/dataset/rate-limit needed. It pinned the dedup `buildCandidates` O(n²) wall (~18h@100k) and the precompute hotspot was fixed exactly (~5–9×, ~18h→~2–4h). The half-point is for *measurability + one exact fix*; the rest waits on sub-quadratic blocking + a real run at 10⁴–10⁶. |
 
-**Composite: ~7/10 as whole infrastructure.** The differentiated core (self-healing + correctness + durability) is an **8.5–9**; it's dragged to ~7 by the rented-lane throughput ceiling, thin observability, unproven scale, and agent fragility. The encouraging part: the **8.5–9 is the hard, novel part that already works**, and every item holding the number down is finite, well-understood engineering (per-lane throttle, telemetry, scale proof, agent failover) — not a flaw in the idea.
+**Composite: ~7/10 as whole infrastructure.** The differentiated core (self-healing + correctness + durability) is an **8.5–9**; it's dragged to ~7 by the rented-lane throughput ceiling and unproven scale. Most items holding the number down *are* finite, well-understood engineering (telemetry, scale proof, agent failover) — several have since shipped. **But one is not finite engineering: real-data validation.** Whether extraction is accurate on messy real chatter, whether healing converges vs drifts over weeks, and whether the LLM lanes keep up and cost-justify a real firehose are existential unknowns that only a sustained run on a real corpus can answer — and that has not happened. The 8.5–9 is the hard, novel part that *is built*; whether it *works on reality* is the untested bet.
 
 ---
 
@@ -56,23 +56,23 @@ For a company brain, this is the whole ballgame. A brain that forgets everything
 
 ## Scale: untested, with visible walls
 
-- Largest graph ever run: **~42 nodes** (heal-quality suite D). A real company brain is 10⁴–10⁶+ nodes. We have **zero** evidence it holds up at volume.
-- `buildCandidates` (dedup) is **O(n²)** all-pairs cosine; the reasoner and several detectors do **full-graph Cypher scans**. Incremental healing caps the *judge* calls per cycle, but candidate generation and detection still scan everything. **Update:** the scale harness now measures this (~18h for a full pass @100k); the per-pair normalization hotspot is fixed exactly (~5–9×), but the all-pairs cosine remains O(n²) — sub-quadratic blocking is the next step. See [SCALE.md](../subsystems/SCALE.md).
+- Largest **real** graph run: **~75 nodes** (a fresh-dataset live run). A real company brain is 10⁴–10⁶+ nodes. We have **zero** evidence it holds up on real data at volume (the scale harness stresses the graph *algorithms* to 100k synthetically, but that's not the same as real ingestion).
+- `buildCandidates` (dedup) is **O(n²)** all-pairs cosine. **Update:** the heal-path detectors (reasoner, contradiction) are in fact already dirty-scoped; the real unbounded full-scan was `getGraphView` (now capped freshest-first). The scale harness measures the dedup wall (~18h for a full pass @100k); the per-pair normalization hotspot is fixed exactly (~5–9×) and node embeddings are now packed (Float32) to cut memory + Bolt-marshaling cost, but the all-pairs cosine remains O(n²) — sub-quadratic blocking is the next step. See [SCALE.md](../subsystems/SCALE.md).
 - No partitioning, no sharding — single-node everything.
 
 ---
 
 ## Dependency fragility
 
-The brain's intelligence is **100% rented** — NVIDIA (extraction), Mistral (embeddings), Ollama/NVIDIA (judge). Rate limits were hit repeatedly during testing. When judges are unavailable, the fail-safe is "do nothing," so the brain quietly stops healing and reasoning. There is no local-model fallback and no graceful-degradation strategy beyond skipping.
+The brain's intelligence is **100% rented** — NVIDIA (extraction), Mistral (embeddings), Ollama/NVIDIA (judge). Rate limits were hit repeatedly during testing. When judges are unavailable, the fail-safe is "do nothing," so the brain quietly stops healing and reasoning. There is no local-model fallback and no graceful-degradation strategy beyond skipping. **This is the deepest open risk:** at a real company's message volume, a rate-limited extraction lane may not keep up with the firehose, and the API cost may not close — untested, and potentially a design-level constraint, not just a tuning problem.
 
-(Partial mitigation added: NVIDIA extraction now supports multi-key 429 failover.)
+(Partial mitigation added: NVIDIA extraction *and* the agent runtime now support multi-key 429 failover + retry; lane outages surface at `/alerts` instead of failing silently.)
 
 ---
 
 ## Operability
 
-Substantial improvements exist (sealed daemon, gateway BFF, hot-reload config, control console, key failover), but the system is still **single-node, single-operator, password-auth, prototype code** with no real monitoring/alerting beyond `/health`.
+Substantial improvements exist (sealed daemon, gateway BFF, hot-reload config, control console, key failover, **access-control v1**, **`/alerts` + `/sources` monitoring**, **backup/restore**, **CI**), but the system is still **single-node, single-operator, prototype code**.
 
 ---
 

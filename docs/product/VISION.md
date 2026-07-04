@@ -49,9 +49,11 @@ Three properties, in order of how hard they are to copy:
   $15k refund actually gets done here") — mined from real behavior, confirmed by a human, and resolved
   against the *live* graph at execution time.
 
-Everything else — connectors, a UI, permissions, licensing — is finite, well-understood engineering.
-The brain that stays right on its own is the thing worth building first, and it's the thing that's
-built.
+Much of the rest has since landed in v1 — import connectors (Slack/Notion/email), a query UI ("Ask the
+brain"), and access-control (bearer-token RBAC + fact-level visibility). Licensing, multi-tenancy, and
+live OAuth/IMAP sync remain ahead. The brain that stays right on its own was the thing worth building
+first, and it's the thing that's built — though whether it stays right *on real company data at volume*
+is still unproven (see §6).
 
 ---
 
@@ -135,14 +137,16 @@ config UI, multi-user LLM serving — are the commercial roadmap; see [`ROADMAP.
 | **Brain that reasons** | Multi-hop answers, sensemaking, inference, belief revision, contradiction healing | **Built & verified** |
 | **Brain that advises** | Insights advisor surfacing risks/gaps; self-improvement loops | **Built** |
 | **Brain that operates** | Skills layer — executable, human-confirmed procedures over the live graph | **MVP built** |
-| **Brain with senses** | Real connectors (Slack/Gmail/CRM/structured/external) replacing CLI ingest | **Slack started; rest planned** |
-| **Brain you can trust as infra** | Persistence ✅, scale proof, sustained soak, dependency resilience, permissions | **Persistence done; rest in flight** |
-| **Brain as a product** | License guardian, config console, multi-user on-prem serving | **Planned** |
+| **Brain with senses** | Real connectors (Slack/Gmail/CRM/structured/external) replacing CLI ingest | **Slack + Notion + email import shipped; live OAuth/IMAP + CRM/structured planned** |
+| **Brain you can trust as infra** | Persistence, scale proof, sustained soak, dependency resilience, permissions | **Persistence ✅, permissions v1 ✅, backup/restore ✅, CI ✅; scale proof + real-data soak still open** |
+| **Brain as a product** | License guardian, config console, multi-user on-prem serving | **Config console ✅; license guardian + multi-user serving planned** |
 
-The honest summary: **the hard, differentiated core is built and works on live data.** What remains
-between "advanced prototype" and "company system of record" is largely well-understood engineering —
-the senses (connectors), the proof (scale + soak), and the productization (permissions, licensing,
-serving). The reasoning engine is ahead of the infrastructure that has to carry it; the job now is to
+The honest summary: **the hard, differentiated core is built and verified on synthetic/test datasets —
+but it has never run on real company data at volume.** Extraction accuracy on messy real text, whether
+healing converges or drifts over weeks, and whether the LLM lanes keep up and cost-justify a real
+firehose are the three unproven questions that decide whether this is a company brain or a very good
+demo. Much of the *productization* around it (connectors, query UI, permissions v1, admin) has shipped;
+the reasoning engine is ahead of the infrastructure that has to carry it; the job now is to
 make the foundation worthy of the brain sitting on top of it.
 
 ---

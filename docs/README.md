@@ -17,12 +17,13 @@ links onward to the others.
 |---|---|
 | [architecture/ARCHITECTURE.md](architecture/ARCHITECTURE.md) | How the platform *actually works* end-to-end — data flow, the two ingestion paths, model lanes, the self-healing engine, the reasoning layer, the control plane, agents, durability. |
 | [architecture/CORE_INFRASTRUCTURE_ASSESSMENT.md](architecture/CORE_INFRASTRUCTURE_ASSESSMENT.md) | Honest, no-hype evaluation of the core infrastructure — what's solid, the gaps, the 1–10 scorecard, and the priority order. |
-| [architecture/CHARLES_MINSKY.md](architecture/CHARLES_MINSKY.md) | **Proposed — not implemented.** The next-generation cognitive stratum: six mechanisms (frames, competitive hypotheses, dreaming, dynamic salience, metamemory, knowledge speciation) layered on the current architecture. Gated on scale + connectors; the blueprint for after the foundation is proven. |
+| [architecture/CHARLES_MINSKY.md](architecture/CHARLES_MINSKY.md) | The next-generation cognitive stratum: six mechanisms layered on the current architecture. **One (dynamic salience) has shipped; the other five (frames, competitive hypotheses, dreaming, metamemory, knowledge speciation) remain proposed.** Gated on scale + real-data validation; the blueprint for after the foundation is proven. |
 
 ## Roadmap
 | Doc | What it's for |
 |---|---|
 | [roadmap/ROADMAP.md](roadmap/ROADMAP.md) | The 8.5→9.5 roadmap: Tier-1/2 reasoning capabilities and the product tier (connectors, permissions, query UI, admin, executable procedures). Shipped foundation collapsed into §0. |
+| [roadmap/OPEN_ISSUES.md](roadmap/OPEN_ISSUES.md) | **Start here if you're picking up the work.** Open issues, risks, and the real-data validation playbook — a developer/agent-facing register (symptom → code location → measurement → fix → acceptance), led by the #1 unproven risk: the system has never run on real company data at volume. |
 | [roadmap/EFFICIENCY_REVIEW.md](roadmap/EFFICIENCY_REVIEW.md) | The engine-efficiency review packet — throughput, the model lanes, and the per-lane throttle work. |
 
 ## Subsystems
