@@ -17,6 +17,7 @@ import { confidenceLabel } from "./confidence.js";
 import { config } from "./config.js";
 import { getHealsForEdge } from "./heal-audit.js";
 import { ensureVisibilityCache, maxConfiguredRole, roleRank, type Role } from "./access.js";
+import { findUngroundedTerms } from "./answer-grounding.js";
 
 export interface Citation {
   n: number;
@@ -56,6 +57,12 @@ export interface Answer {
   confidenceLabel: "high" | "medium" | "low";
   citations: Citation[];
   usedGraph: boolean;
+  /**
+   * Name-like terms the deterministic grounding guard found in the answer that appear in NO source,
+   * graph fact, or the question — a hallucination signal. Present (and non-empty) only when the guard
+   * fired; its presence means `confidence` was already dampened. Absent = nothing suspect was found.
+   */
+  ungrounded?: string[];
   /** Present only when the caller asked for explain=true. */
   explain?: ExplainTrace;
 }
@@ -75,7 +82,9 @@ export function aggregateConfidence(items: Array<{ score?: number; confidence?: 
     wsum += w;
     csum += w * (it.confidence as number);
   }
-  return wsum > 0 ? Math.min(1, csum / wsum) : 0;
+  // Clamp BOTH ends: global-mode evidence uses Qdrant cosine scores as confidences, which can be
+  // negative on a weak match — without the lower bound Answer.confidence could go below 0 (contract: 0..1).
+  return wsum > 0 ? Math.max(0, Math.min(1, csum / wsum)) : 0;
 }
 
 function refusal(question: string, mode: QueryMode): Answer {
@@ -91,7 +100,14 @@ function refusal(question: string, mode: QueryMode): Answer {
 }
 
 const SYSTEM_LOCAL =
-  "You are the company brain. Answer the QUESTION using ONLY the SOURCES and KNOWN FACTS provided. " +
+  "You are the company brain. Answer the QUESTION using ONLY the SOURCES and KNOWN FACTS provided.\n" +
+  "GROUNDING RULES (critical — a confidently wrong detail is worse than admitting you don't know):\n" +
+  "- Do NOT introduce any name, surname, full name, number, date, title, team, or attribute that does " +
+  "not appear verbatim in the SOURCES or KNOWN FACTS. If a person or thing is named only partially " +
+  "(e.g. a first name with no surname), use exactly that — never complete, guess, or invent the rest.\n" +
+  "- Every person, system, and entity you name must appear in the provided material. If a detail is " +
+  "not there, omit it — never fill it in from general knowledge or plausible assumption.\n" +
+  "- Prefer the exact wording from the material for names and identifiers.\n" +
   "Cite the sources you use inline as [n]. Use only CURRENT facts — never use a fact marked retired. " +
   "Some facts are marked [INFERRED] — these are the brain's own derivations, NOT directly stated; you " +
   "may use them but must make clear they are inferred (e.g. 'this appears to follow…'), and defer to a " +
@@ -101,7 +117,25 @@ const SYSTEM_LOCAL =
 
 const SYSTEM_GLOBAL =
   "You are the company brain. Answer this high-level QUESTION using ONLY the THEME SUMMARIES provided. " +
+  "Do NOT introduce any name, number, or specific that is not present in the THEME SUMMARIES — if a " +
+  "detail is not there, leave it out rather than guess. " +
   "Cite the themes you use inline as [n]. If they don't cover the question, say so. Be concise.";
+
+/**
+ * Run the deterministic grounding guard over a synthesized answer. When it finds name-like terms that
+ * are absent from everything the model was given, it dampens the confidence and returns the suspect
+ * terms; otherwise it returns the confidence untouched. A SIGNAL only — it never rewrites the answer.
+ */
+function applyGroundingGuard(
+  answer: string,
+  confidence: number,
+  grounding: string
+): { confidence: number; ungrounded?: string[] } {
+  if (!config.answerGroundingGuard) return { confidence };
+  const ungrounded = findUngroundedTerms(answer, grounding);
+  if (ungrounded.length === 0) return { confidence };
+  return { confidence: confidence * config.answerUngroundedPenalty, ungrounded };
+}
 
 async function answerLocal(
   question: string,
@@ -146,18 +180,24 @@ async function answerLocal(
   const evidence = r.passages.length
     ? r.passages.map((p) => ({ score: p.score, confidence: p.confidence }))
     : r.context.entities.map((e) => ({ confidence: e.confidence }));
-  const confidence = aggregateConfidence(evidence);
+  const rawConfidence = aggregateConfidence(evidence);
+
+  // Deterministic grounding guard: penalize (and surface) any name the model invented that isn't in
+  // the sources, the graph facts, or the question — off the LLM lane, so it costs nothing at scale.
+  const finalAnswer = answer || "(the brain could not generate an answer from the retrieved material)";
+  const guard = applyGroundingGuard(finalAnswer, rawConfidence, `${question}\n${sourcesBlock}\n${factsBlock}`);
 
   const explain = opts.explain ? await buildExplainTrace(mode, r, opts.at ?? null) : undefined;
 
   return {
     question,
     mode,
-    answer: answer || "(the brain could not generate an answer from the retrieved material)",
-    confidence,
-    confidenceLabel: confidenceLabel(confidence),
+    answer: finalAnswer,
+    confidence: guard.confidence,
+    confidenceLabel: confidenceLabel(guard.confidence),
     citations,
     usedGraph: r.usedGraph,
+    ungrounded: guard.ungrounded,
     explain,
   };
 }
@@ -223,16 +263,20 @@ async function answerGlobal(question: string, k: number): Promise<Answer> {
   });
 
   // Community summaries are derived; use the retrieval score as a confidence proxy.
-  const confidence = aggregateConfidence(comms.map((c) => ({ score: c.score, confidence: c.score })));
+  const rawConfidence = aggregateConfidence(comms.map((c) => ({ score: c.score, confidence: c.score })));
+
+  const finalAnswer = answer || "(the brain could not generate an answer from the theme summaries)";
+  const guard = applyGroundingGuard(finalAnswer, rawConfidence, `${question}\n${block}`);
 
   return {
     question,
     mode: "global",
-    answer: answer || "(the brain could not generate an answer from the theme summaries)",
-    confidence,
-    confidenceLabel: confidenceLabel(confidence),
+    answer: finalAnswer,
+    confidence: guard.confidence,
+    confidenceLabel: confidenceLabel(guard.confidence),
     citations,
     usedGraph: true,
+    ungrounded: guard.ungrounded,
   };
 }
 

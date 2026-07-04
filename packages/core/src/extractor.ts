@@ -3,7 +3,7 @@ import { z } from "zod";
 import { zodToJsonSchema } from "zod-to-json-schema";
 import "dotenv/config";
 import { config } from "./config.js";
-import { throttle, isRateLimit, sleep } from "./throttle.js";
+import { throttle, isRateLimit, sleep, withTimeout } from "./throttle.js";
 import { recordLaneCall, recordLaneTokens } from "./llm-telemetry.js";
 import { loadAliases, formatAliasHint } from "./alias.js";
 import {
@@ -61,10 +61,13 @@ const RawFragmentSchema = z.object({
   document_date: z
     .string()
     .default(() => new Date().toISOString().split("T")[0]),
-  nodes: z.array(z.object({ id: z.string(), type: z.string(), label: z.string() })),
-  edges: z.array(
-    z.object({ source: z.string(), target: z.string(), type: z.string(), description: z.string().default("") })
-  ),
+  // Lenient by design: a missing array (the model returns "{}", a refusal, or a thinking-only reply)
+  // defaults to empty instead of throwing a ZodError that would fail the WHOLE batch. label falls back
+  // to "" so one under-specified node doesn't sink the fragment either (sanitizeFragment still validates).
+  nodes: z.array(z.object({ id: z.string(), type: z.string(), label: z.string().default("") })).default([]),
+  edges: z
+    .array(z.object({ source: z.string(), target: z.string(), type: z.string(), description: z.string().default("") }))
+    .default([]),
 });
 type RawFragment = z.infer<typeof RawFragmentSchema>;
 
@@ -114,7 +117,10 @@ const nvidiaKeys = (
 // One OpenAI client per key, all pointing at NVIDIA's base URL. Falls back to a single (possibly
 // keyless) client so nothing breaks when no key is configured.
 const extractionClients: OpenAI[] = (nvidiaKeys.length ? nvidiaKeys : [process.env.NVIDIA_API_KEY ?? ""]).map(
-  (apiKey) => new OpenAI({ apiKey, baseURL: config.nvidiaBaseUrl })
+  // timeout: the SDK aborts a stalled request (incl. a wedged stream) at llmTimeoutMs, freeing the socket
+  // — the extraction lane previously honored NO timeout and could hang the 24×7 ingest loop for minutes.
+  // maxRetries: 0 — callWithRetry owns retry + 429 key-failover; the SDK's hidden retries would muddy it.
+  (apiKey) => new OpenAI({ apiKey, baseURL: config.nvidiaBaseUrl, timeout: config.llmTimeoutMs, maxRetries: 0 })
 );
 
 // The primary client. Also imported elsewhere (e.g. node-summary generation), so keep this export.
@@ -283,7 +289,9 @@ export async function callWithRetry<T>(
       await throttle("extraction");
       tCall = Date.now();
       waited = tCall - tQueue;
-      const result = await fn(clients[clientIdx % n]);
+      // Bound the call: the extraction lane must honor llmTimeoutMs like every other lane (withRetry in
+      // llm.ts already does). Without this a non-streaming create() could hang on a stalled provider.
+      const result = await withTimeout(fn(clients[clientIdx % n]), config.llmTimeoutMs, "extraction");
       recordLaneCall("extraction", Date.now() - tCall, waited, false, true);
       return result;
     } catch (err) {
@@ -336,7 +344,7 @@ function buildParams(systemPrompt: string, jsonSchema: object, unstructuredText:
  * safe across providers. Lenient-parse then sanitize (§2.1): an unknown type costs only its own
  * node/edge (recorded as an ontology proposal), never the whole fragment.
  */
-function parseFragment(raw: string): { fragment: GraphFragment; mentions: OntologyMention[] } {
+export function parseFragment(raw: string): { fragment: GraphFragment; mentions: OntologyMention[] } {
   let s = raw;
   const lastThink = s.lastIndexOf("</think>");
   if (lastThink !== -1) s = s.slice(lastThink + "</think>".length);
@@ -344,7 +352,45 @@ function parseFragment(raw: string): { fragment: GraphFragment; mentions: Ontolo
   const first = s.indexOf("{");
   const last = s.lastIndexOf("}");
   if (first !== -1 && last > first) s = s.slice(first, last + 1);
-  return sanitizeFragment(RawFragmentSchema.parse(JSON.parse(s)));
+  try {
+    return sanitizeFragment(RawFragmentSchema.parse(JSON.parse(s)));
+  } catch (err) {
+    // FAIL SAFE: a truncated / malformed response must NEVER throw uncaught here — that would fail the
+    // whole ingest batch (DLQ + re-running the most expensive LLM call up to 3×), losing every
+    // well-formed fact with it. Yield an empty fragment so the docs finalize cleanly; log it at WARN so
+    // truncation stays observable (an operator can lower dailyBatchSize or raise extractionMaxTokens).
+    const looksTruncated = s.length > 0 && !s.trimEnd().endsWith("}");
+    log.warn("extraction fragment parse failed — yielding empty fragment (batch preserved)", {
+      err: (err as Error).message,
+      rawLen: raw.length,
+      looksTruncated,
+      preview: s.slice(0, 160),
+    });
+    return { fragment: { document_date: new Date().toISOString().split("T")[0], nodes: [], edges: [] }, mentions: [] };
+  }
+}
+
+/**
+ * Wrap a streaming async-iterable with a per-chunk INACTIVITY timeout: if no chunk arrives within `ms`,
+ * abort the iterator and throw. The client's total `timeout` is a coarser backstop; this catches a
+ * stream that opens then stalls mid-way, promptly and regardless of SDK-version streaming semantics.
+ */
+async function* streamWithInactivityTimeout<T>(it: AsyncIterable<T>, ms: number, label: string): AsyncGenerator<T> {
+  const iterator = it[Symbol.asyncIterator]();
+  try {
+    while (true) {
+      const { value, done } = await withTimeout(iterator.next(), ms, `${label} (stream inactivity)`);
+      if (done) return;
+      yield value as T;
+    }
+  } catch (err) {
+    try {
+      await iterator.return?.();
+    } catch {
+      /* best-effort abort of the underlying stream */
+    }
+    throw err;
+  }
 }
 
 /**
@@ -402,7 +448,7 @@ async function extractSample(
   )) as unknown as AsyncIterable<any>;
 
   let fullJsonBuffer = "";
-  for await (const chunk of completion) {
+  for await (const chunk of streamWithInactivityTimeout(completion, config.llmTimeoutMs, "extraction")) {
     // `reasoning_content` is an NVIDIA streaming extension not in the base Delta type.
     const reasoning = (chunk.choices[0]?.delta as any)?.reasoning_content;
     if (reasoning) process.stdout.write(`[Reasoning]: ${reasoning}`);

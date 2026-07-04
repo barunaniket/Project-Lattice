@@ -168,8 +168,16 @@ async function saveCoexistMemo(key: string): Promise<void> {
   );
 }
 
+const todayIso = (): string => new Date().toISOString().slice(0, 10);
+
 /** Atomically retire one stale edge + write its audit record. Returns true if it acted. */
 async function retire(c: Candidate, reasoning: JudgeVerdict): Promise<boolean> {
+  // Guard the retirement date. A cardinality-breach candidate can carry a null/empty/Infinity valid_from
+  // (a legacy or undated newer holder). Writing THAT as valid_to would either leave the edge ACTIVE
+  // (valid_to = Infinity → a "retired" edge that isn't, so the breach is falsely reported resolved) or
+  // corrupt the window (valid_to = "" → an integrity bad_window that then flaps). Fall back to today so
+  // the edge is genuinely retired. A normal supersession carries a real date and passes through unchanged.
+  const validTo = c.newValidFrom && c.newValidFrom !== config.validToInfinity ? c.newValidFrom : todayIso();
   return graphMutationLock.runExclusive(() =>
     withSession((session) =>
       session.executeWrite(async (tx) => {
@@ -183,7 +191,7 @@ async function retire(c: Candidate, reasoning: JudgeVerdict): Promise<boolean> {
             target: c.retireTarget,
             type: c.retireType,
             inf: config.validToInfinity,
-            newValidFrom: c.newValidFrom,
+            newValidFrom: validTo,
           }
         );
         if (Number(res.records[0]?.get("n") ?? 0) === 0) return false;
@@ -200,7 +208,7 @@ async function retire(c: Candidate, reasoning: JudgeVerdict): Promise<boolean> {
           "timeline",
           `${c.retireSource}-[${c.retireType}]->${c.retireTarget}`,
           before,
-          { newValidTo: c.newValidFrom, pattern: c.pattern, supersededBy: c.newerLabel },
+          { newValidTo: validTo, pattern: c.pattern, supersededBy: c.newerLabel },
           reasoning
         );
         log.info("retired superseded edge (LLM-confirmed)", {
@@ -285,8 +293,11 @@ export async function runTimelineHealer(ctx?: HealContext): Promise<number> {
     judgeCalls += calls;
 
     if (!supersedes) {
-      await saveCoexistMemo(memo);
-      coexistMemo.add(memo);
+      // Only settle a CONFIDENT COEXIST; an unparseable judge (confidence:0) is re-judged next cycle.
+      if (trace.confidence > 0) {
+        await saveCoexistMemo(memo);
+        coexistMemo.add(memo);
+      }
       continue;
     }
 

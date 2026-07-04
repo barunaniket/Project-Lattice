@@ -114,14 +114,22 @@ export class Scheduler {
         }
 
         if (!this.stopped) {
-          let delay = nextDelay();
-          hb.intervalMs = delay; // hot-reloaded cadence shows up in /health's freshness window too
-          // A wake arrived mid-run: the tick that just finished started BEFORE the mutation that
-          // woke us, so rerun promptly instead of waiting out the full interval.
-          if (state.wakeRequested) {
-            state.wakeRequested = false;
-            delay = Math.min(delay, state.wakeDelayMs);
-            state.wakePending = true;
+          let delay: number;
+          try {
+            delay = nextDelay();
+            hb.intervalMs = delay; // hot-reloaded cadence shows up in /health's freshness window too
+            // A wake arrived mid-run: the tick that just finished started BEFORE the mutation that
+            // woke us, so rerun promptly instead of waiting out the full interval.
+            if (state.wakeRequested) {
+              state.wakeRequested = false;
+              delay = Math.min(delay, state.wakeDelayMs);
+              state.wakePending = true;
+            }
+          } catch (err) {
+            // nextDelay() reads a (possibly hot-reloaded) config thunk. If it ever throws, the loop must
+            // NOT die silently — fall back to a safe interval so this 24×7 loop keeps rescheduling.
+            log.error("loop reschedule failed; using fallback interval", { loop: name, err });
+            delay = 60_000;
           }
           state.timer = setTimeout(() => void state.tick(), delay);
         }

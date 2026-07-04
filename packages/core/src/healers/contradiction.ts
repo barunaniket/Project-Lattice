@@ -98,19 +98,21 @@ async function detect(scope?: Set<string> | null): Promise<Conflict[]> {
 }
 
 async function loadMemo(): Promise<Set<string>> {
+  // TTL: only memos newer than the cutoff are "settled"; expired ones drop so the pair is re-judged —
+  // a wrong/low-confidence COEXIST verdict self-corrects instead of being permanent. (The created_at was
+  // written but never read here — the self-correction the other healers have was missing.)
+  const cutoff = Date.now() - config.coexistMemoTtlMs;
   return withSession(async (s) => {
-    const res = await s.run(`MATCH (p:CoexistEdgePair) RETURN p.key AS key`);
+    const res = await s.run(`MATCH (p:CoexistEdgePair) WHERE coalesce(p.created_at, 0) > $cutoff RETURN p.key AS key`, {
+      cutoff,
+    });
     return new Set(res.records.map((r) => r.get("key") as string));
   });
 }
 
 async function memoize(key: string): Promise<void> {
-  await withSession((s) =>
-    s.run(`MERGE (p:CoexistEdgePair { key: $key }) ON CREATE SET p.created_at = $now`, {
-      key,
-      now: Date.now(),
-    })
-  );
+  // SET (not ON CREATE SET) so a re-confirmed COEXIST refreshes its TTL clock.
+  await withSession((s) => s.run(`MERGE (p:CoexistEdgePair { key: $key }) SET p.created_at = $now`, { key, now: Date.now() }));
 }
 
 /** Pick which of the reciprocal edges to retire: lower authority, then older, then the b->a edge. */
@@ -226,8 +228,12 @@ export async function runContradictionHealer(ctx?: HealContext): Promise<number>
     judgeCalls += calls;
 
     if (!verdict) {
-      await memoize(key);
-      memo.add(key);
+      // Only settle on a CONFIDENT negative. An unparseable judge response fails safe to confidence:0;
+      // memoizing that would freeze the pair on a non-answer — skip the memo and re-judge next cycle.
+      if (trace.confidence > 0) {
+        await memoize(key);
+        memo.add(key);
+      }
       continue;
     }
 

@@ -93,8 +93,13 @@ async function detect(scope: Set<string> | null): Promise<Candidate[]> {
 }
 
 async function loadMemo(): Promise<Set<string>> {
+  // TTL: a settled "no causal link" is re-judged after this window so a wrong/low-confidence verdict
+  // self-corrects. (created_at was written but never read — the self-correction was missing.)
+  const cutoff = Date.now() - config.causalMemoTtlMs;
   return withSession(async (session) => {
-    const res = await session.run(`MATCH (p:NonCausalPair) RETURN p.key AS key`);
+    const res = await session.run(`MATCH (p:NonCausalPair) WHERE coalesce(p.created_at, 0) > $cutoff RETURN p.key AS key`, {
+      cutoff,
+    });
     return new Set(res.records.map((r) => r.get("key") as string));
   });
 }
@@ -189,8 +194,11 @@ export async function runCausalAnalysis(ctx?: HealContext): Promise<number> {
     judgeCalls += 1;
 
     if (!trace.verdict) {
-      await saveMemo(key);
-      memo.add(key);
+      // Only settle a CONFIDENT "no link"; an unparseable judge (confidence:0) is re-judged next cycle.
+      if (trace.confidence > 0) {
+        await saveMemo(key);
+        memo.add(key);
+      }
       continue;
     }
     if (await commit(c, trace)) linked += 1;

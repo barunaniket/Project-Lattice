@@ -109,10 +109,14 @@ async function applyRepair(repair: Repair): Promise<void> {
         await recordHeal(tx, "integrity", `${edge.from}-[${edge.type}]->${edge.to}`, before, { action: kind });
 
         if (kind === "bad_window") {
+          // A window with valid_to < valid_from is malformed. CLOSE it (valid_to = valid_from → retired)
+          // rather than re-open it to Infinity: setting it active-forever would resurrect a possibly-
+          // retired edge as a CURRENT fact with no judge — against the "never assert current on a
+          // heuristic alone" invariant. Retiring is the fail-safe direction; a real fact re-asserts later.
           await tx.run(
             `MATCH (a:LatticeNode { id: $from })-[r:CONNECTION { type: $type }]->(b:LatticeNode { id: $to })
-             SET r.valid_to = $inf`,
-            { from: edge.from, to: edge.to, type: edge.type, inf: config.validToInfinity }
+             SET r.valid_to = r.valid_from`,
+            { from: edge.from, to: edge.to, type: edge.type }
           );
         } else {
           // dangling + self_loop -> remove the offending edge.

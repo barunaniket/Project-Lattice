@@ -396,12 +396,16 @@ export async function runDedupHealer(ctx?: HealContext): Promise<number> {
     }
     judgeCalls += calls;
     if (!verdict) {
-      await saveDistinctMemo(key);
-      distinctMemo.add(key);
-      // Strong structural signal but the judge said DISTINCT -> don't lose it silently; surface for a
-      // human. (The Metrics Service / Metrics API split is exactly this case.)
-      if (c.sim >= config.dedupReviewSimThreshold) {
-        await proposeMerge(c.a.id, c.b.id, c.a.label, c.b.label, c.sim, "high similarity but judge ruled distinct");
+      // Only settle a CONFIDENT DISTINCT; an unparseable judge (confidence:0) is re-judged next cycle
+      // (memoizing it would freeze the split — and skip the human review-proposal — on a non-answer).
+      if (trace.confidence > 0) {
+        await saveDistinctMemo(key);
+        distinctMemo.add(key);
+        // Strong structural signal but the judge said DISTINCT -> don't lose it silently; surface for a
+        // human. (The Metrics Service / Metrics API split is exactly this case.)
+        if (c.sim >= config.dedupReviewSimThreshold) {
+          await proposeMerge(c.a.id, c.b.id, c.a.label, c.b.label, c.sim, "high similarity but judge ruled distinct");
+        }
       }
       continue;
     }

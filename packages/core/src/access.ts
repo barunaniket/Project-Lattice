@@ -129,6 +129,9 @@ export interface VisibilityRule {
 
 let ruleCache: Map<string, Role> | null = null;
 let ruleCacheAt = 0;
+// True when we have NEVER successfully loaded rules and the last load attempt threw. In that state the
+// accessors below fail CLOSED (deny all but admin) instead of treating "no cache" as "no rules = open".
+let ruleCacheLoadFailed = false;
 const RULE_TTL_MS = 60_000;
 
 export async function ensureVisibilityCache(): Promise<void> {
@@ -146,14 +149,23 @@ export async function ensureVisibilityCache(): Promise<void> {
     });
     ruleCache = next;
     ruleCacheAt = Date.now();
+    ruleCacheLoadFailed = false;
   } catch (err) {
-    log.warn("visibility rule cache refresh failed; keeping previous rules", { err: (err as Error).message });
-    if (ruleCache === null) ruleCache = new Map();
+    // FAIL CLOSED on a COLD-START failure: never install a permissive empty cache (that would make every
+    // source class world-visible — a real leak, since passages come from Qdrant even when the Memgraph
+    // rule query fails). Mark the load failed so the accessors deny all but admin until a load succeeds.
+    // If we already have a prior good cache, keep serving it (last-known-good), as before.
+    log.warn("visibility rule cache refresh failed", {
+      err: (err as Error).message,
+      failClosed: ruleCache === null,
+    });
+    if (ruleCache === null) ruleCacheLoadFailed = true;
   }
 }
 
 /** The minimum role needed to see a fact of this source class (default: viewer — open unless ruled). */
 export function minRoleForClass(sourceClass: string | null | undefined): Role {
+  if (ruleCacheLoadFailed) return "admin"; // rules never loaded (cold-start failure) — fail closed
   if (!sourceClass) return "viewer"; // legacy/unclassed facts stay at the default tier
   return ruleCache?.get(sourceClass) ?? "viewer";
 }
@@ -173,6 +185,7 @@ export function canSeeInferred(role: Role): boolean {
 
 /** The highest role any rule demands (viewer when no rules exist). Also gates global/community mode. */
 export function maxConfiguredRole(): Role {
+  if (ruleCacheLoadFailed) return "admin"; // fail closed: global mode & inferred facts gate to admin
   let max: Role = "viewer";
   for (const role of ruleCache?.values() ?? []) if (RANK[role] > RANK[max]) max = role;
   return max;

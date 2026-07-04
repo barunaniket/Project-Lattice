@@ -233,19 +233,24 @@ interface BrainBatchDoc { id: string; text: string; documentDate: string; chunkC
 async function claimBrainBatch(): Promise<BrainBatchDoc[]> {
   const now = Date.now();
   return withSession(async (session) => {
-    // Oldest waiting doc → its date + age decide the flush.
+    // Oldest waiting doc → its date + age decide the flush. Skip docs still in backoff (next_attempt_at
+    // in the future) so a failed/poison batch isn't re-claimed before its backoff elapses.
     const head = await session.run(
       `MATCH (d:IngestDoc { status: 'ready_brain' })
+       WHERE coalesce(d.next_attempt_at, 0) <= $now
        RETURN d.document_date AS date, d.created_at AS createdAt
-       ORDER BY d.created_at ASC LIMIT 1`
+       ORDER BY d.created_at ASC LIMIT 1`,
+      { now }
     );
     if (head.records.length === 0) return [];
     const date = head.records[0].get("date");
     const oldestAt = Number(head.records[0].get("createdAt") ?? now);
 
     const cnt = await session.run(
-      `MATCH (d:IngestDoc { status: 'ready_brain', document_date: $date }) RETURN count(d) AS n`,
-      { date }
+      `MATCH (d:IngestDoc { status: 'ready_brain', document_date: $date })
+       WHERE coalesce(d.next_attempt_at, 0) <= $now
+       RETURN count(d) AS n`,
+      { date, now }
     );
     const count = Number(cnt.records[0]?.get("n") ?? 0);
     const aged = now - oldestAt >= config.dailyBatchMaxWaitMs;
@@ -255,6 +260,7 @@ async function claimBrainBatch(): Promise<BrainBatchDoc[]> {
     const limit = Math.max(1, Math.floor(config.dailyBatchSize));
     const res = await session.run(
       `MATCH (d:IngestDoc { status: 'ready_brain', document_date: $date })
+       WHERE coalesce(d.next_attempt_at, 0) <= $now
        WITH d ORDER BY d.created_at ASC LIMIT ${limit}
        SET d.status = 'processing_brain', d.claimed_at = $now
        RETURN d.id AS id, d.text AS text, d.document_date AS documentDate,
@@ -279,16 +285,26 @@ async function claimBrainBatch(): Promise<BrainBatchDoc[]> {
 
 /** Reset a failed batch's docs to `ready_brain` (retry) or `failed` (DLQ) when attempts exhausted. */
 async function failBrainBatch(docs: BrainBatchDoc[], err: Error): Promise<void> {
+  const now = Date.now();
   for (const d of docs) {
     const nextAttempts = d.attempts + 1;
     const exhausted = nextAttempts >= config.maxIngestAttempts;
+    // Exponential backoff so a POISON batch doesn't tight-loop the most expensive LLM call every
+    // ingest-brain tick (the single-doc path already backs off; the batch path did not). claimBrainBatch
+    // honors next_attempt_at, so a failed batch waits before it is re-claimed.
+    const nextAttemptAt = now + config.ingestBackoffBaseMs * 2 ** d.attempts;
     await withSession((s) =>
-      s.run(`MATCH (x:IngestDoc { id: $id }) SET x.attempts = $nextAttempts, x.status = $status, x.error = $error`, {
-        id: d.id,
-        nextAttempts,
-        status: exhausted ? "failed" : "ready_brain",
-        error: err.message,
-      })
+      s.run(
+        `MATCH (x:IngestDoc { id: $id })
+         SET x.attempts = $nextAttempts, x.status = $status, x.error = $error, x.next_attempt_at = $nextAttemptAt`,
+        {
+          id: d.id,
+          nextAttempts,
+          status: exhausted ? "failed" : "ready_brain",
+          error: err.message,
+          nextAttemptAt,
+        }
+      )
     );
   }
   log.warn("brain batch failed", { docs: docs.length, err: err.message });
@@ -303,6 +319,9 @@ export async function drainBrainBatchOnce(): Promise<number> {
   const batch = await claimBrainBatch();
   if (batch.length === 0) return 0;
 
+  // Phase 1 — the EXPENSIVE shared step: extract the combined text in ONE call and commit atomically. A
+  // failure here means NOTHING was committed, so the whole batch legitimately retries (now with backoff).
+  let entityIds: string[];
   try {
     const combined = batch
       .map((d, i) => `=== message ${i + 1} (${d.documentDate}) ===\n${d.text}`)
@@ -318,19 +337,37 @@ export async function drainBrainBatchOnce(): Promise<number> {
     // source class; attribute the batch's facts to its provenance.
     const embeddings = await precomputeFragmentEmbeddings(fragment);
     await graphMutationLock.runExclusive(() => reconcileAndCommitGraph(fragment, batch[0].prov, embeddings));
-
-    // Bridge: link each message's chunks to the batch's entities (coarse — same-day related msgs).
-    const entityIds = fragment.nodes.map((n) => n.id);
-    for (const d of batch) {
-      if (d.chunkCount > 0) await setChunkEntities(d.id, d.chunkCount, entityIds);
-      await markDone(d.id);
-    }
-    log.info("brain batch ingested", { messages: batch.length, date: batch[0].documentDate, entities: entityIds.length });
-    return batch.length;
+    entityIds = fragment.nodes.map((n) => n.id);
   } catch (err) {
     await failBrainBatch(batch, err as Error);
     return 0;
   }
+
+  // Phase 2 — per-doc finalize. The facts are ALREADY committed (and reconcile is idempotent), so a
+  // per-doc chunk-link / mark-done failure must NOT roll back the batch: doing so would re-run the
+  // expensive extraction AND spuriously drive healthy, already-committed sibling docs into the DLQ.
+  // Finalize each doc independently; a failure resets only THAT doc (safe to re-process — idempotent).
+  let done = 0;
+  for (const d of batch) {
+    try {
+      if (d.chunkCount > 0) await setChunkEntities(d.id, d.chunkCount, entityIds);
+      await markDone(d.id);
+      done += 1;
+    } catch (err) {
+      await failBrainBatch([d], err as Error); // reset only this doc, not its committed siblings
+      log.warn("brain batch: per-doc finalize failed (facts already committed)", {
+        id: d.id,
+        err: (err as Error).message,
+      });
+    }
+  }
+  log.info("brain batch ingested", {
+    messages: batch.length,
+    finalized: done,
+    date: batch[0].documentDate,
+    entities: entityIds.length,
+  });
+  return done;
 }
 
 /**

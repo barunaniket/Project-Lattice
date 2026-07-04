@@ -16,6 +16,29 @@ import type { Lane } from "./llm-telemetry.js";
 
 export const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
+/**
+ * Reject after `ms` if `p` hasn't settled — a hard ceiling on any single async op (an LLM call, a
+ * stream open). The timer is cleared on settle so it never leaks or holds the event loop open. NOTE:
+ * this rejects the wrapper but does NOT abort the underlying request; pair it with the client's own
+ * `timeout` (AbortSignal) when you also need to free the socket. Lives here (dependency-free) so both
+ * llm.ts and extractor.ts can share it without an import cycle.
+ */
+export function withTimeout<T>(p: Promise<T>, ms: number, label: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`Timeout after ${ms}ms: ${label}`)), ms);
+    p.then(
+      (v) => {
+        clearTimeout(timer);
+        resolve(v);
+      },
+      (e) => {
+        clearTimeout(timer);
+        reject(e);
+      }
+    );
+  });
+}
+
 interface LaneChain {
   chain: Promise<void>;
   lastCallAt: number;

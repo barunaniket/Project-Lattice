@@ -193,8 +193,11 @@ export async function runRedundancyHealer(ctx?: HealContext): Promise<number> {
         }
 
         if (!redundant) {
-          await saveMemo(key);
-          memo.add(key);
+          // Only settle a CONFIDENT non-redundant verdict; an unparseable judge (confidence:0) re-judges.
+          if (trace.confidence > 0) {
+            await saveMemo(key);
+            memo.add(key);
+          }
           continue;
         }
 

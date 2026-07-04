@@ -12,7 +12,7 @@ import OpenAI from "openai";
 import { openai } from "./extractor.js";
 import { config } from "./config.js";
 import { createLogger } from "./logger.js";
-import { sleep, throttle, isRateLimit } from "./throttle.js";
+import { sleep, throttle, isRateLimit, withTimeout } from "./throttle.js";
 import { laneFor, recordLaneCall, recordLaneTokens } from "./llm-telemetry.js";
 
 const log = createLogger("llm");
@@ -80,22 +80,6 @@ export async function withRetry<T>(label: string, op: () => Promise<T>): Promise
   }
   log.error("llm call exhausted retries", { label, err: lastErr });
   throw lastErr;
-}
-
-function withTimeout<T>(p: Promise<T>, ms: number, label: string): Promise<T> {
-  return new Promise<T>((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error(`Timeout after ${ms}ms: ${label}`)), ms);
-    p.then(
-      (v) => {
-        clearTimeout(timer);
-        resolve(v);
-      },
-      (e) => {
-        clearTimeout(timer);
-        reject(e);
-      }
-    );
-  });
 }
 
 /**
@@ -189,11 +173,43 @@ function jsonInstruction(positive: string, negative: string): string {
   );
 }
 
+/** Escape a keyword for safe embedding in a RegExp (verdict keywords are alphabetic today — belt & braces). */
+function escapeRe(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+// Negators that flip a following positive keyword ("NO MATCH", "NOT A MATCH", "DOES NOT MATCH", "ISN'T…").
+const NEGATOR = `(?:NO|NOT|NEVER|CANNOT|CAN'?T|DO(?:ES|N)?'?T|DID(?:N)?'?T|IS(?:N)?'?T|ARE(?:N)?'?T|WAS(?:N)?'?T|WERE(?:N)?'?T)`;
+
+/**
+ * Classify an uppercased judge decision into positive (true) / negative (false) / unknown (null).
+ * Uses WORD-BOUNDARY matching and — crucially — detects a NEGATOR before the positive keyword. The old
+ * `includes(positive) && !includes(negative)` read "NO MATCH" / "NOT A MATCH" as a positive MATCH,
+ * which is fail-UNSAFE on a destructive heal (it would drive a wrong merge or retirement). Ambiguous
+ * (both keywords, or neither present) → null, so the caller fails safe.
+ */
+export function classifyDecision(decision: string, positive: string, negative: string): boolean | null {
+  const D = (decision ?? "").toUpperCase();
+  const pos = escapeRe(positive.toUpperCase());
+  const neg = escapeRe(negative.toUpperCase());
+  // Leading word-boundary only (no trailing) so a suffixed form still matches — "MATCHES" for "MATCH",
+  // "COEXISTS" for "COEXIST" — while a mid-word hit like "REMATCH"/"MISMATCH" is still excluded.
+  const hasPos = new RegExp(`\\b${pos}`).test(D);
+  const hasNeg = new RegExp(`\\b${neg}`).test(D);
+  if (hasPos && !hasNeg) {
+    const negated = new RegExp(`\\b${NEGATOR}\\b\\s+(?:A\\s+|AN\\s+|THE\\s+)?${pos}`).test(D);
+    return !negated;
+  }
+  if (hasNeg && !hasPos) return false;
+  return null; // neither, or both keywords present — not a clear verdict
+}
+
 /**
  * Parse a judge response into a JudgeVerdict. Robust to three shapes: (1) the JSON contract above;
- * (2) a bare keyword (older/looser models); (3) garbage. On an unparseable response we FAIL SAFE —
- * verdict:false, confidence:0 — so the caller never mutates on a response it couldn't read. (Network
- * errors are handled separately: withRetry throws and the healer's try/catch fails safe there.)
+ * (2) a bare keyword (older/looser models); (3) garbage. On an unparseable OR ambiguous (incl. negated)
+ * response we FAIL SAFE — verdict:false, confidence:0 — so the caller never mutates on a response it
+ * couldn't cleanly read. (Network errors are handled separately: withRetry throws and the healer's
+ * try/catch fails safe there.)
  */
 export function parseVerdict(raw: string, positive: string, negative: string): JudgeVerdict {
   const text = (raw ?? "").trim();
@@ -201,10 +217,11 @@ export function parseVerdict(raw: string, positive: string, negative: string): J
   if (jsonMatch) {
     try {
       const obj = JSON.parse(jsonMatch[0]) as Record<string, unknown>;
-      const decision = String(obj.verdict ?? obj.decision ?? "").toUpperCase();
-      if (decision.includes(positive) || decision.includes(negative)) {
+      const decision = String(obj.verdict ?? obj.decision ?? "");
+      const v = classifyDecision(decision, positive, negative);
+      if (v !== null) {
         return {
-          verdict: decision.includes(positive) && !decision.includes(negative),
+          verdict: v,
           confidence: clampConf(obj.confidence),
           reasoning: typeof obj.reasoning === "string" ? obj.reasoning : "",
           alternatives: Array.isArray(obj.alternatives) ? obj.alternatives.map((a) => String(a)) : [],
@@ -215,14 +232,9 @@ export function parseVerdict(raw: string, positive: string, negative: string): J
     }
   }
   // Bare-keyword fallback (back-compat with models that ignore the JSON ask).
-  const decision = text.toUpperCase();
-  if (decision.includes(positive) || decision.includes(negative)) {
-    return {
-      verdict: decision.includes(positive) && !decision.includes(negative),
-      confidence: 0.7,
-      reasoning: "",
-      alternatives: [],
-    };
+  const v = classifyDecision(text, positive, negative);
+  if (v !== null) {
+    return { verdict: v, confidence: 0.7, reasoning: "", alternatives: [] };
   }
   // Unparseable -> fail safe (no mutation).
   return { verdict: false, confidence: 0, reasoning: `unparseable judge output: ${text.slice(0, 120)}`, alternatives: [] };
