@@ -62,8 +62,10 @@ The engineering map — architecture, invariants, gotchas, commands — is **[CL
 ## Commercial deployment model
 
 > **This section describes how Lattice is sold and operated. The brain/reasoning/skills/agent layers above
-> are implemented today; the productization pieces marked _(planned)_ — connectors, permissions, the license
-> guardian, the config UI, multi-user LLM serving — are the commercial roadmap, not yet in this codebase.**
+> are implemented today; **v1 of the productization layer has since landed** — import connectors
+> (Slack/Notion/email), access-control (bearer-token RBAC + fact-level visibility), and the config
+> console. The pieces still marked _(planned)_ — the license guardian, multi-user LLM serving, live
+> OAuth/IMAP sync, and full multi-tenant permissions — are the remaining commercial roadmap.**
 
 **Licensed, term-based.** A company buys Lattice for **3 / 6 / 12 / 24 months**. We **set it up directly**
 (white-glove) on their infrastructure.
@@ -73,8 +75,9 @@ locally and **serve many concurrent users** — so the company's data never leav
 LLM serving: planned.)_
 
 **Lifecycle:**
-1. **Configure** — via a **localhost admin console**, we configure the brain for the company: which sources
-   to connect, the model lane, importance thresholds, etc. _(Config UI + source connectors: planned.)_
+1. **Configure** — via the **localhost admin console** (shipped; gateway + console with hot-reload config),
+   we configure the brain for the company: which sources to connect, the model lane, importance
+   thresholds, etc. Import connectors (Slack/Notion/email) are shipped; live OAuth/IMAP sync is planned.
 2. **Bootstrap (~3–5 days)** — the platform runs **idle and ingests the company's history**: it chunks and
    embeds old messages/docs into RAG and builds out the knowledge graph until the knowledge base is "warm."
 3. **Operate** — it then runs continuously, 24×7, as intended: ingesting new messages, self-healing,
@@ -142,10 +145,15 @@ curl localhost:8088/health  # → 200 {"status":"ok"}
 ```bash
 npm run demo                                       # drop 2 sample dated docs into the durable inbox
 npm run backfill -- ./company-export               # bulk-ingest a folder of files (the "bootstrap" path)
+npm run connect:slack  -- ./slack-export           # import a Slack export (comms)
+npm run connect:notion -- ./notion-export          # import a Notion markdown export (docs)
+npm run connect:email  -- ./mail.mbox              # import .eml files / an .mbox archive (comms)
 npm run ingest -- "Priya now owns billing." 2026-06-19   # a single dated message
 npm run ask -- "Who owns billing and what depends on it?"
 npm run insights                                   # proactive risks/gaps the brain found
 npm run howto -- "How do I process a $15k refund?" # execute a confirmed procedure vs the graph
+npm run backup                                     # snapshot the whole graph to backups/<ts>.json (+ Qdrant)
+npm run restore -- backups/<file>.json --yes       # replace the graph from a backup (disaster recovery)
 npm run reset                                       # wipe graph + vector stores for a clean run
 ```
 
@@ -163,18 +171,37 @@ npm run agent:sql  -- "How many deals closed in Q2?"     # read-only, guarded
 
 ## API (daemon, port 8088)
 
+Access-gated when `LATTICE_TOKENS` is configured (bearer-token principals, viewer/editor/admin,
+default-deny routing); fully open otherwise (legacy dev). See **[Access control](#access-control)**.
+
 | Endpoint | Purpose |
 |---|---|
-| `GET /health` · `GET /metrics` | liveness (all loops fresh) · per-loop counters + per-lane LLM telemetry |
-| `GET /graph` | live graph projection (nodes/edges + confidence, heals, queues, counts) — the frontend |
-| `GET /query?q=&k=` | hybrid retrieval: `{ passages, context }` (multi-hop + RAG) |
-| `GET /ask?q=&mode=auto\|local\|global` | a cited, confidence-scored **answer** |
-| `GET /insights` · `/insights/act` | decision-grade proposals · accept/dismiss |
-| `GET /communities` · `/proposed-patterns` | theme summaries · auditor-proposed detectors |
+| `GET /health` · `GET /metrics` | liveness (all loops fresh) · per-loop counters + per-lane LLM telemetry + token/cost estimates |
+| `GET /alerts` · `GET /sources` | operator alerts (lane outages, stalled loops, revert-rate spike, cost burn) · per-source import health |
+| `GET /graph` | live graph projection — **bounded** freshest-first slice (nodes/edges + confidence, heals, queues, counts, `totalNodes`/`truncated`) |
+| `GET /query?q=&k=` · `GET /ask?q=&mode=auto\|local\|global[&at=YYYY-MM-DD][&explain=true]` | hybrid retrieval · a cited, confidence-scored, retired-aware **answer** (point-in-time + explain-trace optional) |
+| `GET /timeline?entity=` · `/impact?entity=` · `/expertise?entity=` | an entity's chronological story · change blast-radius + what-if · who knows most about it |
+| `GET /explain/:healEventId` · `/decay` · `/calibration` | a heal's full judge argument trace · knowledge-decay stats · the confidence-calibration curve |
+| `GET /insights` · `/insights/act` · `/report/knowledge` · `/learning` | risk/gap proposals · accept-dismiss · weekly knowledge digest · self-improvement stats |
+| `GET /contradictions` · `/contradictions/resolve` | open disagreements (both sides' arguments) · settle one |
+| `GET /communities` · `/proposed-patterns` · `/salience` `/salience/spikes` | theme summaries · auditor-proposed detectors · current attention signal |
+| `GET/POST /constraints` · `/ontology` · `/commitments` | formal business-rule constraints (report-only) · core+periphery type system · durable timed follow-ups |
 | `GET /howto?q=` · `/procedures` · `/procedures/act` | resolve a procedure vs the graph · list · confirm/retire |
-| `POST /procedures/run` · `/run/advance` · `GET /procedures/run/:id` | **execute** a procedure step-by-step (live resolution, human-in-loop) · run audit trail |
+| `POST /procedures/run` · `/run/advance` · `GET /procedures/run/:id` | **execute** a procedure step-by-step (five modes incl. durable WAIT; live resolution, human-in-loop) · run audit trail |
+| `GET /whoami` · `/audit` · `GET/POST /access/rules` | your resolved role · query audit log · fact-visibility rules (admin) |
 
 ---
+
+## Access control
+
+**v1, opt-in.** With no `LATTICE_TOKENS` set the daemon is fully open (legacy/dev). Set
+`LATTICE_TOKENS="tok1:alice:admin,tok2:bob:viewer"` (roles `viewer` < `editor` < `admin`; tokens are
+SHA-256-digested, never surfaced via `/config`) and every request needs `Authorization: Bearer <tok>` —
+an unknown/absent token is 401 (anonymous is **not** a viewer). Fact-level visibility rules
+(`:VisibilityRule` keyed on provenance `source_class`, managed via `/access/rules`) are enforced
+**below answer synthesis** — the answer LLM never sees restricted evidence — and routing is
+**default-deny**: an unclassified endpoint is 403. Every content read is logged to `:QueryAudit`
+(`GET /audit`). This is v1 — **not** SSO, DLP, or full multi-tenancy (those remain on the roadmap).
 
 ## Configuration
 
@@ -231,17 +258,25 @@ LATTICE_RUN_DB_TESTS=1 LATTICE_BOLT_URL=bolt://localhost:7688 npx vitest run
 
 **Built today:** the self-healing bitemporal brain + RAG, provenance/confidence, multi-hop retrieval, global
 sensemaking, the cited answer layer, the insights advisor, the self-improvement loops, the agent layer + memory,
-independently-throttled model lanes with per-lane telemetry, and the skills layer with a **live-resolving
-executable-procedure executor** (crash-safe runs, audit trail, draft-and-stage send behind approval) — all
-atomic / audited / reversible / fail-safe, with a test suite green.
+independently-throttled model lanes with per-lane telemetry + cost tracking, and the skills layer with a
+**live-resolving executable-procedure executor** (five step modes incl. durable timed WAIT, crash-safe runs,
+audit trail, draft-and-stage send behind approval) — all atomic / audited / reversible / fail-safe. Tier-1
+reasoning (causal, temporal, uncertainty/calibration, explainability) and most of Tier-2 (ontology learning,
+formal constraints, argumentation, event-driven heal) are in. **Productization v1 has landed:** import
+connectors (Slack/Notion/email, export/file-first), access-control (bearer-token RBAC + fact-level visibility
++ query audit), an "Ask the brain" query panel, operator alerting + source-health, backup/restore, and CI.
 
-**Planned (the productization layer):**
-- **Source connectors** — today data is fed via CLI; real Slack/Gmail/CRM/doc connectors (the "senses") are next.
-- **Permissions / multi-tenancy** — who-can-see-what; required before any real deployment.
-- **Licensing + tamper-protection guardian** — the term license key and lockdown daemon.
-- **Config UI + multi-user LLM serving** — the localhost admin console and concurrent-user model serving.
-- **Scale + accuracy benchmark at volume** — validated today on small/medium graphs.
+**Not yet built:** live OAuth/IMAP connectors; SSO / DLP / full multi-tenant permissions; the licensing +
+tamper-protection guardian; multi-user local LLM serving; GNN augmentation; and most of the next-gen cognitive
+layer (only dynamic salience shipped).
 
-**The thesis:** the hard, differentiated part — a brain that *corrects itself*, *knows its own confidence*, and
-*knows how the company operates* — is the part that's built. Connectors, permissions, and licensing are
-finite, well-understood engineering on top of it.
+**The honest caveat that matters most — real-data validation has not happened.** Everything above is
+*built, typechecked, unit- and integration-tested* — on curated/synthetic datasets with a live LLM judge.
+The system has **never been run on real company data at volume.** The three things that decide whether this
+is a company brain or a very good demo are therefore all **unproven**: (1) extraction *accuracy* on real,
+messy chatter; (2) whether the healing loop makes the graph *converge toward truth* or drift over weeks; and
+(3) whether the LLM lanes can *keep up with, and cost-justify,* a real company's message volume (the
+extraction lane is rate-limited; sustained throughput/cost at scale is untested). The differentiated
+architecture — a brain that corrects itself, knows its own confidence, and knows how the company operates —
+is genuinely built; whether it *works on reality* is the open question, and the next real milestone is a
+sustained run on a real corpus, not more features.

@@ -96,9 +96,11 @@ Lanes are split by **job**, not by input type. Chats and documents both use all 
 | **Embedding** | Mistral (`LATTICE_EMBEDDING_PROVIDER`) | text → vectors | `llm.ts embed/embedBatch` |
 | **Judge** | `minimax-m3:cloud` @ Ollama | confirm heal/gate decisions | `llm.ts judge*` |
 
-- **One global throttle.** `throttle.ts` is a *single* promise chain spacing **all** LLM/embedding
-  calls ≥ `llmMinIntervalMs` (350 ms default) apart. This protects the providers but means the lanes
-  are serialized at the HTTP level, not truly parallel (a known limitation — see §9).
+- **Per-lane throttle.** `throttle.ts` keeps **three independent promise chains** — one per lane
+  (extraction / embedding / judge) — so a free judge/embedding call no longer queues behind the
+  rate-limited extraction lane. Each lane is spaced by its own interval (extraction ~800 ms ≈ 75 RPM,
+  the NVIDIA-safe cap; judge/embedding default 350 ms). Per-lane latency/wait/429s surface at
+  `/metrics`.
 - **Keep the judge off the extraction provider.** The judge runs on Ollama precisely so healing isn't
   starved by extraction's NVIDIA 429s.
 - **Agents use the extraction lane** (NVIDIA, `LATTICE_AGENT_MODEL` or `extractionModel`) — see §7.
@@ -206,17 +208,33 @@ runAllHealers():
   derived `:CAUSES` subgraph (`predictImpact`), and read-only what-if (`whatIf`) — `GET /impact`.
 - **Sensemaking** (`sensemaking.ts`): Louvain community detection + LLM summaries (isolated `:Community`
   nodes + a Qdrant collection) answer "what's the overall state of X?" — healers never touch communities.
+- **Org intelligence (D2)** — deterministic, no-LLM: expertise finding (`/expertise`), change velocity,
+  knowledge silos, and info-flow lag; plus **dynamic salience** (`salience.ts`, `/salience`), an
+  in-memory attention signal (never an input to mutations).
+
+> **Also running but not detailed here** (see [CLAUDE.md](../../CLAUDE.md) + [ROADMAP.md](../roadmap/ROADMAP.md)
+> for the full mechanics): the **Tier-2** layers — ontology learning (`:OntologyType` periphery, §2.1),
+> formal business-rule constraints (`:IntegrityConstraint`, report-only, §2.5), argumentation/
+> contradiction linking (§2.2), and the event-driven heal wake (§2.4 lite) — plus `:Commitment` timed
+> follow-ups and the D6 weekly knowledge digest. All follow the same propose→judge→atomic/audited/
+> reversible discipline as the core.
 
 ---
 
 ## 7. The control plane and the agents
 
-### Sealed daemon + gateway BFF
-- The daemon's HTTP API (`packages/api/src/server.ts`, `:8088`) is **sealed**: every request must carry
-  `Authorization: Bearer <controlToken>` (constant-time compared). Surface includes `/health`
-  `/metrics` `/graph` `/query` `/ask` `/timeline` `/impact` `/decay` `/calibration` `/explain/:id`
-  `/insights*` `/procedures*` `/heal/*` (stats, proposals, frozen) `/config` `/bootstrap/*`
-  `/connectors/slack/import`.
+### Sealed daemon + gateway BFF + access control (v1)
+- The daemon's HTTP API (`packages/api/src/server.ts`, `:8088`) enforces **access control v1**
+  (`access.ts`, `access-routes.ts`) when `LATTICE_TOKENS` is set: bearer-token **principals** with
+  `viewer`/`editor`/`admin` roles (SHA-256 digests, constant-time compare), a **default-deny** route
+  table (unclassified routes 403), fact-level **`:VisibilityRule`** filtering enforced *below* answer
+  synthesis (the answer LLM never sees restricted evidence), and a **`:QueryAudit`** log. With no
+  tokens configured it stays fully open (legacy dev). The legacy single `controlToken` still works as a
+  super-admin bearer. Surface (now ~35 routes) includes `/health` `/metrics` `/alerts` `/sources`
+  `/graph` `/query` `/ask` `/timeline` `/impact` `/expertise` `/decay` `/calibration` `/explain/:id`
+  `/insights*` `/contradictions*` `/report/knowledge` `/learning` `/communities` `/salience*`
+  `/constraints*` `/ontology*` `/commitments*` `/procedures*` `/heal/*` `/config` `/bootstrap/*`
+  `/whoami` `/audit` `/access/rules` `/connectors/{slack,notion,email}/import`.
 - The **gateway** (`packages/gateway/`) is a *separate* process (imports nothing from core). A browser
   authenticates with a shared password → a stateless HMAC-signed cookie; the gateway proxies only an
   **allowlisted** set of daemon routes and **injects the control token** server-side. Secrets never
@@ -225,8 +243,12 @@ runAllHealers():
   re-read each reschedule), `restart` (applied at next boot), `envOnly` (display-only). `POST /config`
   applies live knobs immediately and persists restart ones.
 - **Bootstrap** (`bootstrap.ts`): a cancellable, progress-tracked bulk-ingest job (the ~3–5 day
-  "warm the brain from history" path). **Slack connector** (`packages/api/src/connectors/slack/`)
-  turns a Slack export into dated `comms` documents through the daily path.
+  "warm the brain from history" path). **Import connectors** (`packages/api/src/connectors/`) turn a
+  **Slack** export, a **Notion** markdown export, and **email** (`.eml`/`.mbox`) into dated documents
+  through the ingestion paths — all export/file-first (live OAuth/IMAP sync is roadmap). Each records
+  `:SourceHealth` (surfaced at `/sources`). Untrusted document text is **armored** against prompt
+  injection before extraction (`extractor.ts armorUntrustedText` — sentinel-wrapped, data-not-
+  instructions preamble).
 
 ### The agent layer (`packages/agents/`, one-way `agents → core`)
 - **Runtime**: an `Agent` takes a request, pulls brain knowledge via `retrieve(...)`, reasons via a
@@ -248,25 +270,35 @@ runAllHealers():
 - **Durable inboxes**: `:IngestDoc` and `:BrainTask` live in Memgraph (no Redis). Content-hash ids are
   idempotent; `recoverInFlight` / `recoverBrainTasks` re-queue anything stuck `processing` on restart;
   exhausted items go to a `failed` DLQ.
-- **Rate-limit resilience**: the global throttle + NVIDIA 2-key 429-failover + exponential backoff keep
-  ingestion alive under provider limits; on sustained saturation, work backs off and DLQs rather than
-  crashing.
+- **Rate-limit resilience**: the per-lane throttle + NVIDIA 2-key 429-failover + exponential backoff
+  keep ingestion alive under provider limits; on sustained saturation, work backs off and DLQs rather
+  than crashing.
+- **Backup/restore**: `npm run backup` / `restore` export/import the entire graph (every label + edge +
+  property) as one JSON file + trigger Qdrant snapshots — disaster recovery beyond Memgraph's own WAL
+  (`backup.ts`, fail-closed restore).
 
 ---
 
 ## 9. Operational realities (honest)
 
-The differentiated core — the self-correcting graph — is solid and verified on data it hasn't seen.
-The parts that *rent* their intelligence are where it strains, and they're the priority work:
+The differentiated core — the self-correcting graph — is solid and verified on **held-out
+synthetic/test datasets with a live LLM judge**. It has **not** been run on real company data at
+volume (see the caveat below). The parts that *rent* their intelligence are where it strains:
 
-- **The LLM lanes are the throughput ceiling.** The single global throttle can't bound the NVIDIA lane
-  independently, so a large bulk burst can saturate both extraction keys, stall, and DLQ documents. The
-  fix is a per-lane extraction cap (see [ROADMAP.md](../roadmap/ROADMAP.md), brain-efficiency #1).
-- **The agent runtime is fragile** — a single key, no failover, no 429 retry — so agents hard-fail
-  under provider contention even though their logic (retrieve → codegen → self-repair) is sound.
-- **Scale is unproven** (largest run ~75 nodes), and ops is prototype-grade (single-node,
-  single-operator, password auth).
+- **The LLM lanes are the throughput ceiling.** The per-lane throttle now bounds the NVIDIA extraction
+  lane independently (~75 RPM), so it no longer starves the free judge/embedding lanes — but the lane
+  is still capped by the provider's rate limit, and **sustained throughput + cost at a real company's
+  message volume is untested.** This is the single biggest open risk to the whole design.
+- **The agent runtime** now has the same 2-key 429-failover + retry as the extractor (was a single
+  key). Its logic (retrieve → codegen → self-repair) is sound.
+- **Scale is unproven at volume** (largest real run ~75 nodes; the free scale harness measures the
+  graph algorithms to 100k synthetically). Ops is single-node/single-operator with gateway password +
+  bearer-token RBAC.
 
-The thesis the architecture is built on: the hard part — a brain that corrects itself, knows its own
-confidence, and is safe to act on — is the part that already works. The rest is finite, well-understood
-engineering on top of it.
+**The caveat that governs all of the above:** everything is built, typechecked, and tested on
+curated/synthetic data — the system has never ingested real company chatter at volume. Extraction
+*accuracy* on messy real text, whether healing makes the graph *converge or drift* over weeks, and
+whether the LLM lanes can *keep up and cost-justify* the real firehose are all **unproven**, and no
+amount of additional features closes that gap. The hard architectural bet — a brain that corrects
+itself, knows its own confidence, and is safe to act on — is genuinely built; whether it *works on
+reality* is the open question, and the next real milestone is a sustained run on a real corpus.

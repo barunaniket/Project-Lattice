@@ -1,7 +1,11 @@
 # Charles Minsky Architecture
 
-> **Status: Proposed. NOT yet implemented.**
-> **Date:** 2026-06-25
+> **Status: Mostly proposed. One of six mechanisms — dynamic salience (§5) — has since SHIPPED**
+> (in-memory attention signal, `GET /salience` + `/salience/spikes`, `salience.ts`); the implemented
+> version is a subset (mention + query decay; no frame-activation input, since frames aren't built).
+> The other five mechanisms (frames, competitive hypotheses, dreaming, metamemory, knowledge
+> speciation) remain proposed and unbuilt.
+> **Date:** 2026-06-25 (salience shipped 2026-07)
 > **Supersedes:** Nothing — this extends the existing Lattice architecture.
 > **Relationship to existing docs:** This document defines six new mechanisms that layer on top of the
 > self-healing graph, the Tier-1 reasoning layer, and the skills executor described in
@@ -12,9 +16,10 @@
 > [../roadmap/ROADMAP.md](../roadmap/ROADMAP.md)):** this is the **next-generation cognitive layer**, not
 > the next sprint. Most of it is gated on prerequisites the current roadmap builds first — scale proof, a
 > sustained soak, and live connectors feeding real multi-source data at volume. Of the six mechanisms,
-> only **dynamic salience** is cheap and scale-agnostic enough to land early, and **metamemory** is best
-> built *as* the roadmap's proactive-staleness (D1) + knowledge-gap (D6) features. Frames, competitive
-> hypotheses, knowledge speciation, and dreaming should wait until the foundation can carry them.
+> **dynamic salience has shipped** — it was the one cheap, scale-agnostic mechanism able to land early —
+> and **metamemory** is best built *as* the roadmap's proactive-staleness (D1) + knowledge-gap (D6)
+> features (partially realized there already). Frames, competitive hypotheses, knowledge speciation, and
+> dreaming should wait until the foundation can carry them.
 
 ## 1. Thesis
 
@@ -364,7 +369,15 @@ other inference. The virtual graph snapshot is in-memory only and never persiste
 during a dream, the session is marked `status: 'running'` and the recovery path (`recoverInFlight`
 pattern) marks it `failed` on restart — no partial state leaks.
 
-## 5. Mechanism 4: Dynamic Salience
+## 5. Mechanism 4: Dynamic Salience  — ✅ SHIPPED (subset)
+
+> **Shipped** (`salience.ts`, `GET /salience` + `GET /salience/spikes`): an in-memory, time-decaying
+> attention signal per entity. The implemented version is a **subset** of the design below — signals are
+> **mention** (a commit touched the entity) and **query** (a retrieval hit it), each an exponentially-
+> decayed counter (half-life `LATTICE_SALIENCE_HALFLIFE_HOURS`=6); the recency and frame-activation
+> signals in §5.2 are not wired (frames don't exist yet), and there's no `GET /salience/:nodeId` route.
+> Ephemeral, bounded, and — the invariant that held — **never an input to a mutation decision**.
+> Consumers §5.3 are largely still design (query-ranking tie-break is the natural next hookup).
 
 ### 5.1 Concept
 
@@ -721,7 +734,7 @@ lock.
 
 | Order | Mechanism | Effort | Dependency | Why this order |
 |---|---|---|---|---|
-| 1 | Dynamic salience (§5) | Low | None | In-memory cache, no new node types, no DB changes. Immediate value: query ranking + feeds everything else. |
+| ✅ 1 | Dynamic salience (§5) | Low | None | **SHIPPED (subset).** In-memory cache, no new node types. `GET /salience` + `/salience/spikes`. |
 | 2 | Metamemory (§6) | Low | Communities loop (exists) | Aggregation queries over existing data. Immediate value: honest "I don't know" + gap reports. |
 | 3 | Frames (§2) | Medium | Salience (for boosted matching) | New node types + new loop + pattern DSL. Highest user-visible impact: "the brain recognizes situations." |
 | 4 | Competitive hypotheses (§3) | Medium | None (benefits from salience) | Modifies dedup healer + new loop. Highest robustness impact: replaces fragile single-judge. |
