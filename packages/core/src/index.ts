@@ -154,6 +154,9 @@ export {
 export type { Role, Principal, VisibilityRule, QueryAuditRecord } from "./access.js";
 export { recordSourceRun, listSourceHealth, resetSourceHealth } from "./source-health.js";
 export type { SourceRunInput, SourceHealthRecord } from "./source-health.js";
+export { backupGraph, backupToFile, restoreGraph, restoreFromFile } from "./backup.js";
+export type { GraphBackup } from "./backup.js";
+export { packEmbedding, unpackEmbedding } from "./embedding-codec.js";
 export { learningStats, revertTrend, revertRateAlert } from "./learning-stats.js";
 export type { LearningStats, RevertTrend, QualityAlert } from "./learning-stats.js";
 export {

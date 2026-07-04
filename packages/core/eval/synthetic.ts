@@ -9,6 +9,7 @@
 
 import { withSession } from "../src/db.js";
 import { config } from "../src/config.js";
+import { packEmbedding } from "../src/embedding-codec.js";
 import type { NodeRow } from "../src/healers/dedup.js";
 
 export const INF = config.validToInfinity;
@@ -81,7 +82,9 @@ export async function seedGraph(n: number, dim: number, batch = 2000): Promise<v
          SET nd.label = r.label, nd.type = r.type, nd.status = 'active', nd.created_at = r.createdAt,
              nd.source_class = 'doc', nd.source_authority = 0.8, nd.source_refs = ['scale-harness'],
              nd.corroboration = 1, nd.embedding = r.embedding, nd.embedding_label = r.label, nd.heal_dirty = true`,
-        { rows: slice.map((x) => ({ id: x.id, label: x.label, type: x.type, createdAt: x.createdAt, embedding: x.embedding })) }
+        // Store packed (base64 Float32) — matches production storage so the harness measures the real
+        // marshaling cost, not a legacy list-of-doubles the daemon no longer writes.
+        { rows: slice.map((x) => ({ id: x.id, label: x.label, type: x.type, createdAt: x.createdAt, embedding: x.embedding ? packEmbedding(x.embedding) : null })) }
       )
     );
     process.stderr.write(`\r[synthetic] seeded ${Math.min(i + batch, n)}/${n}`);

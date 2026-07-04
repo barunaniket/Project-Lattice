@@ -258,8 +258,21 @@ mode). Guarded by `test/entity-linking.test.ts`.
 
 From the assessment + code audit, to be quantified with the harness next:
 
-- **Full-graph Cypher scans** in the reasoner and several detectors (the assessment notes these scan
-  everything, not just the dirty set).
+- 🟡 **Full-graph Cypher scans — mostly CLOSED (2026-07-03).** Audited the heal path: the reasoner and
+  contradiction detectors ALREADY push the dirty-set scope into their Cypher (`transitiveScope` /
+  `ownershipScope` / `scopeClause`), and `reviseBeliefs` uses a targeted premise lookup bounded by the
+  inferred layer, not the whole graph — so the heal loop is not the full-scan risk. The real unbounded
+  full-scan was `getGraphView` (the frontend polls `/graph` every 3s): it returned EVERY node + edge.
+  **Fixed** — capped to `graphViewMaxNodes` (1500) freshest-first with induced edges + total counts.
+  Still open: the low-cadence detector/causal loops full-scan (insights 24h, causal 10m) — acceptable
+  for now, revisit if their cadence rises.
+- ✅ **Memory — embeddings packed (2026-07-03).** Node embeddings were a Memgraph LIST of 1024 doubles
+  (per-element boxing dominates memory; the Bolt driver wrapped each of 1024 numbers as its own Float
+  on every dedup-cache re-read — the ~800MB/60s marshaling cost). Now stored as ONE base64-packed
+  Float32 string (`embedding-codec.ts`): the driver marshals a single scalar, Float32 halves the bytes,
+  decode happens at one boundary → cosine/LSH byte-for-byte unchanged (verified: cosine fidelity <1e-5,
+  identical `buildCandidates` output). Dual-format read migrates legacy graphs lazily. New harness
+  `cycle` mode measures per-healer wall-clock across real `runAllHealers()` cycles.
 - ✅ **Sargable status filter — VERIFIED CLOSED (2026-06-28).** Audited every `coalesce(...status...)` in
   `packages/`: the production hot reads are already sargable (healers use indexed `n.status='active'`;
   `db.ts` backfills a non-null status on schema init — see `db.ts:76-77`). The remaining matches are
@@ -267,5 +280,4 @@ From the assessment + code audit, to be quantified with the harness next:
   is a test projection, and `impact.ts:109` filters a `:Procedure` node (different label). The one
   WHERE-side `coalesce` on `:LatticeNode` lived only in the offline accuracy eval (`eval/score.ts:171`,
   not a daemon path) and was rewritten to `WHERE n.status='active'`. No hot-read regression remains.
-- **Memory** at 10⁴–10⁵ nodes with 1024-dim embeddings stored as list properties.
 - **Sustained soak** — hours/days of the full loop (with the fake judge) to catch leaks/drift.

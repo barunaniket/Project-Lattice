@@ -12,6 +12,8 @@
     "ingest": "tsx --env-file=.env packages/core/src/cli-ingest.ts",
     "backfill": "tsx --env-file=.env packages/core/src/cli-backfill.ts",
     "reset": "tsx --env-file=.env packages/core/src/cli-reset.ts",
+    "backup": "tsx --env-file=.env packages/core/src/cli-backup.ts",
+    "restore": "tsx --env-file=.env packages/core/src/cli-restore.ts",
     "ask": "tsx --env-file=.env packages/core/src/cli-ask.ts",
     "insights": "tsx --env-file=.env packages/core/src/cli-insights.ts",
     "howto": "tsx --env-file=.env packages/core/src/cli-howto.ts",

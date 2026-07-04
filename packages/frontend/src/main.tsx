@@ -39,13 +39,17 @@ interface GraphView {
   heals: GraphHeal[];
   ingest: Queue;
   brainQueue?: Queue;
+  totalNodes?: number;
+  totalEdges?: number;
+  truncated?: boolean;
   generatedAt: number;
 }
 
 const EMPTY: GraphView = {
   nodes: [], edges: [], heals: [],
   ingest: { pending: 0, processing: 0, done: 0, failed: 0 },
-  brainQueue: { pending: 0, processing: 0, done: 0, failed: 0 }, generatedAt: 0,
+  brainQueue: { pending: 0, processing: 0, done: 0, failed: 0 },
+  totalNodes: 0, totalEdges: 0, truncated: false, generatedAt: 0,
 };
 
 /** Stable grid position per node id: first time a node appears it claims the next slot. */
@@ -207,7 +211,7 @@ function LatticeCanvas() {
             {connected ? 'Live · Self-Healing' : 'Daemon offline'}
           </span>
         </h2>
-        <Stat label="Nodes" value={counts.active} color="#06b6d4" />
+        <Stat label="Nodes" value={view.truncated ? `${counts.active} / ${view.totalNodes}` : counts.active} color="#06b6d4" />
         <Stat label="Merged" value={counts.tombstoned} color="#64748b" />
         <Stat label="Edges" value={counts.activeEdges} color="#94a3b8" />
         <Stat label="Retired" value={counts.retiredEdges} color="#64748b" />

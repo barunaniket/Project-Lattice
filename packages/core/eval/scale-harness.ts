@@ -25,6 +25,8 @@ import "dotenv/config";
 import { performance } from "node:perf_hooks";
 import { withSession, initSchema, closeDriver } from "../src/db.js";
 import { buildCandidates, type NodeRow } from "../src/healers/dedup.js";
+import { unpackEmbedding } from "../src/embedding-codec.js";
+import { runAllHealers, healTimings } from "../src/healers/index.js";
 import { config } from "../src/config.js";
 import { makeNodeRows, seedGraph } from "./synthetic.js";
 
@@ -97,7 +99,7 @@ async function dbScanBench(n: number, dim: number): Promise<void> {
   const loadMs = performance.now() - t0;
   const nodes: NodeRow[] = recs.map((x) => ({
     id: x.get("id"), type: x.get("type"), label: x.get("label"),
-    embedding: (x.get("embedding") as number[]) ?? null, createdAt: Number(x.get("createdAt") ?? 0),
+    embedding: unpackEmbedding(x.get("embedding")), createdAt: Number(x.get("createdAt") ?? 0),
   }));
   const t1 = performance.now();
   const cands = buildCandidates(nodes, null);
@@ -105,6 +107,33 @@ async function dbScanBench(n: number, dim: number): Promise<void> {
   console.log(`  loaded ${nodes.length} nodes from Memgraph in ${fmt(loadMs)}`);
   console.log(`  buildCandidates(full) over ${((n * (n - 1)) / 2).toLocaleString()} pairs in ${fmt(candMs)} → ${cands.length} candidates`);
   console.log(`  (incremental scope would make this O(|dirty|×n) instead — the fix lever)`);
+}
+
+/**
+ * CYCLE: the whole heal loop at volume — seed N, then run K real runAllHealers() cycles and print
+ * per-healer wall-clock from healTimings(). Cycle 1 is COLD (initSchema marks everything dirty →
+ * full pass + cache warm); later cycles are the SETTLED steady state (empty dirty set → the idle
+ * fast-path, which is what the 60s loop pays forever). Judges may be unreachable — healers fail safe,
+ * so detection/scan cost (the thing that scales with N) is still fully exercised. No LLM spend.
+ */
+async function cycleBench(n: number, dim: number, cycles: number): Promise<void> {
+  await withSession((s) => s.run("MATCH (x) DETACH DELETE x"));
+  await initSchema(); // also seeds heal_dirty=true on every node → cycle 1 is the honest cold pass
+  await seedGraph(n, dim);
+
+  console.log(`\n=== CYCLE: runAllHealers() at ${n} nodes (dim=${dim}, ${cycles} cycles) ===\n`);
+  for (let i = 1; i <= cycles; i++) {
+    const t0 = performance.now();
+    const summary = await runAllHealers();
+    const total = performance.now() - t0;
+    const t = healTimings();
+    const per = Object.entries(t)
+      .map(([k, v]) => `${k}=${fmt(v as number)}`)
+      .join(" ");
+    console.log(
+      `  cycle ${i} (${i === 1 ? "cold" : "settled"}): total=${fmt(total)} | ${per} | mutations=${summary.total}`
+    );
+  }
 }
 
 async function main(): Promise<void> {
@@ -120,8 +149,14 @@ async function main(): Promise<void> {
     await seedGraph(Number(process.env.LATTICE_SCALE_N ?? 10000), dim);
   } else if (mode === "dbscan") {
     await dbScanBench(Number(process.env.LATTICE_SCALE_N ?? 10000), dim);
+  } else if (mode === "cycle") {
+    await cycleBench(
+      Number(process.env.LATTICE_SCALE_N ?? 10000),
+      dim,
+      Number(process.env.LATTICE_SCALE_CYCLES ?? 4)
+    );
   } else {
-    console.error(`unknown LATTICE_SCALE_MODE: ${mode} (micro | ann | seed | dbscan)`);
+    console.error(`unknown LATTICE_SCALE_MODE: ${mode} (micro | ann | seed | dbscan | cycle)`);
   }
   await closeDriver();
 }

@@ -2,6 +2,7 @@ import { GraphFragment } from "./extractor.js";
 import { withSession } from "./db.js";
 import { embedBatch } from "./llm.js";
 import { emitGraphMutation } from "./events.js";
+import { packEmbedding } from "./embedding-codec.js";
 import { recordMentions } from "./salience.js";
 import { openai } from "./extractor.js";
 import { config } from "./config.js";
@@ -194,7 +195,8 @@ export async function reconcileAndCommitGraph(
         }
         const rows = toEmbed
           .filter((n) => cache.has(n.label))
-          .map((n) => ({ id: n.id, label: n.label, vec: cache.get(n.label)! }));
+          // Store the vector packed (base64 Float32) — one scalar, not 1024 driver-boxed numbers.
+          .map((n) => ({ id: n.id, label: n.label, vec: packEmbedding(cache.get(n.label)!) }));
         if (rows.length > 0) {
           await session.run(
             `UNWIND $rows AS row
