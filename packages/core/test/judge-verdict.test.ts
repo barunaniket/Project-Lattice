@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { parseVerdict } from "../src/llm.js";
+import { parseVerdict, classifyDecision } from "../src/llm.js";
 
 describe("parseVerdict", () => {
   it("parses the JSON contract", () => {
@@ -44,5 +44,23 @@ describe("parseVerdict", () => {
     expect(parseVerdict('{"verdict":"MATCH","confidence":-1}', "MATCH", "DISTINCT").confidence).toBe(0);
     // Missing confidence on an otherwise-valid verdict -> moderate default.
     expect(parseVerdict('{"verdict":"MATCH"}', "MATCH", "DISTINCT").confidence).toBeCloseTo(0.7, 5);
+  });
+
+  it("does NOT read a NEGATED positive keyword as positive (fail-safe on destructive heals)", () => {
+    // These all previously slipped through `includes("MATCH")` as verdict=true — a wrong MERGE.
+    expect(parseVerdict("NO MATCH", "MATCH", "DISTINCT").verdict).toBe(false);
+    expect(parseVerdict("not a match", "MATCH", "DISTINCT").verdict).toBe(false);
+    expect(parseVerdict('{"verdict":"NO MATCH"}', "MATCH", "DISTINCT").verdict).toBe(false);
+    expect(parseVerdict('{"verdict":"does not supersede"}', "SUPERSEDES", "COEXISTS").verdict).toBe(false);
+    // A clean affirmative is still positive.
+    expect(parseVerdict("MATCH", "MATCH", "DISTINCT").verdict).toBe(true);
+    expect(parseVerdict("this is a MATCH", "MATCH", "DISTINCT").verdict).toBe(true);
+  });
+
+  it("matches suffixed keyword forms (MATCHES / COEXISTS) but not mid-word hits (REMATCH)", () => {
+    expect(classifyDecision("MATCHES", "MATCH", "DISTINCT")).toBe(true);
+    expect(classifyDecision("COEXISTS", "SUPERSEDES", "COEXIST")).toBe(false);
+    // 'REMATCH' must NOT count as the positive keyword MATCH.
+    expect(classifyDecision("REMATCH scheduled", "MATCH", "DISTINCT")).toBeNull();
   });
 });

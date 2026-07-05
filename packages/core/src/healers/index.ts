@@ -18,7 +18,7 @@ import { runDedupHealer } from "./dedup.js";
 import { runRedundancyHealer } from "./redundancy.js";
 import { runIntegrityHealer } from "./integrity.js";
 import { runContradictionHealer } from "./contradiction.js";
-import { runReasonerHealer } from "./reasoner.js";
+import { runReasonerHealer, reviseBeliefs } from "./reasoner.js";
 import { computeDirtyScope, clearDirty } from "./heal-scope.js";
 import { loadFrozenRefs } from "./heal-damper.js";
 import { HealController, type HealContext } from "./heal-context.js";
@@ -69,6 +69,13 @@ export async function runAllHealers(): Promise<HealSummary> {
   // cycle and can skip an idle healer on the very cycle the relevant node was dirty).
   const breachHeals = await resolveCardinalityBreaches();
 
+  // Belief revision (retire inferences whose premise just died) is deterministic + cheap and must
+  // reconcile the inferred layer EVERY cycle. Run it unconditionally here — like breach resolution,
+  // BEFORE the idle fast-path — because it was previously gated inside the shouldRun-throttled reasoner
+  // healer, so on a settled graph the derived layer only reconciled every ~3rd cycle (stale inferred
+  // edges lingered up to two cycles after their premise was retired).
+  const beliefRevised = config.reasonerEnabled ? await reviseBeliefs() : 0;
+
   const { scope, dirty } = config.healIncrementalEnabled
     ? await computeDirtyScope()
     : { scope: null as Set<string> | null, dirty: [] as string[] };
@@ -76,8 +83,10 @@ export async function runAllHealers(): Promise<HealSummary> {
   // Idle fast-path: incremental on and nothing changed since last cycle -> skip the rest of the loop
   // (but the breach resolution above still ran).
   if (config.healIncrementalEnabled && scope !== null && scope.size === 0) {
-    if (breachHeals > 0) log.info("heal cycle applied changes", { ...ZERO, timeline: breachHeals, total: breachHeals });
-    return { ...ZERO, timeline: breachHeals, total: breachHeals };
+    const early = breachHeals + beliefRevised;
+    if (early > 0)
+      log.info("heal cycle applied changes", { ...ZERO, timeline: breachHeals, reasoner: beliefRevised, total: early });
+    return { ...ZERO, timeline: breachHeals, reasoner: beliefRevised, total: early };
   }
 
   const frozen = await loadFrozenRefs();
@@ -119,8 +128,8 @@ export async function runAllHealers(): Promise<HealSummary> {
     redundancy,
     integrity,
     contradiction,
-    reasoner,
-    total: timeline + breachHeals + dedup + redundancy + integrity + contradiction + reasoner,
+    reasoner: reasoner + beliefRevised,
+    total: timeline + breachHeals + dedup + redundancy + integrity + contradiction + reasoner + beliefRevised,
   };
   if (summary.total > 0) log.info("heal cycle applied changes", { ...summary });
   return summary;

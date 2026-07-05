@@ -40,7 +40,13 @@ export function unpackEmbedding(raw: unknown): number[] | null {
       const buf = Buffer.from(raw, "base64");
       // Must be a whole number of 4-byte floats; a corrupt/truncated string yields null (fail-safe).
       if (buf.byteLength === 0 || buf.byteLength % 4 !== 0) return null;
-      const f32 = new Float32Array(buf.buffer, buf.byteOffset, buf.byteLength / 4);
+      // Copy into a FRESH, 4-byte-aligned ArrayBuffer before the Float32 view: Buffer.from pools small
+      // allocations, and a pooled buffer's byteOffset may NOT be 4-aligned — aliasing buf.buffer directly
+      // would then throw RangeError and silently drop a valid embedding (only triggers under sub-1024-dim
+      // configs, where 4096 bytes no longer forces an un-pooled, offset-0 buffer). The copy guarantees it.
+      const aligned = new Uint8Array(buf.byteLength);
+      aligned.set(buf);
+      const f32 = new Float32Array(aligned.buffer);
       return Array.from(f32);
     } catch {
       return null;

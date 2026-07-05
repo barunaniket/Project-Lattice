@@ -149,19 +149,20 @@ async function detect(scope?: Set<string> | null): Promise<Candidate[]> {
 
 /** Already-rejected inferences (memoized so the judge isn't re-asked every cycle). */
 async function loadRejected(): Promise<Set<string>> {
+  // TTL: a settled rejection is re-judged after this window so a wrong/low-confidence "not inferable"
+  // verdict self-corrects. (created_at was written but never read — the self-correction was missing.)
+  const cutoff = Date.now() - config.reasonerMemoTtlMs;
   return withSession(async (s) => {
-    const res = await s.run(`MATCH (p:RejectedInference) RETURN p.key AS key`);
+    const res = await s.run(`MATCH (p:RejectedInference) WHERE coalesce(p.created_at, 0) > $cutoff RETURN p.key AS key`, {
+      cutoff,
+    });
     return new Set(res.records.map((r) => r.get("key") as string));
   });
 }
 
 async function memoizeReject(key: string): Promise<void> {
-  await withSession((s) =>
-    s.run(`MERGE (p:RejectedInference { key: $key }) ON CREATE SET p.created_at = $now`, {
-      key,
-      now: Date.now(),
-    })
-  );
+  // SET (not ON CREATE SET) so a re-confirmed rejection refreshes its TTL clock.
+  await withSession((s) => s.run(`MERGE (p:RejectedInference { key: $key }) SET p.created_at = $now`, { key, now: Date.now() }));
 }
 
 /**
@@ -324,14 +325,14 @@ export async function runReasonerHealer(ctx?: HealContext): Promise<number> {
   if (!config.reasonerEnabled) return 0;
   const c = ctx ?? fullHealContext(config.reasonerBudgetPerCycle);
 
-  // Belief revision runs every cycle (deterministic, cheap) — it reconciles the inferred layer with
-  // whatever the fact-healers just did, so it must not be gated by the inference budget/scope.
-  const revised = await reviseBeliefs();
+  // NOTE: belief revision (reviseBeliefs) is now driven UNCONDITIONALLY by runAllHealers every cycle —
+  // this healer is throttled by the adaptive controller, so reconciling the derived layer here would
+  // starve it on a settled graph. This pass only derives NEW inferences.
 
   // Scope pushed into detection Cypher (no full-graph scan on a settled graph).
   const candidates = await detect(c.scope);
   c.report.candidates = candidates.length;
-  if (candidates.length === 0) return revised;
+  if (candidates.length === 0) return 0;
 
   const [rejected, revertedRefs] = await Promise.all([loadRejected(), loadRevertedRefs()]);
   let judgeCalls = 0;
@@ -369,8 +370,11 @@ export async function runReasonerHealer(ctx?: HealContext): Promise<number> {
     judgeCalls += calls;
 
     if (!verdict) {
-      await memoizeReject(cand.targetRef);
-      rejected.add(cand.targetRef);
+      // Only settle a CONFIDENT rejection; an unparseable judge (confidence:0) is re-judged next cycle.
+      if (trace.confidence > 0) {
+        await memoizeReject(cand.targetRef);
+        rejected.add(cand.targetRef);
+      }
       continue;
     }
     if (await commitInference(cand, trace)) inferred += 1;
@@ -378,8 +382,8 @@ export async function runReasonerHealer(ctx?: HealContext): Promise<number> {
 
   c.report.judgeCalls = judgeCalls;
   c.report.mutations = inferred;
-  if (judgeCalls > 0 || revised > 0) {
-    log.info("reasoner pass complete", { candidates: candidates.length, judgeCalls, inferred, revised });
+  if (judgeCalls > 0) {
+    log.info("reasoner pass complete", { candidates: candidates.length, judgeCalls, inferred });
   }
-  return revised + inferred;
+  return inferred;
 }

@@ -96,7 +96,8 @@ export async function graphContextMultiHop(
       // MEMGRAPH QUIRK: a NULL value inside a map that is CARRIED through later pipeline stages
       // silently empties the downstream OPTIONAL MATCH results — every field here must be coalesced.
       // authority uses a -1 sentinel (real range 0..1); decoded back to null in JS below.
-      WITH collect({ id: n.id, type: n.type, label: n.label, authority: coalesce(n.source_authority, -1),
+      WITH collect({ id: coalesce(n.id, ''), type: coalesce(n.type, ''), label: coalesce(n.label, ''),
+                     authority: coalesce(n.source_authority, -1),
                      corroboration: coalesce(n.corroboration, 0), hop: hop }) AS nodes,
            collect(n) AS kept, collect(n.id) AS keptIds
       // Induced subgraph among the kept nodes (membership by id — node-value IN comparisons are

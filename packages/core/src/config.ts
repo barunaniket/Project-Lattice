@@ -283,6 +283,15 @@ const base = {
   // Summarize docs longer than this (chars) before brain extraction (high-signal, cheaper).
   summarizeOverChars: envInt("LATTICE_SUMMARIZE_OVER_CHARS", 6000),
 
+  // --- Answer grounding guard (deterministic anti-hallucination on /ask) ---
+  // After the answer LLM synthesizes, a FREE post-check (no extra LLM call — the judge lane is the
+  // throughput bottleneck) flags name-like tokens in the answer that appear in NO source, graph fact,
+  // or the question (the "Sam Torres" failure: a surname the graph never held). When any are found the
+  // answer's confidence is multiplied by answerUngroundedPenalty and the terms surface on the Answer —
+  // a SIGNAL, never a rewrite/block. Off = trust the (hardened) prompt alone.
+  answerGroundingGuard: envBool("LATTICE_ANSWER_GROUNDING_GUARD", true),
+  answerUngroundedPenalty: envFloat("LATTICE_ANSWER_UNGROUNDED_PENALTY", 0.5),
+
   // --- Knowledge-source provenance ---
   // Default trust weight (0..1) per source class. Every node/edge/chunk records the class + authority
   // of the source that asserted it; "best source wins" on conflict (an SOP outranks a Slack guess).
@@ -306,6 +315,10 @@ const base = {
   // Max inference-judge LLM calls per heal cycle (derived edges are only committed on a confirmed
   // verdict, so this caps cost like the other healer budgets).
   reasonerBudgetPerCycle: envInt("LATTICE_REASONER_BUDGET_PER_CYCLE", 20),
+  // TTL for rejected-inference memos (:RejectedInference). Like the dedup/timeline memos, a settled
+  // rejection is re-judged after this window so a wrong/low-confidence "not inferable" verdict
+  // self-corrects instead of suppressing a real inference forever.
+  reasonerMemoTtlMs: envInt("LATTICE_REASONER_MEMO_TTL_MS", 7 * 24 * 60 * 60_000),
   // Max contradiction-judge LLM calls per heal cycle.
   contradictionBudgetPerCycle: envInt("LATTICE_CONTRADICTION_BUDGET_PER_CYCLE", 20),
   // §2.2 argumentation: a confirmed conflict whose sides have SIMILAR authority is LINKED as an open
@@ -406,6 +419,8 @@ const base = {
   causalWindowDays: envInt("LATTICE_CAUSAL_WINDOW_DAYS", 30),
   // Max causal-judge LLM calls per cycle.
   causalBudgetPerCycle: envInt("LATTICE_CAUSAL_BUDGET_PER_CYCLE", 15),
+  // TTL for non-causal memos (:NonCausalPair) — same self-correction window as the other healer memos.
+  causalMemoTtlMs: envInt("LATTICE_CAUSAL_MEMO_TTL_MS", 7 * 24 * 60 * 60_000),
 
   // --- Sentinels ---
   // Open-ended validity marker for currently-active edges.

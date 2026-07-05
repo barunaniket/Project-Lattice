@@ -321,3 +321,48 @@ _(Move entries here as you resolve them, with the commit/branch that closed them
 - ✅ **Embedding memory/marshaling** — packed Float32 storage (`embedding-codec.ts`).
 - ✅ **Extraction reference-list ceiling** — retrieval-based entity linking (`entity-linking.ts`).
 - ✅ **CI** — typecheck + unit + gated integration against a Memgraph service container.
+
+---
+
+## 7. Correctness-hardening audit (2026-07-05, branch `feat/engine-hardening`)
+
+A four-lane adversarial audit (self-healing invariants · retrieval/grounding · durability/concurrency ·
+LLM/extraction robustness) against the running engine. The durable-inbox core, lock discipline,
+throttle, scheduler, atomicity+audit, no-hard-delete, embedding codec, and LIMIT handling all verified
+**solid**. The real defects below were **fixed and unit-tested** (full suite green); the deferred ones
+are left as tracked work.
+
+### 7.1 Fixed in this pass
+
+| Sev | What was wrong | Where | Fix |
+|---|---|---|---|
+| 🔴 | **Access control failed OPEN on a cold-start cache error** — a thrown first `:VisibilityRule` load installed an empty map = every class world-visible; Qdrant passages could leak to an under-privileged viewer. | `access.ts` | `ruleCacheLoadFailed` flag → `minRoleForClass`/`maxConfiguredRole` deny all but `admin` until a real load succeeds (fail **closed**). |
+| 🟠 | **Whole-batch loss on a truncated/empty extraction** — `parseFragment` had no try/catch; one malformed/`{}`/truncated response threw, DLQ-ing the batch + re-running the most expensive LLM call. | `extractor.ts` | lenient schema (`nodes`/`edges` default `[]`) + try/catch → empty fragment (batch preserved), logged. |
+| 🟠 | **Extraction lane ignored `LATTICE_LLM_TIMEOUT_MS`** — a stalled stream/create could hang the 24×7 ingest loop for minutes. | `extractor.ts`, `throttle.ts` | client `timeout`+`maxRetries:0`; `withTimeout` around the create; per-chunk stream inactivity guard. |
+| 🟠 | **NULL-in-map silently dropped all graph edges** — `graphContextMultiHop` left `id`/`type`/`label` un-coalesced in a collected map carried through a downstream `OPTIONAL MATCH`. | `rag/retrieve.ts` | coalesce those fields (the documented Memgraph quirk). |
+| 🟠 | **Batch finalize rolled back committed docs** — a per-doc chunk-link/mark-done failure failed the *whole* committed batch (cost amplification + spurious DLQ of healthy docs). | `ingest.ts` | split into commit-phase + independent per-doc finalize; only the failing doc resets. |
+| 🟠 | **Permanent heal suppression** — contradiction/reasoner/causal memos were read with **no TTL** (the `created_at` was written but never used), so one COEXIST/REJECT/COINCIDENT verdict froze a pair forever. | `contradiction.ts`, `reasoner.ts`, `causal.ts` | added the `WHERE coalesce(p.created_at,0) > $cutoff` TTL the other healers already have (+ new `reasonerMemoTtlMs`/`causalMemoTtlMs`). |
+| 🟡 | **Fail-unsafe verdict parsing** — `parseVerdict` read `"NO MATCH"`/`"not a match"` as MATCH=true (a wrong merge/retire). | `llm.ts` | `classifyDecision`: word-boundary keyword match + negator detection; ambiguous → fail safe. |
+| 🟡 | **Memoized an UNPARSEABLE verdict** — every healer memoized a negative even when the judge fail-safed to `confidence:0`, settling a pair on a non-answer. | all 6 healers | only memoize when `trace.confidence > 0`. |
+| 🟡 | **Dedup revert left orphaned survivor edges** — `revertDedup` never deleted the merge's remapped (`consolidated_by_event`) edges, so the undo wasn't a clean inverse. | `heal-audit.ts` | delete stamped edges first, then restore the duplicate. |
+| 🟡 | **Cardinality retire could write a corrupt `valid_to`** (`""` → bad_window flap, or `Infinity` → "retired" edge that stays active + falsely-resolved breach). | `healers/timeline.ts` | guard the retirement date; fall back to today when `valid_from` is empty/`Infinity`. |
+| 🟡 | **Belief revision starved by idle cadence** — `reviseBeliefs` sat inside the throttled reasoner healer, so on a settled graph the derived layer only reconciled every ~3rd cycle. | `healers/index.ts` | run `reviseBeliefs` unconditionally every cycle (like breach resolution). |
+| 🟡 | **Global-mode answer confidence could go negative** — `aggregateConfidence` had no lower clamp (Qdrant cosine can be < 0). | `answer.ts` | clamp to `[0,1]`. |
+| ⚪ | **`bad_window` repair resurrected a retired edge** — set `valid_to = Infinity` (active-forever) with no judge. | `healers/integrity.ts` | repair to `valid_to = valid_from` (closed/retired — fail-safe direction). |
+| ⚪ | **Embedding decode could silently drop a valid vector** — `Float32Array` view over a possibly-unaligned pooled `Buffer` (sub-1024-dim configs). | `embedding-codec.ts` | copy into a fresh aligned buffer before the view. |
+| ⚪ | **Scheduler loop could die silently** if `nextDelay()` ever threw (reschedule sat outside a guard). | `scheduler.ts` | wrap the reschedule; fall back to a 60s interval. |
+| ⚪ | **`/ask` hallucinated ungrounded proper nouns** ("Sam Torres"). | `answer.ts`, `answer-grounding.ts` | hardened prompt + free deterministic grounding guard (dampens confidence, surfaces the terms). |
+
+### 7.2 Deferred (tracked)
+
+- 🟡 **Batch head-of-line blocking** (`ingest.ts` `claimBrainBatch`) — the flush keys off the *single oldest*
+  `ready_brain` doc's date-group, so a newer already-full group waits behind an older partial one (up to
+  `dailyBatchMaxWaitMs`). Latency only (no loss). *Fix:* pick the flushable group (aged **or** full), not
+  strictly the oldest doc's group. *Accept:* a full date-group flushes immediately regardless of an older partial one.
+- ⚪ **Future-dated facts in the current view** (`rag/retrieve.ts`, also `graph-view.ts`, `sensemaking.ts`) —
+  when `$at IS NULL` there's no `valid_from <= today` bound, so a future-dated active edge reads as current.
+  Uncommon (needs a future `document_date`). *Fix:* add `valid_from <= today` to the current-view edge match.
+- ⚪ **Poison `waiting` procedure run** (`skills/executor.ts` `resumeDueRuns`) — a run whose `driveFrom` always
+  throws is re-selected every commitments tick forever (log-spam/wasted-work; fail-safe otherwise). *Fix:* attempt cap → `failed`.
+- ⚪ **Memo/dirty writes bypass `graphMutationLock`** (`dedup.ts` memo writes, `heal-scope.ts` dirty flags) —
+  safe today (single-threaded heal loop) but the invariant is stated absolutely; a latent fragility, not a live bug.

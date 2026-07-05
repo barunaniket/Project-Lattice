@@ -173,7 +173,7 @@ export async function revertHeal(id: string): Promise<boolean> {
       session.executeWrite(async (tx) => {
         switch (event.kind) {
           case "dedup":
-            await revertDedup(tx, event.before as DedupBefore);
+            await revertDedup(tx, id, event.before as DedupBefore);
             break;
           case "timeline":
             await revertTimeline(tx, event.before as TimelineBefore);
@@ -256,7 +256,12 @@ export async function loadRevertedRefs(): Promise<Set<string>> {
 }
 
 /** Restore a tombstoned duplicate node and re-attach its original edges. */
-async function revertDedup(tx: ManagedTransaction, before: DedupBefore): Promise<void> {
+async function revertDedup(tx: ManagedTransaction, eventId: string, before: DedupBefore): Promise<void> {
+  // First delete the edges the merge CREATED onto the survivor (stamped consolidated_by_event = this
+  // heal's id). Without this the revert leaves BOTH the restored duplicate edge and the leftover survivor
+  // edge, so the undo isn't a clean inverse. The stamp is ON CREATE-only, so the survivor's PRE-existing
+  // edges (never stamped) are untouched — only edges this merge introduced are removed.
+  await tx.run(`MATCH ()-[r:CONNECTION]->() WHERE r.consolidated_by_event = $eventId DELETE r`, { eventId });
   // Un-tombstone the duplicate.
   await tx.run(
     `MATCH (n:LatticeNode { id: $id })
