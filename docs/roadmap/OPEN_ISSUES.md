@@ -5,15 +5,17 @@
 > **Purpose:** turn the honest gaps into *actionable* work. Every entry says what's wrong, why it
 > matters, **where in the code it lives**, how to reproduce/measure it, a concrete fix or mitigation,
 > and a clear **acceptance criterion** so you know when it's done.
-> **Status date:** 2026-07-04. Keep this current — when you close an issue, mark it and move it to §6.
+> **Status date:** 2026-07-06 (first real-data run recorded — see [REALDATA_VALIDATION.md](REALDATA_VALIDATION.md)). Keep this current — when you close an issue, mark it and move it to §6.
 
 ---
 
 ## 0. Read this first — the one thing that actually matters
 
-Everything below is real engineering, but do not lose the plot: **this system has never been run on
-real company data at volume.** It is built, typechecked, unit- and integration-tested — *on curated and
-synthetic datasets with a live LLM judge*. That is not the same as working.
+Everything below is real engineering, but do not lose the plot: **the system has now had its first real-data
+run** — 15 real oss-security threads, on which it held up (effectively 10/11 answers, zero hallucinations; see
+[REALDATA_VALIDATION.md](REALDATA_VALIDATION.md)) — **but it has never been run on real _company_ data, nor at
+volume.** Everything else is built, typechecked, unit- and integration-tested on curated and synthetic datasets
+with a live LLM judge. A passing small run is not the same as working at scale.
 
 Three questions decide whether Project Lattice is a company brain or a very good demo, and **all three
 are currently unanswered**:
@@ -35,6 +37,11 @@ real corpus does. An agent told to "improve Lattice" should default to §1 befor
 ---
 
 ## 1. 🔴 The real-data validation run (the critical path)
+
+> **Status (2026-07-05): first run DONE** — see [REALDATA_VALIDATION.md](REALDATA_VALIDATION.md). It validated the
+> core spine (ingest → extract → RAG → heal → answer) on a small *real, off-domain* corpus: effectively 10/11
+> answers, zero hallucinations, converging heals. **Still open:** real *company* data, *volume*, and the untested
+> feature layers (executor, causal, communities, temporal — see the report's coverage map).
 
 **Goal:** the smallest honest experiment that answers the three questions in §0, *within* the LLM
 rate-limit reality (see [I-1](#i-1-llm-throughputcost-ceiling--possibly-a-design-level-constraint)).
@@ -122,7 +129,7 @@ another 20 features. Record what broke here and open a targeted issue below.
 Each issue is written so an agent can pick up exactly one and execute it end-to-end.
 
 ### I-1: LLM throughput/cost ceiling — possibly a design-level constraint
-- **Priority:** 🔴 critical · **Confidence:** observed (rate limits hit repeatedly in testing; volume math never closed)
+- **Priority:** 🔴 critical · **Confidence:** **measured** — oss-security real-data run (2026-07-05): extraction held (2-key failover, ~0 sustained 429s), but the single-key **judge lane ran ~50–58 % rate-limited** under load and the NVIDIA account **globally throttled after ~20 min** of sustained use (even `/ask` alone 429'd once saturated). See [REALDATA_VALIDATION.md](REALDATA_VALIDATION.md). Volume math still not closed.
 - **Symptom:** the whole design assumes continuous LLM extraction + judging over a stream. A real company
   emits thousands of messages/day. At ~80 RPM extraction (and a judge lane that may be unfunded), the
   brain can fall permanently behind the firehose, and the API bill may be untenable.
