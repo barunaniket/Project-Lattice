@@ -290,8 +290,8 @@ export async function chatComplete(
   opts: { temperature?: number; maxTokens?: number } = {}
 ): Promise<string> {
   try {
-    const res = await withRetry("chatComplete", () =>
-      judgeClient.chat.completions.create({
+    const out = await withRetry("chatComplete", async () => {
+      const res = await judgeClient.chat.completions.create({
         model: config.judgeModel,
         messages: [
           { role: "system", content: system },
@@ -300,9 +300,14 @@ export async function chatComplete(
         temperature: opts.temperature ?? 0.2,
         max_tokens: opts.maxTokens ?? 512,
         stream: false,
-      })
-    );
-    const out = res.choices[0]?.message?.content?.trim() ?? "";
+      });
+      const text = res.choices[0]?.message?.content?.trim() ?? "";
+      // An empty completion (200 OK, no content) is a transient failure — commonly the model returning
+      // nothing under load. Throw so withRetry re-attempts with backoff; on exhaustion the outer catch
+      // returns "" as before. This fixes the observed "(could not generate an answer)" blanks under 429.
+      if (!text) throw new Error("empty completion");
+      return text;
+    });
     recordLaneTokens("judge", system.length + user.length + out.length);
     return out;
   } catch (err) {
