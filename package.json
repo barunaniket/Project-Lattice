@@ -20,6 +20,7 @@
     "connect:slack": "tsx --env-file=.env packages/api/src/cli-connect-slack.ts",
     "connect:notion": "tsx --env-file=.env packages/api/src/cli-connect-notion.ts",
     "connect:email": "tsx --env-file=.env packages/api/src/cli-connect-email.ts",
+    "connect:structured": "tsx --env-file=.env packages/core/src/cli-connect-structured.ts",
     "agent:pdf": "tsx --env-file=.env packages/agents/src/cli-pdf.ts",
     "agent:docx": "tsx --env-file=.env packages/agents/src/cli-docx.ts",
     "agent:xlsx": "tsx --env-file=.env packages/agents/src/cli-xlsx.ts",
