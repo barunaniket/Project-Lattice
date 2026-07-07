@@ -36,6 +36,7 @@ full set lives under [`docs/`](docs/README.md) (grouped: `product/`, `architectu
 - Ingest one document: `npm run ingest -- "<text>" [YYYY-MM-DD]`
 - Bulk backfill a file/folder: `npm run backfill -- <path>`
 - Import a Slack export: `npm run connect:slack -- <dir>` · Notion export: `npm run connect:notion -- <dir>` · emails (.eml dir / .mbox): `npm run connect:email -- <path>`
+- Map a **structured** export (CSV/JSON) straight into the graph — **no LLM extraction**: `npm run connect:structured -- <data.csv|json> <mapping.json>` (source class 2, authority 1.0; schema→graph via a small declarative spec — `ingest-structured.ts`)
 - Wipe graph + Qdrant for a clean slate: `npm run reset`
 - **Back up the whole graph:** `npm run backup [-- <path.json>]` (every label + rel + prop; triggers Qdrant snapshots). **Restore:** `npm run restore -- <path.json> --yes` (replaces the graph; `--yes` required to wipe a non-empty one).
 - Frontend canvas: `npm run dev:frontend` (Vite; polls the daemon's `/graph`)
