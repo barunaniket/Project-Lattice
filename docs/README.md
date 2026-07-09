@@ -24,6 +24,7 @@ links onward to the others.
 |---|---|
 | [roadmap/ROADMAP.md](roadmap/ROADMAP.md) | The 8.5→9.5 roadmap: Tier-1/2 reasoning capabilities and the product tier (connectors, permissions, query UI, admin, executable procedures). Shipped foundation collapsed into §0. |
 | [roadmap/OPEN_ISSUES.md](roadmap/OPEN_ISSUES.md) | **Start here if you're picking up the work.** Open issues, risks, and the real-data validation playbook — a developer/agent-facing register (symptom → code location → measurement → fix → acceptance), led by the #1 unproven risk: the system has never run on real company data at volume. |
+| [roadmap/REALDATA_VALIDATION.md](roadmap/REALDATA_VALIDATION.md) | Record of the **first real-data validation run** (15 real oss-security threads, 2026-07-05): extraction accuracy, healing convergence, the answer scorecard (effectively 10/11, zero hallucinations), and the **judge-lane throughput bottleneck — I-1 now *measured*, not suspected**. |
 | [roadmap/EFFICIENCY_REVIEW.md](roadmap/EFFICIENCY_REVIEW.md) | The engine-efficiency review packet — throughput, the model lanes, and the per-lane throttle work. |
 
 ## Subsystems

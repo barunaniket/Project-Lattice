@@ -5,7 +5,7 @@ re-derived from a full architecture + product audit (Part 1: what pushes the *ar
 "smart self-healing graph" to a *reasoning system*; Part 2: the *product* features a company brain
 actually requires to be bought and operated).
 
-> **Status banner — verified against the code 2026-06-23.** The original self-improvement roadmap
+> **Status banner — verified against the code 2026-07-07.** The original self-improvement roadmap
 > (learn-from-reverts, alias learning, self-growing keywords, pattern auditor, SQL hardening, agent
 > memory, brain-efficiency, skills MVP) has **largely shipped** — it's collapsed into
 > [§0 Foundation (shipped)](#0-foundation--what-already-shipped) so the record isn't lost. The body
@@ -22,8 +22,16 @@ actually requires to be bought and operated).
 > `/timeline`, `/decay`, `/calibration`, `/impact`; `?at=` point-in-time on `/ask` `/query` `/graph`).
 > This puts the architecture at ≈9.0.
 >
+> **Update (first real-data run + structured adapter):** the **first real-data validation run** has happened
+> (15 real oss-security threads — [REALDATA_VALIDATION.md](REALDATA_VALIDATION.md)): the core spine held up
+> (effectively 10/11 answers, zero hallucinations, converging heals) and the **I-1 throughput ceiling is now
+> measured, not suspected**. The **structured-data adapter (class 2)** also shipped (`npm run connect:structured`
+> — see §T1 below).
+>
 > **Honesty caveat (read [TIER1_REASONING.md](../subsystems/TIER1_REASONING.md)):** "shipped" means *built, typechecked,
-> unit-tested, and DB-test-written* — NOT yet validated on the live stack at volume. Explainability,
+> unit-tested, and DB-test-written* — NOT yet validated on the live stack at volume (a first small real-data run
+> has since happened — [REALDATA_VALIDATION.md](REALDATA_VALIDATION.md) — which *measured* the I-1 throughput
+> ceiling, but did not test volume or real company data). Explainability,
 > point-in-time/narrative, and impact/blast-radius **work today**. Calibration, causal prediction, and
 > decay-informed confidence are **correct scaffolding whose value is latent** until enough real outcomes
 > accumulate. `INTERVENTION` extraction quality and **causal-judge precision are unproven** and must be
@@ -336,10 +344,13 @@ the value.
 **Don't build all of these.** Build **3** (Slack + one wiki + one email) and make the **connector API
 clean enough that adding a source is configuration, not an engineering project** (`api/.../connectors/types.ts`).
 
-**The two genuinely new adapter *classes* (from the source-class model):**
-- ⬜ **Structured (class 2)** must NOT go through the LLM extractor — map schema → graph
-  deterministically; for volatile fields (deal stage, inventory) prefer **federation over copying**
-  (query the source live). New `adapters/structured.ts`.
+**The two genuinely new adapter *classes* (from the source-class model) — one shipped, one open:**
+- ✅ **Structured (class 2) — SHIPPED.** `npm run connect:structured -- <data.csv|json> <mapping.json>`
+  (`packages/core/src/ingest-structured.ts`, `cli-connect-structured.ts`) maps schema → graph
+  deterministically — **no LLM extractor** — via a small declarative node/edge spec, committed through the
+  same path as extraction so it inherits provenance (source class 2, **authority 1.0**), bitemporal edges,
+  dedup, and audit. For volatile fields (deal stage, inventory) still prefer **federation over copying**
+  (query the source live) — that federation mode is the remaining extension.
 - ⬜ **External (class 4)** is the prompt-injection front door — lowest authority, **quarantine +
   validation**, never auto-promoted. New `adapters/external.ts`. (External *insights* already use the
   defensive low-trust framing in `insights/external.ts` — generalize it.)
