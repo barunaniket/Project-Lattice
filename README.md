@@ -148,6 +148,7 @@ npm run backfill -- ./company-export               # bulk-ingest a folder of fil
 npm run connect:slack  -- ./slack-export           # import a Slack export (comms)
 npm run connect:notion -- ./notion-export          # import a Notion markdown export (docs)
 npm run connect:email  -- ./mail.mbox              # import .eml files / an .mbox archive (comms)
+npm run connect:structured -- ./owners.csv ./owners.map.json   # map a CSV/JSON straight into the graph — NO LLM (class 2, authority 1.0)
 npm run ingest -- "Priya now owns billing." 2026-06-19   # a single dated message
 npm run ask -- "Who owns billing and what depends on it?"
 npm run insights                                   # proactive risks/gaps the brain found
@@ -228,7 +229,7 @@ Environment-driven (`packages/core/src/config.ts`). Common knobs:
 packages/core/src/
   config·db·logger·lock·scheduler·throttle      # infrastructure
   llm·extractor·database·provenance·confidence  # LLM lanes + graph + trust
-  ingest·ingest-bulk·brain-drain·daemon         # pipelines + entry point
+  ingest·ingest-bulk·ingest-structured·brain-drain·daemon   # pipelines (incl. schema→graph) + entry point
   health·graph-view·index                       # API + barrel
   healers/   timeline·dedup·redundancy·integrity·auditor   # self-healing + pattern auditor
   rag/       chunk·vectorstore·importance·retrieve·learned-keywords   # RAG + multi-hop + #4
@@ -263,20 +264,25 @@ independently-throttled model lanes with per-lane telemetry + cost tracking, and
 audit trail, draft-and-stage send behind approval) — all atomic / audited / reversible / fail-safe. Tier-1
 reasoning (causal, temporal, uncertainty/calibration, explainability) and most of Tier-2 (ontology learning,
 formal constraints, argumentation, event-driven heal) are in. **Productization v1 has landed:** import
-connectors (Slack/Notion/email, export/file-first), access-control (bearer-token RBAC + fact-level visibility
-+ query audit), an "Ask the brain" query panel, operator alerting + source-health, backup/restore, and CI.
+connectors (Slack/Notion/email, export/file-first), a **deterministic structured-data adapter** (CSV/JSON →
+graph, no LLM extraction — source class 2, authority 1.0), access-control (bearer-token RBAC + fact-level
+visibility + query audit), an "Ask the brain" query panel, operator alerting + source-health, backup/restore,
+and CI.
 
 **Not yet built:** live OAuth/IMAP connectors; SSO / DLP / full multi-tenant permissions; the licensing +
 tamper-protection guardian; multi-user local LLM serving; GNN augmentation; and most of the next-gen cognitive
 layer (only dynamic salience shipped).
 
-**The honest caveat that matters most — real-data validation has not happened.** Everything above is
-*built, typechecked, unit- and integration-tested* — on curated/synthetic datasets with a live LLM judge.
-The system has **never been run on real company data at volume.** The three things that decide whether this
-is a company brain or a very good demo are therefore all **unproven**: (1) extraction *accuracy* on real,
-messy chatter; (2) whether the healing loop makes the graph *converge toward truth* or drift over weeks; and
-(3) whether the LLM lanes can *keep up with, and cost-justify,* a real company's message volume (the
-extraction lane is rate-limited; sustained throughput/cost at scale is untested). The differentiated
-architecture — a brain that corrects itself, knows its own confidence, and knows how the company operates —
-is genuinely built; whether it *works on reality* is the open question, and the next real milestone is a
-sustained run on a real corpus, not more features.
+**The honest caveat that matters most — real-data validation has barely begun.** A *first* real-data run has
+now happened (15 real oss-security mailing-list threads — see
+[REALDATA_VALIDATION.md](docs/roadmap/REALDATA_VALIDATION.md)): the core spine held up — effectively **10/11
+correct answers, zero hallucinations**, converging self-healing — and it turned the top risk from *suspected*
+into **measured**: LLM **judge-lane throughput** on the shared free tier is the real bottleneck. But that was a
+small, *public, off-domain* corpus — the system has **never been run on real *company* data, nor at volume.**
+So the three things that decide whether this is a company brain or a very good demo remain largely **unproven**:
+(1) extraction *accuracy* on real, messy chatter *at volume*; (2) whether the healing loop makes the graph
+*converge toward truth* over weeks; and (3) whether the LLM lanes can *keep up with, and cost-justify,* a real
+company's message volume (now measured as the #1 constraint — give the judge its own lane). The differentiated
+architecture — a brain that corrects itself, knows its own confidence, and knows how the company operates — is
+genuinely built, and now shown to work on a first slice of real data; whether it *works on real company data at
+scale* is the open question, and the next real milestone is a sustained run on a real company corpus, not more features.
