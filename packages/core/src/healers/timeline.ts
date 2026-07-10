@@ -21,6 +21,7 @@ import { recordHeal, loadRevertedRefs, TimelineBefore } from "../heal-audit.js";
 import { loadOpenBreaches, closeBreach, activeHoldersInto } from "../cardinality.js";
 import { markNodesDirty } from "./heal-scope.js";
 import { fullHealContext, confirmedJudge, type HealContext } from "./heal-context.js";
+import { edgeTypesWithTrait } from "../traits.js";
 import { createLogger } from "../logger.js";
 
 const log = createLogger("healer:timeline");
@@ -74,11 +75,11 @@ function coexistKey(c: Candidate): string {
  * Multi-valued-into-a-target types (DEPENDS_ON, TRIGGERS, HAS_RULE, IS_SUBCOMPONENT_OF — a parent has
  * many children) must NEVER be source-pattern candidates; a second one is normal, not a takeover.
  *
- * This is the cheap, hardcoded version of a per-(target_type, edge_type) cardinality constraint;
- * the judge still confirms (a legit primary+backup owner -> COEXISTS), so this only controls which
- * pairs reach the judge, never the verdict. (Future: graduate to data-driven :CardinalityConstraint.)
+ * This is the cheap version of a per-(target_type, edge_type) cardinality constraint; the judge still
+ * confirms (a legit primary+backup owner -> COEXISTS), so this only controls which pairs reach the
+ * judge, never the verdict. Now TRAIT-driven: the single-holder set is `edgeTypesWithTrait("SINGLE_HOLDER")`
+ * (v0 core: RESPONSIBLE_FOR), so a new domain's ownership edge participates without a healer code change.
  */
-const SINGLE_HOLDER_TARGET_TYPES = ["RESPONSIBLE_FOR"];
 
 async function detect(scope?: Set<string> | null): Promise<Candidate[]> {
   // Push the dirty-scope into Cypher (instead of a JS post-filter) so a settled graph isn't scanned
@@ -86,14 +87,18 @@ async function detect(scope?: Set<string> | null): Promise<Candidate[]> {
   const scopeArr = scope && scope.size > 0 ? [...scope] : null;
   const targetScope = scopeArr ? "AND (src.id IN $scope OR dest.id IN $scope OR other.id IN $scope)" : "";
   const sourceScope = scopeArr ? "AND (src1.id IN $scope OR src2.id IN $scope OR dest.id IN $scope)" : "";
+  // Trait-driven type sets (v0 core: singleHolder=['RESPONSIBLE_FOR'], argumentative=['CONTRADICTS']).
+  const singleHolder = edgeTypesWithTrait("SINGLE_HOLDER");
+  const argumentative = edgeTypesWithTrait("ARGUMENTATIVE");
   return withSession(async (session) => {
     const targetRes = await session.run(
       `
       MATCH (src:LatticeNode)-[r1:CONNECTION]->(dest:LatticeNode),
             (src)-[r2:CONNECTION]->(other:LatticeNode)
-      // A stated disagreement (CONTRADICTS) is argumentation-layer data, never a supersession candidate.
+      // A stated disagreement (ARGUMENTATIVE trait, e.g. CONTRADICTS) is argumentation-layer data,
+      // never a supersession candidate.
       WHERE r1.type = r2.type
-        AND r1.type <> 'CONTRADICTS'
+        AND NOT r1.type IN $argumentative
         AND r1.valid_to = $inf AND r2.valid_to = $inf
         AND coalesce(r1.inferred, false) = false AND coalesce(r2.inferred, false) = false
         AND r1.doc_ts < r2.doc_ts
@@ -105,7 +110,7 @@ async function detect(scope?: Set<string> | null): Promise<Candidate[]> {
              r1.source_authority AS olderAuthority, r2.source_authority AS newerAuthority,
              r2.valid_from AS newValidFrom
       `,
-      { inf: config.validToInfinity, scope: scopeArr }
+      { inf: config.validToInfinity, scope: scopeArr, argumentative }
     );
 
     const sourceRes = await session.run(
@@ -125,7 +130,7 @@ async function detect(scope?: Set<string> | null): Promise<Candidate[]> {
              r1.source_authority AS olderAuthority, r2.source_authority AS newerAuthority,
              r2.valid_from AS newValidFrom
       `,
-      { inf: config.validToInfinity, scope: scopeArr, singleHolder: SINGLE_HOLDER_TARGET_TYPES }
+      { inf: config.validToInfinity, scope: scopeArr, singleHolder }
     );
 
     const map = (pattern: "target" | "source") => (r: any): Candidate => ({

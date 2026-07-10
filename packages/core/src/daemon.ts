@@ -27,6 +27,7 @@ import { runCalibrationUpdate, ensureCalibrationCache } from "./calibration.js";
 import { ensureCardinalityCache } from "./cardinality.js";
 import { ensureConstraintSeeds, runConstraintSweep } from "./healers/constraints.js";
 import { ensureOntologyCache } from "./ontology.js";
+import { ensureTraitCache } from "./traits.js";
 import { runCommitmentSweep } from "./commitments.js";
 import { resumeDueRuns } from "./skills/executor.js";
 import { onGraphMutation } from "./events.js";
@@ -53,6 +54,7 @@ export async function startDaemon(): Promise<Scheduler> {
   await ensureCardinalityCache(); // warm + seed the single-holder cardinality constraints
   await ensureConstraintSeeds(); // seed example §2.5 business-rule constraints (disabled templates)
   await ensureOntologyCache(); // warm the approved periphery ontology (extraction hot path reads it)
+  await ensureTraitCache(); // warm the behavioral trait registry (healers read it; v0 = hardcoded core map)
   await recoverInFlight(); // re-queue anything stuck 'processing' from a previous crash
   await recoverBrainTasks(); // re-queue async brain tasks stuck from a previous crash
   await recoverProcedureRuns(); // resume procedure runs left mid-tick by a previous crash

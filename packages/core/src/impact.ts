@@ -13,6 +13,7 @@
 import { withSession } from "./db.js";
 import { config } from "./config.js";
 import { loadDecayStats } from "./temporal.js";
+import { edgeTypesWithTrait } from "./traits.js";
 import { createLogger } from "./logger.js";
 
 const log = createLogger("impact");
@@ -41,8 +42,6 @@ export interface ImpactReport {
   procedures: ImpactProcedure[];
 }
 
-const DEP_TYPES = ["DEPENDS_ON", "IS_SUBCOMPONENT_OF"];
-
 /**
  * Blast radius: everything that depends on `entityId`, transitively, plus its owners and the confirmed
  * procedures that mention it. Bounded BFS over INBOUND dependency edges (Y -[DEPENDS_ON]-> X means Y is
@@ -50,6 +49,9 @@ const DEP_TYPES = ["DEPENDS_ON", "IS_SUBCOMPONENT_OF"];
  */
 export async function computeImpact(entityId: string, hops = config.retrieveHops, maxNodes = config.retrieveMaxNodes): Promise<ImpactReport> {
   const inf = config.validToInfinity;
+  // Trait-driven type sets (v0 core: depTypes=['DEPENDS_ON','IS_SUBCOMPONENT_OF'], ownerTypes=['RESPONSIBLE_FOR']).
+  const depTypes = edgeTypesWithTrait("PROPAGATES_IMPACT");
+  const ownerTypes = edgeTypesWithTrait("OWNERSHIP");
   return withSession(async (session) => {
     const labelRes = await session.run(`MATCH (x:LatticeNode { id: $id }) RETURN x.label AS label`, { id: entityId });
     const label = (labelRes.records[0]?.get("label") ?? null) as string | null;
@@ -63,7 +65,7 @@ export async function computeImpact(entityId: string, hops = config.retrieveHops
         `MATCH (y:LatticeNode)-[r:CONNECTION]->(x:LatticeNode)
          WHERE x.id IN $frontier AND y.status = 'active' AND r.valid_to = $inf AND r.type IN $depTypes
          RETURN DISTINCT y.id AS id, r.type AS via`,
-        { frontier, inf, depTypes: DEP_TYPES }
+        { frontier, inf, depTypes }
       );
       const next: string[] = [];
       for (const rec of res.records) {
@@ -95,10 +97,10 @@ export async function computeImpact(entityId: string, hops = config.retrieveHops
     // Owners of the entity and its dependents (who's accountable for the blast radius).
     const affected = [entityId, ...ids];
     const ownerRes = await session.run(
-      `MATCH (p:LatticeNode)-[r:CONNECTION { type: 'RESPONSIBLE_FOR' }]->(t:LatticeNode)
-       WHERE t.id IN $affected AND r.valid_to = $inf AND p.status = 'active'
+      `MATCH (p:LatticeNode)-[r:CONNECTION]->(t:LatticeNode)
+       WHERE t.id IN $affected AND r.type IN $ownerTypes AND r.valid_to = $inf AND p.status = 'active'
        RETURN DISTINCT p.id AS id, p.label AS label, t.id AS owns`,
-      { affected, inf }
+      { affected, inf, ownerTypes }
     );
     const owners: ImpactOwner[] = ownerRes.records.map((r) => ({ id: r.get("id") as string, label: (r.get("label") ?? "") as string, owns: r.get("owns") as string }));
 
