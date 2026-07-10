@@ -321,6 +321,15 @@ export { ensureCardinalityCache } from "./cardinality.js";
 export type { CardinalityConstraint } from "./cardinality.js";
 export { runCausalAnalysis } from "./healers/causal.js";
 export {
+  edgeTypesWithTrait,
+  edgeTypeHasTrait,
+  edgeSpecificity,
+  ensureTraitCache,
+  refreshTraitCache,
+  __setTraitsForTest,
+} from "./traits.js";
+export type { EdgeTrait } from "./traits.js";
+export {
   computeImpact,
   predictImpact,
   whatIf,

@@ -32,12 +32,14 @@ import {
   sweepStatedContradictions,
 } from "../contradictions.js";
 import { config } from "../config.js";
+import { edgeTypesWithTrait } from "../traits.js";
 import { createLogger } from "../logger.js";
 
 const log = createLogger("healer:contradiction");
 
-// Asymmetric relations: a reciprocal pair of the same type is a strong contradiction candidate.
-const ASYMMETRIC_TYPES = ["OVERRIDES", "IS_SUBCOMPONENT_OF", "DEPENDS_ON"];
+// Asymmetric relations (ASYMMETRIC trait): a reciprocal pair of the same type is a strong contradiction
+// candidate. Trait-driven (v0 core: OVERRIDES, IS_SUBCOMPONENT_OF, DEPENDS_ON) — a new domain's asymmetric
+// edge participates without a healer code change.
 
 interface Conflict {
   aId: string;
@@ -64,6 +66,7 @@ function pairKey(c: Conflict): string {
 async function detect(scope?: Set<string> | null): Promise<Conflict[]> {
   const scopeArr = scope && scope.size > 0 ? [...scope] : null;
   const scopeClause = scopeArr ? "AND (a.id IN $scope OR b.id IN $scope)" : "";
+  const asymmetric = edgeTypesWithTrait("ASYMMETRIC"); // v0 core: OVERRIDES, IS_SUBCOMPONENT_OF, DEPENDS_ON
   return withSession(async (session) => {
     const res = await session.run(
       `
@@ -79,7 +82,7 @@ async function detect(scope?: Set<string> | null): Promise<Conflict[]> {
              r1.description AS descAB, r1.source_authority AS authAB, coalesce(r1.doc_ts, 0) AS docTsAB,
              r2.description AS descBA, r2.source_authority AS authBA, coalesce(r2.doc_ts, 0) AS docTsBA
       `,
-      { types: ASYMMETRIC_TYPES, inf: config.validToInfinity, scope: scopeArr }
+      { types: asymmetric, inf: config.validToInfinity, scope: scopeArr }
     );
     return res.records.map((r) => ({
       aId: r.get("aId"),

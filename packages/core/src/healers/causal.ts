@@ -22,6 +22,7 @@ import { recordHeal, loadRevertedRefs, type CausalBefore } from "../heal-audit.j
 import { provenanceFor } from "../provenance.js";
 import { markNodesDirty } from "./heal-scope.js";
 import { fullHealContext, inScope, type HealContext } from "./heal-context.js";
+import { edgeTypesWithTrait } from "../traits.js";
 import { createLogger } from "../logger.js";
 
 const log = createLogger("healer:causal");
@@ -56,14 +57,19 @@ function lagDays(c: Candidate): number {
 /** Find (intervention on X) → (change on a downstream dependent Y within the window) candidates. */
 async function detect(scope: Set<string> | null): Promise<Candidate[]> {
   const windowMs = config.causalWindowDays * DAY_MS;
+  // Trait-driven type sets (v0 core: triggerTypes=['INTERVENTION'], propagateTypes=['DEPENDS_ON','IS_SUBCOMPONENT_OF']).
+  // Note: the trigger set is a bound WHERE filter, not an inline {type:...} map — Memgraph can't bind a
+  // param inside a relationship pattern, and `iv.type IN ['INTERVENTION']` ≡ the old `{type:'INTERVENTION'}`.
+  const triggerTypes = edgeTypesWithTrait("CAUSAL_TRIGGER");
+  const propagateTypes = edgeTypesWithTrait("PROPAGATES_IMPACT");
   return withSession(async (session) => {
     const res = await session.run(
-      `MATCH (actor:LatticeNode)-[iv:CONNECTION { type: 'INTERVENTION' }]->(x:LatticeNode)
-       WHERE iv.doc_ts IS NOT NULL AND iv.doc_ts > 0 AND x.status = 'active'
+      `MATCH (actor:LatticeNode)-[iv:CONNECTION]->(x:LatticeNode)
+       WHERE iv.type IN $triggerTypes AND iv.doc_ts IS NOT NULL AND iv.doc_ts > 0 AND x.status = 'active'
        MATCH (y:LatticeNode)-[dep:CONNECTION]->(x)
-       WHERE dep.type IN ['DEPENDS_ON','IS_SUBCOMPONENT_OF'] AND y.id <> x.id AND y.status = 'active'
+       WHERE dep.type IN $propagateTypes AND y.id <> x.id AND y.status = 'active'
        MATCH (y)-[chg:CONNECTION]-(w:LatticeNode)
-       WHERE w.id <> x.id AND chg.type <> 'INTERVENTION'
+       WHERE w.id <> x.id AND NOT chg.type IN $triggerTypes
          AND chg.doc_ts > iv.doc_ts AND chg.doc_ts <= iv.doc_ts + $windowMs
          AND NOT (x)-[:CAUSES]->(y)
        RETURN DISTINCT x.id AS cause, x.label AS causeLabel, iv.description AS causeDesc,
@@ -71,7 +77,7 @@ async function detect(scope: Set<string> | null): Promise<Candidate[]> {
               y.id AS effect, y.label AS effectLabel, dep.type AS link,
               chg.type AS effectType, chg.description AS effectDesc,
               chg.document_date AS effectDate, chg.doc_ts AS effectTs`,
-      { windowMs }
+      { windowMs, triggerTypes, propagateTypes }
     );
     const all = res.records.map((r) => ({
       cause: r.get("cause") as string,

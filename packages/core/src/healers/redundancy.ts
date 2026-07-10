@@ -18,16 +18,14 @@ import { judgeRedundantRelation, type JudgeVerdict } from "../llm.js";
 import { recordHeal, IntegrityBefore, EdgeSnapshot } from "../heal-audit.js";
 import { markNodesDirty } from "./heal-scope.js";
 import { fullHealContext, type HealContext } from "./heal-context.js";
+import { edgeSpecificity, edgeTypesWithTrait } from "../traits.js";
 import { createLogger } from "../logger.js";
 
 const log = createLogger("healer:redundancy");
 
-// Higher in the list = kept when two edges are judged redundant (tie-break: newer doc_ts).
-const TYPE_PRIORITY = ["OVERRIDES", "RESPONSIBLE_FOR", "HAS_RULE", "IS_SUBCOMPONENT_OF", "TRIGGERS", "DEPENDS_ON"];
-const priorityOf = (t: string) => {
-  const i = TYPE_PRIORITY.indexOf(t);
-  return i === -1 ? TYPE_PRIORITY.length : i;
-};
+// When two edges are judged redundant we keep the more SPECIFIC type (trait-driven `edgeSpecificity` —
+// v0 core order OVERRIDES > RESPONSIBLE_FOR > HAS_RULE > IS_SUBCOMPONENT_OF > TRIGGERS > DEPENDS_ON,
+// unlisted = least specific); tie-break: newer doc_ts.
 
 interface RelEntry {
   type: string;
@@ -53,19 +51,21 @@ function pairMemoKey(source: string, target: string, a: RelEntry, b: RelEntry): 
 async function detect(scope?: Set<string> | null): Promise<Group[]> {
   const scopeArr = scope && scope.size > 0 ? [...scope] : null;
   const scopeClause = scopeArr ? "AND (a.id IN $scope OR b.id IN $scope)" : "";
+  const argumentative = edgeTypesWithTrait("ARGUMENTATIVE"); // v0 core: ['CONTRADICTS']
   return withSession(async (session) => {
     const res = await session.run(
       `
       MATCH (a:LatticeNode)-[r:CONNECTION]->(b:LatticeNode)
-      // A stated disagreement (CONTRADICTS) is argumentation-layer data, never a redundancy candidate.
+      // A stated disagreement (ARGUMENTATIVE trait, e.g. CONTRADICTS) is argumentation-layer data,
+      // never a redundancy candidate.
       WHERE r.valid_to = $inf AND coalesce(r.inferred, false) = false
-        AND r.type <> 'CONTRADICTS'
+        AND NOT r.type IN $argumentative
         ${scopeClause}
       WITH a, b, collect({ type: r.type, desc: r.description, docTs: coalesce(r.doc_ts, 0) }) AS rels
       WHERE size(rels) > 1
       RETURN a.id AS source, a.label AS sourceLabel, b.id AS target, b.label AS targetLabel, rels
       `,
-      { inf: config.validToInfinity, scope: scopeArr }
+      { inf: config.validToInfinity, scope: scopeArr, argumentative }
     );
     return res.records.map((r) => ({
       source: r.get("source"),
@@ -201,12 +201,12 @@ export async function runRedundancyHealer(ctx?: HealContext): Promise<number> {
           continue;
         }
 
-        // Keep higher priority; tie-break on newer doc_ts.
+        // Keep the more SPECIFIC type; tie-break on newer doc_ts.
         let keep = a;
         let drop = b;
-        const pa = priorityOf(a.type);
-        const pb = priorityOf(b.type);
-        if (pb < pa || (pb === pa && b.docTs > a.docTs)) {
+        const specA = edgeSpecificity(a.type);
+        const specB = edgeSpecificity(b.type);
+        if (specB > specA || (specB === specA && b.docTs > a.docTs)) {
           keep = b;
           drop = a;
         }
