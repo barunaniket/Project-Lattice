@@ -32,6 +32,11 @@ export const NodeSchema = z.object({
   // Core enum OR an approved periphery type (ontology cache; cold cache = core-only, the legacy behavior).
   type: z.string().refine(knownNodeType, { message: "unknown node type (not core or approved periphery)" }),
   label: z.string().describe("A clean, concise human-readable description of the entity or rule."),
+  // Strong identity anchors ("email:john@acme.com", "slack_uid:u123"), attached by the INGESTING path
+  // (connector / structured adapter) — NOT by the LLM. The lenient RawFragmentSchema below has no such
+  // field, so any LLM-produced anchor is stripped before commit; only trusted ingesting-path anchors
+  // reach Entity Resolution. Optional: a node with no anchors behaves exactly as before.
+  external_refs: z.array(z.string()).optional(),
 });
 
 export const EdgeSchema = z.object({

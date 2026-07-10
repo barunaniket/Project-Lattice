@@ -55,6 +55,10 @@ export async function initSchema(): Promise<void> {
       "CREATE INDEX ON :LatticeNode(type)",
       // status is filtered constantly (active vs tombstoned); index it so those filters don't full-scan.
       "CREATE INDEX ON :LatticeNode(status)",
+      // Entity Resolution (identity index): (:ExternalRef {key})-[:IDENTIFIES]->(:LatticeNode). The UNIQUE
+      // key ("reftype:value") enforces ONE entity per strong anchor and gives O(1) deterministic lookup.
+      "CREATE CONSTRAINT ON (x:ExternalRef) ASSERT x.key IS UNIQUE",
+      "CREATE INDEX ON :ExternalRef(key)",
       "CREATE INDEX ON :IngestDoc(status)",
       "CREATE INDEX ON :BrainTask(status)",
       "CREATE INDEX ON :HealEvent(id)",
