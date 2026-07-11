@@ -11,7 +11,8 @@
  * Mapping spec (JSON):
  *   {
  *     "nodes": [
- *       { "key": "person", "id": "employee_id", "type": "Person", "label": "name" },
+ *       { "key": "person", "id": "employee_id", "type": "Person", "label": "name",
+ *         "refs": { "email": "email", "employee_id": "employee_id" } },
  *       { "key": "system", "id": "service_id",  "type": "System", "label": "{service_name} ({env})" }
  *     ],
  *     "edges": [
@@ -22,11 +23,18 @@
  * same entity in different roles merges); each edge def connects two node keys from the SAME row. `label` /
  * `description` are either a bare column name or a "{column}" template. Unknown node/edge types are
  * dropped and recorded as :OntologyType proposals (the §2.1 path), exactly as for extracted fragments.
+ *
+ * IDENTITY ANCHORS (`refs`): `{ refType: columnName }` attaches a node's strong identity anchors
+ * (email / slack_uid / crm_id / …) from its columns. Entity Resolution (entity-resolution.ts) then
+ * unifies this entity ACROSS sources — e.g. a person keyed by `contact_id` in a CRM export and by
+ * `employee_id` in an HRIS export collapses to ONE node via the shared `email` anchor. Only whitelisted
+ * ref types are honored; a value that doesn't normalize is silently ignored.
  */
 
 import { readFileSync } from "node:fs";
 import { basename, extname } from "node:path";
 import { sanitizeFragment } from "./extractor.js";
+import { normalizeRef } from "./entity-resolution.js";
 import { ensureOntologyCache, recordOntologyMentions } from "./ontology.js";
 import { precomputeFragmentEmbeddings, reconcileAndCommitGraph } from "./database.js";
 import { provenanceFor } from "./provenance.js";
@@ -44,6 +52,10 @@ export interface NodeMap {
   type: string;
   /** Column name or a "{column}" template for the display label (defaults to the id). */
   label?: string;
+  /** Identity anchors: `{ refType: columnName }`, e.g. `{ "email": "email", "crm_id": "contact_id" }`.
+   *  Each non-empty cell becomes a strong external_ref that Entity Resolution uses to unify this entity
+   *  across sources. Only whitelisted ref types (email/slack_uid/crm_id/…) are honored; others ignored. */
+  refs?: Record<string, string>;
 }
 export interface EdgeMap {
   /** Source node `key` (must match a node def). */
@@ -60,7 +72,7 @@ export interface StructuredMapping {
   edges?: EdgeMap[];
 }
 
-type RawNode = { id: string; type: string; label: string };
+type RawNode = { id: string; type: string; label: string; external_refs?: string[] };
 type RawEdge = { source: string; target: string; type: string; description: string };
 type RawFragment = { document_date: string; nodes: RawNode[]; edges: RawEdge[] };
 
@@ -80,6 +92,19 @@ function resolve(spec: string | undefined, row: Record<string, string>): string 
   if (!spec) return "";
   if (spec.includes("{")) return spec.replace(/\{(\w+)\}/g, (_m, c) => String(row[c] ?? "").trim()).trim();
   return row[spec] !== undefined ? String(row[spec]).trim() : spec;
+}
+
+/** A node def's strong identity anchors from a row: `{ refType: column }` -> normalized "type:value" keys. */
+export function anchorsFor(nd: NodeMap, row: Record<string, string>): string[] {
+  if (!nd.refs) return [];
+  const out: string[] = [];
+  for (const [refType, col] of Object.entries(nd.refs)) {
+    const val = String(row[col] ?? "").trim();
+    if (!val) continue;
+    const key = normalizeRef(refType, val);
+    if (key) out.push(key);
+  }
+  return out;
 }
 
 /** Minimal RFC4180-ish CSV parser: quoted fields, escaped "", embedded commas/newlines. */
@@ -164,7 +189,19 @@ export function mapRowsToFragment(
       // only the edge-reference handle within a row.
       const id = `${slug(nd.type)}_${slug(String(cell))}`;
       idByKey.set(nd.key, id);
-      if (!nodes.has(id)) nodes.set(id, { id, type: nd.type, label: resolve(nd.label, row) || id });
+      const refs = anchorsFor(nd, row); // strong identity anchors from this row (email/crm_id/…)
+      const existing = nodes.get(id);
+      if (existing) {
+        // Same node recurring across rows: union any newly-seen anchors onto it.
+        if (refs.length) existing.external_refs = [...new Set([...(existing.external_refs ?? []), ...refs])];
+      } else {
+        nodes.set(id, {
+          id,
+          type: nd.type,
+          label: resolve(nd.label, row) || id,
+          ...(refs.length ? { external_refs: refs } : {}),
+        });
+      }
     }
     for (const ed of mapping.edges ?? []) {
       const source = idByKey.get(ed.from);
