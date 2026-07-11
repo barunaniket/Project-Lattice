@@ -243,8 +243,21 @@ export function buildCandidates(nodes: NodeRow[], scope?: Set<string> | null, op
   return candidates;
 }
 
-/** Atomically merge `duplicate` into `survivor`: remap edges, tombstone, audit. */
-export async function mergeNodes(survivor: NodeRow, duplicate: NodeRow, reasoning?: JudgeVerdict | null): Promise<void> {
+/**
+ * Atomically merge `duplicate` into `survivor`: remap edges, tombstone, audit.
+ *
+ * `sameAs` (Tier-2 resolution, §3.4): when present, a bitemporal `SAME_AS` equivalence edge
+ * `(duplicate)-[:SAME_AS]->(survivor)` is written in the SAME transaction — the durable, auditable
+ * record of the judge-confirmed identity claim, created already-retired (valid_from = valid_to = now,
+ * "retired when merged"). It carries the judge trace and is stamped with the heal event id so
+ * `revertHeal` removes it cleanly. The dedup healer omits `sameAs` (no behavior change).
+ */
+export async function mergeNodes(
+  survivor: NodeRow,
+  duplicate: NodeRow,
+  reasoning?: JudgeVerdict | null,
+  sameAs?: { confidence: number; method: string } | null
+): Promise<void> {
   await graphMutationLock.runExclusive(() =>
     withSession((session) =>
       session.executeWrite(async (tx) => {
@@ -334,10 +347,34 @@ export async function mergeNodes(survivor: NodeRow, duplicate: NodeRow, reasonin
           { dup: duplicate.id, survivor: survivor.id, now: Date.now() }
         );
 
+        // 7. (Tier-2 only) Record the bitemporal SAME_AS equivalence edge, stamped with the heal id so
+        // the revert removes it. Created already-retired (valid_from = valid_to = now) — the merge that
+        // fulfils the claim happens in this same transaction. SAME_AS is a distinct relationship type,
+        // so the CONNECTION-only healers/queries never touch it.
+        if (sameAs) {
+          await tx.run(
+            `MATCH (d:LatticeNode { id: $dup }), (s:LatticeNode { id: $survivor })
+             CREATE (d)-[:SAME_AS {
+               confidence: $confidence, method: $method, judge_trace: $trace,
+               valid_from: $now, valid_to: $now, resolved_by_event: $eventId
+             }]->(s)`,
+            {
+              dup: duplicate.id,
+              survivor: survivor.id,
+              confidence: sameAs.confidence,
+              method: sameAs.method,
+              trace: reasoning ? JSON.stringify(reasoning) : null,
+              now: Date.now(),
+              eventId,
+            }
+          );
+        }
+
         log.info("merged duplicate into survivor", {
           survivor: survivor.id,
           duplicate: duplicate.id,
           eventId,
+          sameAs: !!sameAs,
         });
       })
     )

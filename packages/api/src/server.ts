@@ -115,6 +115,7 @@ import {
   dedupCacheStats,
   entityLinkingStats,
   resolutionStats,
+  mentionQueueCounts,
   healTimings,
   config,
   createLogger,
@@ -1117,9 +1118,12 @@ export function startApiServer(scheduler: Scheduler): http.Server {
       // Per-healer wall-clock (ms) of the last cycle — attributes where cycle time goes (the
       // scope-before-load work targets integrity / reasoner / dedup specifically).
       const healMs = healTimings();
-      // Procedure-run counts are a quick DB count; fold them in but never let them break /metrics.
-      procedureRunCounts()
-        .then((procedureRuns) => sendJson(res, 200, { now, loops: heartbeats, lanes, memory, alerts, costs, dedupCache, entityLinking, resolution, healMs, procedureRuns }))
+      // Procedure-run + Tier-2 mention-queue counts are quick DB counts; fold them in but never let them
+      // break /metrics (the mentions block shows the async resolve queue depth: pending/deferred/failed).
+      Promise.all([procedureRunCounts(), mentionQueueCounts()])
+        .then(([procedureRuns, mentions]) =>
+          sendJson(res, 200, { now, loops: heartbeats, lanes, memory, alerts, costs, dedupCache, entityLinking, resolution, mentions, healMs, procedureRuns })
+        )
         .catch(() => sendJson(res, 200, { now, loops: heartbeats, lanes, memory, alerts, costs, dedupCache, entityLinking, resolution, healMs }));
       return;
     }

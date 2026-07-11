@@ -74,6 +74,15 @@ export {
 } from "./resolve-audit.js";
 
 export {
+  mentionQueueCounts,
+  listMentions,
+  getMention,
+  recoverMentions,
+} from "./mentions.js";
+export type { QueuedMention, MentionRecord } from "./mentions.js";
+export { runResolvePass } from "./resolve-worker.js";
+
+export {
   enqueueDocument,
   drainOnce,
   recoverInFlight,

@@ -13,10 +13,12 @@ import {
   resolveFragmentIdentity,
   upsertExternalRefs,
   anchorCandidatePairs,
+  nodeRefKeys,
   type AnchorConflict,
 } from "./entity-resolution.js";
 import { recordResolveEvent } from "./resolve-audit.js";
 import { persistAnchorDupCandidates } from "./healers/anchor-candidates.js";
+import { mintMentions } from "./mentions.js";
 import { createLogger } from "./logger.js";
 
 const log = createLogger("database");
@@ -244,6 +246,28 @@ export async function reconcileAndCommitGraph(
         remap: resolveOutcome.remapDetail,
         ambiguousGroups: resolveOutcome.ambiguousGroups,
         conflicts: anchorConflicts,
+      });
+    }
+
+    // --- Tier-2 :Mention staging (Rudolfo §3.4, P0 Phase B). Mint a durable pending mention per identity
+    // REFERENCE (never per fact, §3.2) for every committed entity that did NOT resolve via a Tier-1 strong
+    // anchor (and isn't the ambiguous node already handed to dedup) — the weak-signal candidates the async
+    // resolve worker judges OFF-LOCK. Deterministic + in-lock (atomic with the commit); the judge is not.
+    if (config.resolveTier2Enabled && fragment.nodes.length > 0) {
+      const tier1Canonical = new Set(resolveOutcome.remapDetail.map((r) => r.canonicalId));
+      const ambiguousIds = new Set(resolveOutcome.ambiguousGroups.map((g) => g.nodeId));
+      const refs = fragment.nodes
+        .filter((n) => !tier1Canonical.has(n.id) && !ambiguousIds.has(n.id))
+        .map((n) => ({
+          entityId: n.id,
+          displayName: n.label,
+          externalId: nodeRefKeys(n as { external_refs?: string[] }).join(",") || null,
+        }));
+      await mintMentions(session, refs, {
+        sourceRef: sourceRef ?? sourceDoc,
+        sourceClass,
+        authority: sourceAuthority,
+        documentDate,
       });
     }
 
