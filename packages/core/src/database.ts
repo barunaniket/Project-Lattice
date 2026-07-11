@@ -9,6 +9,7 @@ import { config } from "./config.js";
 import { Provenance } from "./provenance.js";
 import { markNodesDirty } from "./healers/heal-scope.js";
 import { flagCardinalityBreaches } from "./cardinality.js";
+import { resolveFragmentIdentity, upsertExternalRefs } from "./entity-resolution.js";
 import { createLogger } from "./logger.js";
 
 const log = createLogger("database");
@@ -139,6 +140,12 @@ export async function reconcileAndCommitGraph(
       documentDate,
     });
 
+    // --- Entity Resolution (deterministic, pre-commit): collapse any node carrying a strong external
+    // anchor (email/slack_uid/crm_id/…) onto its canonical entity BEFORE the MERGE, so a real entity is
+    // ONE node across sources. Mutates `fragment` in place (node ids + edge endpoints -> canonical ids);
+    // a no-op for fragments with no anchors (all of today's traffic). In-session, so inside the lock.
+    await resolveFragmentIdentity(session, fragment);
+
     // --- Nodes: ONE UNWIND upsert for the whole fragment, then batch-embed only changed labels. ---
     if (fragment.nodes.length > 0) {
       const res = await session.run(
@@ -206,6 +213,10 @@ export async function reconcileAndCommitGraph(
           );
         }
       }
+
+      // Register this fragment's strong identity anchors in the :ExternalRef index (idempotent), so a
+      // later mention of the same entity from another source resolves to THIS node. Post-MERGE, in-lock.
+      await upsertExternalRefs(session, fragment);
     }
 
     // --- Edges: ONE UNWIND temporal upsert keyed by (source, type, target). ---
