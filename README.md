@@ -4,6 +4,12 @@ A **24×7 self-healing "company brain"** — a long-running system that ingests 
 knowledge (Slack/Teams/email, tickets, docs, decisions), keeps a single **always-current, self-correcting**
 picture of how the company works, and lets people **ask it, get advised by it, and act through it.**
 
+**Built for any organization, not only tech.** A hospital's protocols, a law firm's approval chains, a
+manufacturer's line procedures — the core type system is domain-neutral, new domain types are learned and
+human-approved at runtime (periphery ontology), and the importance lexicon is per-deployment
+configuration (`LATTICE_IMPORTANCE_KEYWORDS_EXTRA`). A new industry is **configuration plus a connector,
+never a fork.**
+
 Lattice is delivered as an **on-prem, licensed appliance**: it runs on the customer's own AI server, sees
 their data, and is set up white-glove for a fixed term. See **[Commercial deployment model](#commercial-deployment-model)**.
 
@@ -22,6 +28,10 @@ Three layers, built on each other:
 - 🗄️ **RAG** — a vector store (Qdrant) keeping the *full text* searchable at scale.
 - **Provenance + confidence on every fact** — where it came from, how many independent sources agree,
   and a trust score; an official doc outranks a chat guess ("best-source-wins").
+- 🪪 **Cross-source entity resolution (v1)** — a record carrying a **strong identity anchor** (email,
+  employee id, CRM id…) resolves to its one canonical node **before commit** via a unique
+  `:ExternalRef` index — so "A. Sharma" in the HRIS and "Anita" in the CRM become **one person**, not
+  two nodes, deterministically (no LLM). Ambiguity is never guessed — it defers to the dedup healer.
 
 > **Brain vs. RAG:** RAG answers *"where was this said?"* (verbatim recall). The brain answers *"who owns
 > what, what's connected, and what's **currently** true"* (relationships, multi-hop, supersession). Combined,
@@ -56,6 +66,8 @@ Full docs live under **[`docs/`](docs/README.md)**, grouped by purpose:
 [product](docs/product/VISION.md) · [architecture](docs/architecture/ARCHITECTURE.md) ·
 [roadmap](docs/roadmap/ROADMAP.md) · [subsystems](docs/subsystems/HEALER_IMPROVEMENTS.md).
 The engineering map — architecture, invariants, gotchas, commands — is **[CLAUDE.md](CLAUDE.md)**.
+The **base constitution** — the layers, identity model, invariants, and migration path every future
+feature must honor — is **[RUDOLFO_CEZE.md](docs/architecture/RUDOLFO_CEZE.md)** (v2, validated).
 
 ---
 
@@ -148,7 +160,9 @@ npm run backfill -- ./company-export               # bulk-ingest a folder of fil
 npm run connect:slack  -- ./slack-export           # import a Slack export (comms)
 npm run connect:notion -- ./notion-export          # import a Notion markdown export (docs)
 npm run connect:email  -- ./mail.mbox              # import .eml files / an .mbox archive (comms)
-npm run connect:structured -- ./owners.csv ./owners.map.json   # map a CSV/JSON straight into the graph — NO LLM (class 2, authority 1.0)
+npm run connect:structured -- ./owners.csv ./owners.map.json   # map a CSV/JSON straight into the graph — NO LLM (class 2, authority 1.0);
+                                                   #   mapping `refs` declare identity anchors (email/employee_id/crm_id…) so the
+                                                   #   same real person unifies across CRM/HRIS exports (entity resolution fires)
 npm run ingest -- "Priya now owns billing." 2026-06-19   # a single dated message
 npm run ask -- "Who owns billing and what depends on it?"
 npm run insights                                   # proactive risks/gaps the brain found
@@ -216,6 +230,7 @@ Environment-driven (`packages/core/src/config.ts`). Common knobs:
 | `LATTICE_JUDGE_MODEL` / `LATTICE_JUDGE_BASE_URL` | `minimax-m3:cloud` / Ollama | judge lane (dedup/supersession/importance/answer) |
 | `LATTICE_EMBEDDING_PROVIDER` | `mistral` | `mistral` / `nvidia` / `ollama` (bge-m3) |
 | `LATTICE_IMPORTANCE_MODE` | `hybrid` | what the brain studies: `hybrid` / `heuristic` / `llm` / `all` / `off` |
+| `LATTICE_IMPORTANCE_KEYWORDS_EXTRA` | *(empty)* | comma-separated **domain lexicon** for the deployment (e.g. a clinic: `protocol,triage,discharge,formulary`) — added to the generic keyword core; grown further by the learned-keywords loop |
 | `LATTICE_HEAL_INTERVAL_MS` | `60000` | self-healing cadence |
 
 **All-local profile (no rate limits, matches production):** point extraction + embeddings + judge at Ollama —
@@ -228,7 +243,7 @@ Environment-driven (`packages/core/src/config.ts`). Common knobs:
 ```
 packages/core/src/
   config·db·logger·lock·scheduler·throttle      # infrastructure
-  llm·extractor·database·provenance·confidence  # LLM lanes + graph + trust
+  llm·extractor·database·entity-resolution·provenance·confidence  # LLM lanes + graph + identity + trust
   ingest·ingest-bulk·ingest-structured·brain-drain·daemon   # pipelines (incl. schema→graph) + entry point
   health·graph-view·index                       # API + barrel
   healers/   timeline·dedup·redundancy·integrity·auditor   # self-healing + pattern auditor
@@ -267,7 +282,11 @@ formal constraints, argumentation, event-driven heal) are in. **Productization v
 connectors (Slack/Notion/email, export/file-first), a **deterministic structured-data adapter** (CSV/JSON →
 graph, no LLM extraction — source class 2, authority 1.0), access-control (bearer-token RBAC + fact-level
 visibility + query audit), an "Ask the brain" query panel, operator alerting + source-health, backup/restore,
-and CI.
+and CI. **Newest: deterministic cross-source entity resolution v1** — whitelisted strong identity anchors
+(email/employee_id/crm_id…) resolve records to one canonical node *pre-commit* via a unique `:ExternalRef`
+index; the structured adapter attaches anchors from its mapping, so a CRM export and an HRIS export unify the
+same real people. (Judge-gated weak-signal resolution + the human-defer queue are the next slice — see
+[RUDOLFO_CEZE.md](docs/architecture/RUDOLFO_CEZE.md) §3.4.)
 
 **Not yet built:** live OAuth/IMAP connectors; SSO / DLP / full multi-tenant permissions; the licensing +
 tamper-protection guardian; multi-user local LLM serving; GNN augmentation; and most of the next-gen cognitive

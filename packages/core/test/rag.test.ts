@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { chunkText } from "../src/rag/chunk.js";
-import { heuristic, hasFactKeyword } from "../src/rag/importance.js";
+import { heuristic, hasFactKeyword, buildSeedLexicon } from "../src/rag/importance.js";
 import { flagFactChunks } from "../src/rag/flag.js";
 
 describe("chunkText", () => {
@@ -62,6 +62,20 @@ describe("hasFactKeyword", () => {
   it("detects durable-fact keywords", () => {
     expect(hasFactKeyword("we decided X")).toBe(true);
     expect(hasFactKeyword("good morning")).toBe(false);
+  });
+});
+
+describe("buildSeedLexicon", () => {
+  it("merges generic + default-domain + per-deployment extras, deduped", () => {
+    const lex = buildSeedLexicon(["triage", "formulary", "policy"]); // "policy" already generic
+    expect(lex).toContain("decision"); // generic
+    expect(lex).toContain("deploy"); // default tech-ops domain
+    expect(lex).toContain("triage"); // deployment extra (a clinic's domain)
+    expect(lex.filter((k) => k === "policy")).toHaveLength(1); // deduped
+  });
+  it("is unchanged when no extras are configured", () => {
+    expect(buildSeedLexicon([])).toContain("owner");
+    expect(buildSeedLexicon([])).not.toContain("triage");
   });
 });
 

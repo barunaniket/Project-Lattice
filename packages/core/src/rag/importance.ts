@@ -18,14 +18,28 @@ import { createLogger } from "../logger.js";
 
 const log = createLogger("rag:importance");
 
-// Signals that a short message still carries a durable fact/decision.
-const KEYWORDS = [
+// Signals that a short message still carries a durable fact/decision. Split by domain so Lattice
+// serves ANY organization (Rudolfo Ceze §4.2: the lexicon is Adapt-owned config, never hardcoded to
+// one industry): GENERIC stems hold in a hospital, a law firm, or a factory; TECH_OPS is only the
+// *default* domain lexicon. A deployment seeds its own domain's stems via
+// LATTICE_IMPORTANCE_KEYWORDS_EXTRA (e.g. a clinic: "protocol,triage,discharge,formulary"), and the
+// learned-keywords loop grows the list from judge-confirmed borderline messages after that.
+const GENERIC_KEYWORDS = [
   "decide", "decided", "decision", "approve", "approved", "own", "owns", "owner", "responsible",
-  "policy", "deprecat", "migrat", "replace", "instead of", "rollout", "launch", "incident",
-  "depends on", "deploy", "config", "credential", "access", "permission", "sla", "deadline",
+  "policy", "replace", "instead of", "depends on", "access", "permission", "deadline",
+];
+const TECH_OPS_KEYWORDS = [
+  "deprecat", "migrat", "rollout", "launch", "incident", "deploy", "config", "credential", "sla",
 ];
 
-/** True if the text mentions any durable-fact keyword (static list OR a promoted learned keyword). */
+/** PURE (unit-testable): the seed lexicon — generic + default-domain + per-deployment extras, deduped. */
+export function buildSeedLexicon(extra: readonly string[]): string[] {
+  return [...new Set([...GENERIC_KEYWORDS, ...TECH_OPS_KEYWORDS, ...extra])];
+}
+
+const KEYWORDS = buildSeedLexicon(config.importanceKeywordsExtra);
+
+/** True if the text mentions any durable-fact keyword (seed lexicon OR a promoted learned keyword). */
 export function hasFactKeyword(text: string): boolean {
   const t = text.toLowerCase();
   if (KEYWORDS.some((k) => t.includes(k))) return true;
