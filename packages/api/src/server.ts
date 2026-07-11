@@ -114,6 +114,7 @@ import {
   laneAlerts,
   dedupCacheStats,
   entityLinkingStats,
+  resolutionStats,
   healTimings,
   config,
   createLogger,
@@ -1108,6 +1109,9 @@ export function startApiServer(scheduler: Scheduler): http.Server {
       // Entity-linking directory: size + full-list vs top-k selections, so the reference-list
       // slimming is observable (topKServed > 0 means the graph outgrew full-list mode).
       const entityLinking = entityLinkingStats();
+      // Entity-resolution audit counters: remaps / ambiguities / anchor conflicts since process start,
+      // so the identity spine (:ResolveEvent) is observable (conflicts > 0 ⇒ two entities claim one anchor).
+      const resolution = resolutionStats();
       // Estimated token volume + spend per lane (T5 cost tracking; rates are opt-in env knobs).
       const costs = laneCosts();
       // Per-healer wall-clock (ms) of the last cycle — attributes where cycle time goes (the
@@ -1115,8 +1119,8 @@ export function startApiServer(scheduler: Scheduler): http.Server {
       const healMs = healTimings();
       // Procedure-run counts are a quick DB count; fold them in but never let them break /metrics.
       procedureRunCounts()
-        .then((procedureRuns) => sendJson(res, 200, { now, loops: heartbeats, lanes, memory, alerts, costs, dedupCache, entityLinking, healMs, procedureRuns }))
-        .catch(() => sendJson(res, 200, { now, loops: heartbeats, lanes, memory, alerts, costs, dedupCache, entityLinking, healMs }));
+        .then((procedureRuns) => sendJson(res, 200, { now, loops: heartbeats, lanes, memory, alerts, costs, dedupCache, entityLinking, resolution, healMs, procedureRuns }))
+        .catch(() => sendJson(res, 200, { now, loops: heartbeats, lanes, memory, alerts, costs, dedupCache, entityLinking, resolution, healMs }));
       return;
     }
 

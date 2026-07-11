@@ -198,6 +198,17 @@ const base = {
   dedupCacheEnabled: envBool("LATTICE_DEDUP_CACHE", true),
   dedupCacheRewarmCycles: envInt("LATTICE_DEDUP_CACHE_REWARM_CYCLES", 50),
 
+  // --- Entity resolution observability (Rudolfo §3, P0 Phase A) ---
+  // Every identity decision (remap / ambiguous / anchor-conflict) writes a :ResolveEvent audit,
+  // mirroring :HealEvent. The log self-trims to the newest N so it can't grow unbounded once comms
+  // connectors start attaching anchors (one event per anchor-bearing commit).
+  resolveEventRetention: envInt("LATTICE_RESOLVE_EVENT_RETENTION", 2000),
+  // Ambiguous-anchor pairs (a node whose anchors matched MULTIPLE existing entities — the graph already
+  // held duplicates) are handed to the dedup backstop as top-priority, anchor-corroborated candidates
+  // (§3.4). This caps how many such candidates the dedup healer injects ahead of similarity pairs per
+  // cycle; the rest wait for the next cycle (they are never dropped, only deferred).
+  anchorDedupBatch: envInt("LATTICE_ANCHOR_DEDUP_BATCH", 100),
+
   // --- Timeline healer ---
   // Max supersession-judge LLM calls per cycle. Retirement only happens on a confirmed
   // SUPERSEDES verdict, so multi-valued relations (a source legitimately related to many

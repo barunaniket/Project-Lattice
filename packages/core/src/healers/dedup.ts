@@ -29,6 +29,7 @@ import { prep, GENERIC_LABEL_WORDS, nearDupTokens, numeronymMatch, type Prepped 
 import { annCandidatePairs } from "./dedup-ann.js";
 import { probeIncrementalCandidates, reindexNode } from "./dedup-index.js";
 import { fullHealContext, confirmedJudge, type HealContext } from "./heal-context.js";
+import { loadAnchorDupCandidates, clearAnchorDupCandidate } from "./anchor-candidates.js";
 
 // Re-exported so dedup-ann.ts / dedup-index.ts keep importing `Prepped` from here unchanged.
 export type { Prepped } from "./dedup-prep.js";
@@ -168,6 +169,12 @@ export interface Candidate {
   a: NodeRow;
   b: NodeRow;
   sim: number;
+  /**
+   * Set when this pair came from a durable :AnchorDupCandidate (§3.4 anchor-corroborated hand-off).
+   * Cleared once the healer reaches a settled verdict (merged, or confidently distinct) so the durable
+   * candidate isn't re-injected forever; left in place on a deferral/judge-failure so it retries.
+   */
+  anchorKey?: string;
 }
 
 /**
@@ -351,10 +358,21 @@ export async function runDedupHealer(ctx?: HealContext): Promise<number> {
   // kept warm incrementally by the cache's scoped refresh in getActiveNodes() above. Otherwise the exact
   // path (scoped dirty-set, or full pass). A pair the probe proposes is judged identically (same exact
   // cosine + structural confirm), and the LLM judge still gates every merge.
-  const candidates =
+  const simCandidates =
     cx.scope && cx.scope.size > 0 && config.dedupAnnEnabled
       ? probeIncrementalCandidates(cx.scope)
       : buildCandidates(nodes, cx.scope);
+
+  // Anchor-corroborated candidates (Rudolfo §3.4): ambiguous-anchor pairs the resolver refused to guess
+  // on (the graph already held duplicates sharing a bridging identity). Judge them FIRST — strong
+  // external-identity evidence, not lexical luck — but still judge-gated (the anchors are in CONFLICT, so
+  // priority is the value, never an auto-merge). Loaded up to a per-cycle cap so they can't starve the
+  // similarity pass; any beyond it wait for the next cycle (deferred, never dropped). sim=1 keeps them at
+  // the front and drives the high-stakes multi-sample vote when cross-type.
+  const anchorCands = await loadAnchorDupCandidates(config.anchorDedupBatch);
+  const priority: Candidate[] = anchorCands.map((ac) => ({ a: ac.a, b: ac.b, sim: 1, anchorKey: ac.key }));
+
+  const candidates = [...priority, ...simCandidates];
   cx.report.candidates = candidates.length;
   if (candidates.length === 0) return 0;
 
@@ -371,11 +389,19 @@ export async function runDedupHealer(ctx?: HealContext): Promise<number> {
       });
       break;
     }
-    if (consumed.has(c.a.id) || consumed.has(c.b.id)) continue;
+    // One endpoint already merged away this cycle → the pair is moot; an anchor candidate is settled.
+    if (consumed.has(c.a.id) || consumed.has(c.b.id)) {
+      if (c.anchorKey) await clearAnchorDupCandidate(c.anchorKey);
+      continue;
+    }
 
     const key = memoKey(c.a, c.b);
-    if (distinctMemo.has(key)) continue;
-    if (cx.frozen.has(key)) continue; // flapping merge — frozen for review
+    // Previously settled DISTINCT → an anchor candidate has its verdict; stop re-injecting it.
+    if (distinctMemo.has(key)) {
+      if (c.anchorKey) await clearAnchorDupCandidate(c.anchorKey);
+      continue;
+    }
+    if (cx.frozen.has(key)) continue; // flapping merge — frozen for review (leave anchor candidate to retry)
 
     let verdict: boolean;
     let calls: number;
@@ -402,10 +428,13 @@ export async function runDedupHealer(ctx?: HealContext): Promise<number> {
         await saveDistinctMemo(key);
         distinctMemo.add(key);
         // Strong structural signal but the judge said DISTINCT -> don't lose it silently; surface for a
-        // human. (The Metrics Service / Metrics API split is exactly this case.)
+        // human. (The Metrics Service / Metrics API split is exactly this case.) An anchor-corroborated
+        // pair the judge split is precisely such a case, and sim=1 always trips this review proposal.
         if (c.sim >= config.dedupReviewSimThreshold) {
           await proposeMerge(c.a.id, c.b.id, c.a.label, c.b.label, c.sim, "high similarity but judge ruled distinct");
         }
+        // Settled verdict → clear the durable anchor candidate (an unparseable non-answer leaves it).
+        if (c.anchorKey) await clearAnchorDupCandidate(c.anchorKey);
       }
       continue;
     }
@@ -417,6 +446,8 @@ export async function runDedupHealer(ctx?: HealContext): Promise<number> {
     await markNodesDirty([survivor.id]); // survivor absorbed edges — re-check it next cycle
     consumed.add(duplicate.id);
     merges += 1;
+    // Settled verdict (merged) → clear the durable anchor candidate that surfaced this pair.
+    if (c.anchorKey) await clearAnchorDupCandidate(c.anchorKey);
   }
 
   // Evict the duplicates merged away this cycle: a tombstoned duplicate may be OUT of this cycle's

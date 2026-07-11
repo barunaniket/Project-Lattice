@@ -68,6 +68,12 @@ export {
 export type { EntityRef } from "./entity-linking.js";
 
 export {
+  resolutionStats,
+  getRecentResolveEvents,
+  trimResolveEvents,
+} from "./resolve-audit.js";
+
+export {
   enqueueDocument,
   drainOnce,
   recoverInFlight,
