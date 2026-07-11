@@ -28,6 +28,13 @@ RAG/search tools attack (1). Nothing on the market seriously attacks (2) — **k
 correct over time, automatically** — and that is the hard, defensible problem. Lattice is built
 around it.
 
+**And these failure modes are universal — not a tech-company problem.** A hospital's handoff protocols,
+a law firm's conflict-check policy, a manufacturer's line-changeover procedure, a school district's
+approval chain — all scattered, all rotting, all inert in exactly the same ways. **Lattice is built for
+any organization in any domain**; the examples in these docs alternate between tech and non-tech
+deliberately, and anything domain-specific in the system (the type ontology, the extraction hints, the
+importance lexicon) is configuration, not code (see "Domain-general by design," §3).
+
 ---
 
 ## 2. The thesis (the moat)
@@ -88,6 +95,18 @@ Lattice is a single 24×7 self-healing **hybrid GraphRAG** system, built as thre
   is, right now). This is what turns a knowledge base into an **operating system for the company.**
 - **Agents** — produce real deliverables grounded in the brain: PDF / Word / Excel / PowerPoint, email
   drafts, read-only SQL answers — each with its own episodic memory so it improves over time.
+
+### Domain-general by design
+
+Nothing in the layers above assumes a tech company. The **core type ontology** is domain-neutral
+(`Person / System / Process / Policy / Condition / Action` — an ICU triage protocol, a conflict-check
+policy, and a line-3 changeover all fit); genuinely new kinds of knowledge enter through the
+**periphery ontology** (extraction proposes a `Patient` or `Docket` or `Shipment` type, a human
+approves it, it goes live — no code change); **behavioral traits** decouple the healers from type
+names, so a new domain's "supersession-shaped" edge gets timeline healing automatically; and the
+**importance lexicon** is per-deployment configuration (`LATTICE_IMPORTANCE_KEYWORDS_EXTRA` seeds the
+domain's vocabulary — a clinic adds `protocol, triage, discharge, formulary`) grown further by the
+self-learning keyword loop. A new industry is **configuration plus a connector, never a fork.**
 
 ---
 
@@ -161,5 +180,17 @@ A new hire's first week, with Lattice deployed:
 > offers to **run the procedure** — draft the approval request, loop in the right person by name, and
 > attach the brief — because it knows not just the fact, but **how the company operates.**
 
+And the same product in a regional hospital network — nothing about Lattice is tech-specific:
+
+> The network decides to **switch EHR vendors**. Asked *"what does moving off Meditech touch?"*, Lattice
+> walks the dependency graph and lists the blast radius — the intake process in every clinic, the
+> discharge-summary procedure, the pharmacy interface, the two nurses who are the only *experts* on the
+> old system's quirks (single point of failure, flagged months ago by the insights advisor). Because the
+> graph is **bitemporal and never forgets**, it reports how long the *last* system transition actually
+> took — not an estimate, the recorded history from `valid_from` to `valid_to`. It **proposes** a
+> transition checklist mined from how this org actually ran its previous migration, and a human approves
+> it before anything runs. The extraction, healing, and confidence machinery is untouched — the only
+> difference from a tech deployment is the seeded lexicon and a few approved periphery types.
+
 That is the product: not a smarter search box, but a colleague that never forgets, never goes stale,
-and knows how things actually get done.
+and knows how things actually get done — **in any organization.**

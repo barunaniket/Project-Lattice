@@ -277,6 +277,15 @@ const base = {
   importanceMode: envStr("LATTICE_IMPORTANCE_MODE", "hybrid"),
   // Heuristic gate: docs shorter than this (chars) with no keyword hit are treated as chatter.
   importanceMinChars: envInt("LATTICE_IMPORTANCE_MIN_CHARS", 80),
+  // Per-deployment importance lexicon (domain-generality, Rudolfo Ceze §4.2): comma-separated extra
+  // keyword stems seeded at configure-time for the customer's domain (a clinic might add
+  // "protocol,triage,discharge,formulary"). Additive to the built-in generic list; the learned-keywords
+  // loop grows it further from judge-confirmed borderline messages. Lattice serves ANY organization —
+  // the built-in tech-ops stems are a default lexicon, not an assumption.
+  importanceKeywordsExtra: envStr("LATTICE_IMPORTANCE_KEYWORDS_EXTRA", "")
+    .split(",")
+    .map((k) => k.trim().toLowerCase())
+    .filter((k) => k.length > 1),
   // Self-growing keywords: a mined signal word is promoted into the cheap keyword check after it has
   // recurred this many times in LLM-confirmed-important borderline messages (fewer LLM calls over time).
   keywordPromoteThreshold: envInt("LATTICE_KEYWORD_PROMOTE_THRESHOLD", 3),
