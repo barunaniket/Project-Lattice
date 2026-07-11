@@ -116,6 +116,8 @@ import {
   entityLinkingStats,
   resolutionStats,
   mentionQueueCounts,
+  listMentions,
+  actOnDeferredMention,
   healTimings,
   config,
   createLogger,
@@ -469,6 +471,39 @@ export function startApiServer(scheduler: Scheduler): http.Server {
         resolveContradiction(id, resolution, resolvedBy)
           .then((ok) => sendJson(res, ok ? 200 : 404, { ok, id, resolution }))
           .catch((err) => sendJson(res, 500, { error: "resolve failed", message: (err as Error).message }));
+      });
+      return;
+    }
+
+    // Tier-3 identity resolution (Rudolfo §3.4): the human-defer queue + act endpoint.
+    //   GET  /resolve/queue[?status=deferred|pending|failed]  -> mentions awaiting a human, with candidate
+    //   POST /resolve/act {mentionId, action:'confirm'|'reject', targetId?, actor?}
+    //        confirm -> merge the mention's entity into the candidate (same reversible machinery, §3.3
+    //        guard still applies); reject -> record distinct (memoized) + resolve the mention to itself.
+    if (url.pathname === "/resolve/queue") {
+      const raw = url.searchParams.get("status") ?? "deferred";
+      if (!["deferred", "pending", "failed", "resolved"].includes(raw)) {
+        sendJson(res, 400, { error: "status must be deferred|pending|failed|resolved" });
+        return;
+      }
+      listMentions(raw, 100)
+        .then((queue) => sendJson(res, 200, { status: raw, queue }))
+        .catch((err) => sendJson(res, 500, { error: "resolve queue failed", message: (err as Error).message }));
+      return;
+    }
+    if (url.pathname === "/resolve/act" && req.method === "POST") {
+      readJsonBody(req).then((body) => {
+        const mentionId = typeof body.mentionId === "string" ? body.mentionId : "";
+        const action = body.action as "confirm" | "reject";
+        if (!mentionId || !["confirm", "reject"].includes(action)) {
+          sendJson(res, 400, { error: "need {mentionId, action: 'confirm'|'reject', targetId?, actor?}" });
+          return;
+        }
+        const targetId = typeof body.targetId === "string" && body.targetId ? body.targetId : undefined;
+        const actor = typeof body.actor === "string" && body.actor ? body.actor : "human";
+        actOnDeferredMention(mentionId, action, actor, targetId)
+          .then((result) => sendJson(res, result.ok ? 200 : 400, result))
+          .catch((err) => sendJson(res, 500, { error: "resolve act failed", message: (err as Error).message }));
       });
       return;
     }

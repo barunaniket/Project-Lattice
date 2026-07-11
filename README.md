@@ -199,6 +199,7 @@ default-deny routing); fully open otherwise (legacy dev). See **[Access control]
 | `GET /explain/:healEventId` · `/decay` · `/calibration` | a heal's full judge argument trace · knowledge-decay stats · the confidence-calibration curve |
 | `GET /insights` · `/insights/act` · `/report/knowledge` · `/learning` | risk/gap proposals · accept-dismiss · weekly knowledge digest · self-improvement stats |
 | `GET /contradictions` · `/contradictions/resolve` | open disagreements (both sides' arguments) · settle one |
+| `GET /resolve/queue` · `POST /resolve/act` | Tier-3 identity resolution: mentions deferred for a human (with the proposed candidate) · confirm (merge, reversible) / reject (distinct) |
 | `GET /communities` · `/proposed-patterns` · `/salience` `/salience/spikes` | theme summaries · auditor-proposed detectors · current attention signal |
 | `GET/POST /constraints` · `/ontology` · `/commitments` | formal business-rule constraints (report-only) · core+periphery type system · durable timed follow-ups |
 | `GET /howto?q=` · `/procedures` · `/procedures/act` | resolve a procedure vs the graph · list · confirm/retire |

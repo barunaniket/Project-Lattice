@@ -46,6 +46,8 @@ export interface MentionRecord {
   entityId: string;
   documentDate: string | null;
   attempts: number;
+  /** The gray-zone candidate stored on a deferred mention (null otherwise) — the /resolve/act target. */
+  candidateId: string | null;
 }
 
 const SPAN_MAX = 280;
@@ -103,7 +105,7 @@ export async function claimNextMention(): Promise<MentionRecord | null> {
        SET m.status = 'processing', m.claimed_at = $now
        RETURN m.id AS id, m.source_id AS sourceId, m.source_class AS sourceClass, m.authority AS authority,
               m.external_id AS externalId, m.display_name AS displayName, m.entity_id AS entityId,
-              m.document_date AS documentDate, m.attempts AS attempts`,
+              m.document_date AS documentDate, m.attempts AS attempts, m.candidate_id AS candidateId`,
       { now }
     );
     if (res.records.length === 0) return null;
@@ -118,6 +120,7 @@ export async function claimNextMention(): Promise<MentionRecord | null> {
       entityId: r.get("entityId") as string,
       documentDate: (r.get("documentDate") as string) ?? null,
       attempts: Number(r.get("attempts") ?? 0),
+      candidateId: (r.get("candidateId") as string) ?? null,
     };
   });
 }
@@ -139,14 +142,30 @@ export async function markMentionResolved(
   );
 }
 
-/** Mark a mention deferred for human review (Tier 3 — below threshold on every signal). */
-export async function markMentionDeferred(id: string, reason: string): Promise<void> {
+/**
+ * Mark a mention deferred for human review (Tier 3 — a candidate exists but is below the auto-judge
+ * bar on every signal). The best gray-zone candidate is stored so the review queue can present it and
+ * `/resolve/act` can merge against it.
+ */
+export async function markMentionDeferred(
+  id: string,
+  reason: string,
+  candidate: { id: string; label: string; score: number } | null
+): Promise<void> {
   await withSession((s) =>
-    s.run(`MATCH (m:Mention { id: $id }) SET m.status = 'deferred', m.deferred_at = $now, m.defer_reason = $reason`, {
-      id,
-      reason,
-      now: Date.now(),
-    })
+    s.run(
+      `MATCH (m:Mention { id: $id })
+       SET m.status = 'deferred', m.deferred_at = $now, m.defer_reason = $reason,
+           m.candidate_id = $candId, m.candidate_label = $candLabel, m.candidate_score = $candScore`,
+      {
+        id,
+        reason,
+        now: Date.now(),
+        candId: candidate?.id ?? null,
+        candLabel: candidate?.label ?? null,
+        candScore: candidate?.score ?? null,
+      }
+    )
   );
 }
 
@@ -201,7 +220,7 @@ export async function mentionQueueCounts(): Promise<{
   });
 }
 
-/** A mention as surfaced on the Tier-3 human-defer queue (Phase C). */
+/** A mention as surfaced on the Tier-3 human-defer queue (Phase C), incl. its proposed candidate. */
 export interface QueuedMention {
   id: string;
   displayName: string;
@@ -210,6 +229,10 @@ export interface QueuedMention {
   documentDate: string | null;
   status: string;
   deferReason: string | null;
+  /** The gray-zone candidate the worker proposed (what a human confirms/rejects against). */
+  candidateId: string | null;
+  candidateLabel: string | null;
+  candidateScore: number | null;
   createdAt: number | null;
 }
 
@@ -219,7 +242,9 @@ export async function listMentions(status: string, limit = 100): Promise<QueuedM
     const res = await s.run(
       `MATCH (m:Mention { status: $status })
        RETURN m.id AS id, m.display_name AS displayName, m.entity_id AS entityId, m.source_class AS sourceClass,
-              m.document_date AS documentDate, m.status AS status, m.defer_reason AS deferReason, m.created_at AS createdAt
+              m.document_date AS documentDate, m.status AS status, m.defer_reason AS deferReason,
+              m.candidate_id AS candidateId, m.candidate_label AS candidateLabel, m.candidate_score AS candidateScore,
+              m.created_at AS createdAt
        ORDER BY coalesce(m.created_at, 0) DESC LIMIT ${Math.floor(limit)}`,
       { status }
     );
@@ -231,6 +256,9 @@ export async function listMentions(status: string, limit = 100): Promise<QueuedM
       documentDate: (r.get("documentDate") as string) ?? null,
       status: r.get("status") as string,
       deferReason: (r.get("deferReason") as string) ?? null,
+      candidateId: (r.get("candidateId") as string) ?? null,
+      candidateLabel: (r.get("candidateLabel") as string) ?? null,
+      candidateScore: r.get("candidateScore") != null ? Number(r.get("candidateScore")) : null,
       createdAt: r.get("createdAt") != null ? Number(r.get("createdAt")) : null,
     }));
   });
@@ -243,7 +271,7 @@ export async function getMention(id: string): Promise<MentionRecord | null> {
       `MATCH (m:Mention { id: $id })
        RETURN m.id AS id, m.source_id AS sourceId, m.source_class AS sourceClass, m.authority AS authority,
               m.external_id AS externalId, m.display_name AS displayName, m.entity_id AS entityId,
-              m.document_date AS documentDate, m.attempts AS attempts`,
+              m.document_date AS documentDate, m.attempts AS attempts, m.candidate_id AS candidateId`,
       { id }
     );
     if (res.records.length === 0) return null;
@@ -258,6 +286,7 @@ export async function getMention(id: string): Promise<MentionRecord | null> {
       entityId: r.get("entityId") as string,
       documentDate: (r.get("documentDate") as string) ?? null,
       attempts: Number(r.get("attempts") ?? 0),
+      candidateId: (r.get("candidateId") as string) ?? null,
     };
   });
 }

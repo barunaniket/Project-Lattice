@@ -80,7 +80,8 @@ export {
   recoverMentions,
 } from "./mentions.js";
 export type { QueuedMention, MentionRecord } from "./mentions.js";
-export { runResolvePass } from "./resolve-worker.js";
+export { runResolvePass, actOnDeferredMention } from "./resolve-worker.js";
+export type { ResolveActResult } from "./resolve-worker.js";
 
 export {
   enqueueDocument,

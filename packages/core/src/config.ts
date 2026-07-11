@@ -225,6 +225,10 @@ const base = {
   // Embedding cosine at/above which a name-overlapping entity is a weak-signal MERGE candidate worth a
   // judge call (name-exact / alias hits are candidates regardless of embedding).
   resolveSimThreshold: envFloat("LATTICE_RESOLVE_SIM_THRESHOLD", 0.85),
+  // Tier-3 defer floor (Rudolfo §3.4): a candidate scoring in [deferThreshold, simThreshold) is too weak
+  // to auto-judge but too strong to silently ignore — the mention is DEFERRED to the human review queue
+  // instead of resolving to a (possibly duplicate) new entity. Must be < resolveSimThreshold.
+  resolveDeferThreshold: envFloat("LATTICE_RESOLVE_DEFER_THRESHOLD", 0.72),
   // Max weak-signal candidates fetched per mention (bounds the cosine scan to name-overlapping entities).
   resolveCandidateMax: envInt("LATTICE_RESOLVE_CANDIDATE_MAX", 25),
   // A confident SAME-ENTITY DISTINCT verdict is memoized (own memo, not the dedup one) with this TTL so a

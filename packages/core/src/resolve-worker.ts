@@ -28,7 +28,9 @@ import { markNodesDirty } from "./healers/heal-scope.js";
 import {
   claimNextMention,
   markMentionResolved,
+  markMentionDeferred,
   markMentionFailureOrRetry,
+  getMention,
   type MentionRecord,
 } from "./mentions.js";
 import { createLogger } from "./logger.js";
@@ -45,6 +47,8 @@ interface WeakCandidate {
   node: NodeRow;
   signal: string;
   score: number;
+  /** Strong enough to auto-judge (name-exact / alias / embedding ≥ simThreshold). Else → Tier-3 defer. */
+  judgeable: boolean;
 }
 
 /** Load the mention's provisional entity (with status + anchors) — null if it vanished entirely. */
@@ -163,20 +167,25 @@ async function weakSignalCandidates(entity: LoadedEntity): Promise<WeakCandidate
     if (conflictingAnchors(entity.refs, refs)) continue; // §3.3 — never merge across conflicting anchors
     let signal: string;
     let score: number;
+    let judgeable: boolean;
     if (normalizeForLink(node.label) === targetNorm && targetNorm.length > 0) {
       signal = "normalized-name";
       score = 1;
+      judgeable = true;
     } else if (aliasIds.has(node.id)) {
       signal = "alias";
       score = 0.98;
+      judgeable = true;
     } else if (entity.embedding && node.embedding) {
       score = cosineSimilarity(entity.embedding, node.embedding);
       signal = "embedding";
-      if (score < config.resolveSimThreshold) continue; // below the weak-signal bar → not a candidate
+      if (score < config.resolveDeferThreshold) continue; // below the defer floor → genuinely not a candidate
+      // In [deferThreshold, simThreshold): too weak to auto-judge → Tier-3 defer (§3.4). At/above: judge.
+      judgeable = score >= config.resolveSimThreshold;
     } else {
-      continue; // only a bare token overlap, no embedding to confirm → not strong enough to judge
+      continue; // only a bare token overlap, no embedding to confirm → not strong enough
     }
-    out.push({ node, signal, score });
+    out.push({ node, signal, score, judgeable });
   }
   out.sort((a, b) => b.score - a.score);
   return out.slice(0, max);
@@ -196,6 +205,19 @@ async function saveSameEntityMemo(key: string): Promise<void> {
   await withSession((s) => s.run(`MERGE (p:SameEntityPair { key: $key }) SET p.created_at = $now`, { key, now: Date.now() }));
 }
 
+/**
+ * Merge two entities through the standard dedup-merge machinery (reversible :HealEvent) + a bitemporal
+ * SAME_AS record, learn the alias, and re-dirty the survivor. Shared by the Tier-2 worker and the Tier-3
+ * human-act path. Returns the survivor id.
+ */
+async function applySameEntityMerge(a: NodeRow, b: NodeRow, trace: JudgeVerdict, method: string): Promise<string> {
+  const { survivor, duplicate } = chooseSurvivor(a, b);
+  await mergeNodes(survivor, duplicate, trace, { confidence: trace.confidence, method });
+  await recordAlias(duplicate.label, survivor.id, survivor.label);
+  await markNodesDirty([survivor.id]);
+  return survivor.id;
+}
+
 /** Resolve one claimed mention. Calls `onJudge` immediately before any judge-lane call (budget accounting). */
 async function resolveMention(m: MentionRecord, memo: Set<string>, onJudge: () => void): Promise<{ merged: boolean }> {
   const entity = await loadEntity(m.entityId);
@@ -212,6 +234,18 @@ async function resolveMention(m: MentionRecord, memo: Set<string>, onJudge: () =
   }
 
   const best = candidates[0];
+
+  // Tier 3 (§3.4): the strongest candidate is in the gray zone — too weak to auto-judge, too strong to
+  // silently treat as new. Defer to a human review queue rather than guess (the system never guesses).
+  if (!best.judgeable) {
+    await markMentionDeferred(
+      m.id,
+      `weak signal (${best.signal} ${best.score.toFixed(2)}) below the auto-judge threshold`,
+      { id: best.node.id, label: best.node.label, score: best.score }
+    );
+    return { merged: false };
+  }
+
   const key = memoKey({ id: entity.id, label: entity.label }, { id: best.node.id, label: best.node.label });
   if (memo.has(key)) {
     await markMentionResolved(m.id, entity.id, "distinct-memo", 1);
@@ -238,12 +272,9 @@ async function resolveMention(m: MentionRecord, memo: Set<string>, onJudge: () =
   }
 
   // Confirmed same real entity → merge through the standard machinery + a bitemporal SAME_AS record.
-  const { survivor, duplicate } = chooseSurvivor(entity, best.node);
-  await mergeNodes(survivor, duplicate, trace, { confidence: trace.confidence, method: "tier2-same-entity" });
-  await recordAlias(duplicate.label, survivor.id, survivor.label);
-  await markNodesDirty([survivor.id]);
-  await markMentionResolved(m.id, survivor.id, "tier2-judge", trace.confidence);
-  log.info("tier-2 merge", { survivor: survivor.id, duplicate: duplicate.id, signal: best.signal, conf: trace.confidence });
+  const survivorId = await applySameEntityMerge(entity, best.node, trace, "tier2-same-entity");
+  await markMentionResolved(m.id, survivorId, "tier2-judge", trace.confidence);
+  log.info("tier-2 merge", { survivor: survivorId, signal: best.signal, conf: trace.confidence });
   return { merged: true };
 }
 
@@ -273,4 +304,64 @@ export async function runResolvePass(): Promise<number> {
 
   if (processed > 0) log.info("resolve pass complete", { processed, judgeCalls, merges });
   return processed;
+}
+
+export interface ResolveActResult {
+  ok: boolean;
+  merged?: boolean;
+  survivorId?: string;
+  reason?: string;
+}
+
+/**
+ * Tier-3 human action on a deferred mention (§3.4). `confirm` merges the mention's entity into the
+ * proposed candidate (or an explicit `targetId`) through the SAME reversible machinery — still guarded
+ * against conflicting strong anchors (§3.3). `reject` records the pair as distinct (memoized) and
+ * resolves the mention to its own entity. Idempotent-ish: acting on an already-resolved mention is a
+ * safe no-op.
+ */
+export async function actOnDeferredMention(
+  mentionId: string,
+  action: "confirm" | "reject",
+  actor: string,
+  targetId?: string
+): Promise<ResolveActResult> {
+  const m = await getMention(mentionId);
+  if (!m) return { ok: false, reason: "mention not found" };
+
+  const entity = await loadEntity(m.entityId);
+  if (!entity || entity.status !== "active") {
+    await markMentionResolved(m.id, entity?.mergedInto ?? m.entityId, "already-resolved", 1);
+    return { ok: true, merged: false, reason: "entity already resolved" };
+  }
+
+  const tId = targetId ?? m.candidateId;
+  if (!tId) return { ok: false, reason: "no candidate to act on" };
+  const target = await loadEntity(tId);
+  if (!target || target.status !== "active" || target.id === entity.id) {
+    return { ok: false, reason: "candidate no longer resolvable" };
+  }
+
+  const key = memoKey({ id: entity.id, label: entity.label }, { id: target.id, label: target.label });
+
+  if (action === "reject") {
+    await saveSameEntityMemo(key);
+    await markMentionResolved(m.id, entity.id, "tier3-human-reject", 1);
+    return { ok: true, merged: false };
+  }
+
+  // confirm — the false-merge guard still holds even under a human confirm (§3.3).
+  if (conflictingAnchors(entity.refs, target.refs)) {
+    return { ok: false, reason: "conflicting strong anchors — cannot merge" };
+  }
+  const trace: JudgeVerdict = {
+    verdict: true,
+    confidence: 1,
+    reasoning: `human-confirmed by ${actor}`,
+    alternatives: [],
+  };
+  const survivorId = await applySameEntityMerge(entity, target, trace, "tier3-human");
+  await markMentionResolved(m.id, survivorId, "tier3-human-confirm", 1);
+  log.info("tier-3 human merge", { mention: m.id, survivor: survivorId, actor });
+  return { ok: true, merged: true, survivorId };
 }
