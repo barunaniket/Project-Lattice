@@ -48,12 +48,12 @@ async function nodeStatus(id: string): Promise<string | null> {
   return (r.records[0]?.get("s") as string) ?? null;
 }
 
+// FULL graph wipe (throwaway DB). runResolvePass drains the GLOBAL :Mention queue and these tests assert
+// on global counts, so scoped cleanup isn't enough — foreign mentions left by other gated files would
+// consume the worker budget and pollute the counts. Files run serially under LATTICE_RUN_DB_TESTS
+// (fileParallelism off), so a full wipe here is safe and is the same convention the heal tests use.
 async function cleanup(): Promise<void> {
-  await withSession((s) => s.run(`MATCH (m:Mention) WHERE m.source_id CONTAINS 'test' DETACH DELETE m`));
-  await withSession((s) => s.run(`MATCH (x:ExternalRef) WHERE x.key CONTAINS 'test' DETACH DELETE x`));
-  await withSession((s) => s.run(`MATCH (n:LatticeNode) WHERE n.id STARTS WITH 'test_' DETACH DELETE n`));
-  await withSession((s) => s.run(`MATCH (p:SameEntityPair) DETACH DELETE p`)); // throwaway DB — clean slate
-  await withSession((s) => s.run(`MATCH (a:EntityAlias) WHERE a.canonical_id STARTS WITH 'test_' DETACH DELETE a`));
+  await withSession((s) => s.run(`MATCH (n) DETACH DELETE n`));
 }
 
 describe.skipIf(!runDb)("tier-2 resolution (integration)", () => {

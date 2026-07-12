@@ -35,12 +35,11 @@ async function seedGrayPair(): Promise<void> {
   await commitPerson("test_gb", "Gray Beta", "test_g2", V_B);
   await runResolvePass();
 }
+// FULL graph wipe (throwaway DB). seedGrayPair runs runResolvePass, which drains the GLOBAL :Mention
+// queue; foreign mentions from other gated files would consume the worker budget and starve this pair.
+// Files run serially under LATTICE_RUN_DB_TESTS (fileParallelism off), so a full wipe is safe.
 async function cleanup(): Promise<void> {
-  await withSession((s) => s.run(`MATCH (m:Mention) WHERE m.source_id CONTAINS 'test' DETACH DELETE m`));
-  await withSession((s) => s.run(`MATCH (n:LatticeNode) WHERE n.id STARTS WITH 'test_' DETACH DELETE n`));
-  await withSession((s) => s.run(`MATCH (e:HealEvent) WHERE e.target_ref CONTAINS 'test_' DETACH DELETE e`));
-  await withSession((s) => s.run(`MATCH (p:SameEntityPair) DETACH DELETE p`));
-  await withSession((s) => s.run(`MATCH (a:EntityAlias) WHERE a.canonical_id STARTS WITH 'test_' DETACH DELETE a`));
+  await withSession((s) => s.run(`MATCH (n) DETACH DELETE n`));
 }
 
 describe.skipIf(!runDb)("tier-3 human-defer (integration)", () => {

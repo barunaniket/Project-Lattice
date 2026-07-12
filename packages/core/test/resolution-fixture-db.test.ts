@@ -34,14 +34,12 @@ async function status(id: string): Promise<string | null> {
   const r = await withSession((s) => s.run(`MATCH (n:LatticeNode { id: $id }) RETURN n.status AS s`, { id }));
   return (r.records[0]?.get("s") as string) ?? null;
 }
+// FULL graph wipe (throwaway DB). runResolvePass (steps 2 & 4) drains the GLOBAL :Mention queue, so
+// scoped cleanup isn't enough — foreign mentions left by other gated files would consume the worker
+// budget and starve this fixture's mentions. Files run serially under LATTICE_RUN_DB_TESTS
+// (fileParallelism off), so a full wipe is safe and matches the heal tests' convention.
 async function cleanup(): Promise<void> {
-  await withSession((s) => s.run(`MATCH (m:Mention) WHERE m.source_id CONTAINS 'test' DETACH DELETE m`));
-  await withSession((s) => s.run(`MATCH (x:ExternalRef) WHERE x.key CONTAINS 'test' DETACH DELETE x`));
-  await withSession((s) => s.run(`MATCH (n:LatticeNode) WHERE n.id STARTS WITH 'test_' DETACH DELETE n`));
-  await withSession((s) => s.run(`MATCH (e:HealEvent) WHERE e.target_ref CONTAINS 'test_' DETACH DELETE e`));
-  await withSession((s) => s.run(`MATCH (rl:RevertLesson) WHERE rl.target_ref CONTAINS 'test_' DETACH DELETE rl`));
-  await withSession((s) => s.run(`MATCH (p:SameEntityPair) DETACH DELETE p`)); // throwaway DB — clean slate
-  await withSession((s) => s.run(`MATCH (a:EntityAlias) WHERE a.canonical_id STARTS WITH 'test_' DETACH DELETE a`));
+  await withSession((s) => s.run(`MATCH (n) DETACH DELETE n`));
 }
 
 describe.skipIf(!runDb)("resolution multi-source fixture (integration)", () => {

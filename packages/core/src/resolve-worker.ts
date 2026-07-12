@@ -139,7 +139,7 @@ async function weakSignalCandidates(entity: LoadedEntity): Promise<WeakCandidate
        MATCH (n:LatticeNode { id: a.canonical_id }) WHERE n.status = 'active' AND n.id <> $selfId
        RETURN n.id AS id, n.type AS type, n.label AS label, n.embedding AS embedding,
               n.created_at AS createdAt, n.external_refs AS refs`,
-      { label: entity.label }
+      { label: entity.label, selfId: entity.id }
     );
     return { tokRows: tokRes.records, aliasRows: aliasRes.records };
   });
@@ -298,6 +298,7 @@ export async function runResolvePass(): Promise<number> {
       if (merged) merges += 1;
     } catch (err) {
       // Judge network error/timeout (or any transient failure) → stay pending, retry with backoff.
+      log.warn("mention resolve failed; staying pending for retry", { mention: m.id, err: (err as Error).message });
       await markMentionFailureOrRetry(m.id, m.attempts, err as Error);
     }
   }
