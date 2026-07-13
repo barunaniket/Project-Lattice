@@ -31,6 +31,52 @@ function envBool(name: string, fallback: boolean): boolean {
   return /^(1|true|yes|on)$/i.test(raw.trim());
 }
 
+/**
+ * One judge-lane provider in the failover chain (Rudolfo §4.5 lane abstraction). Declares WHAT to call
+ * and HOW to pace it, but never the key VALUE — only `apiKeyEnv`, the env var NAME the client reads at
+ * construction (the `LATTICE_TOKENS` precedent, so /config can never leak a key).
+ */
+export interface JudgeProviderSpec {
+  /** Short label for telemetry / alerts (e.g. "minimax", "gemini", "nvidia-llama"). */
+  name: string;
+  model: string;
+  baseUrl: string;
+  /** The ENV VAR NAME holding this provider's key (value read at client build, never stored/logged). */
+  apiKeyEnv: string;
+  /** This provider's own request spacing (ms). Independent per provider so one never delays another. */
+  minIntervalMs?: number;
+  /** Reasoning-off mechanism: `false` sends `chat_template_kwargs.thinking=false` (kimi-style); omit for none. */
+  thinking?: boolean;
+}
+
+/**
+ * Parse `LATTICE_JUDGE_PROVIDERS` — a JSON array of provider specs, tried in order. UNSET (or invalid) ⇒
+ * `[]`, which llm.ts resolves to exactly today's single judge client (behavior-preserving by default).
+ * Only providers that pass the heal-eval scorecard (invariant 16) belong here — being in this list IS
+ * the explicit enable; validate with `npm run eval:heal` before adding one.
+ */
+function parseJudgeProviders(): JudgeProviderSpec[] {
+  const raw = process.env.LATTICE_JUDGE_PROVIDERS;
+  if (raw === undefined || raw.trim() === "") return [];
+  try {
+    const arr = JSON.parse(raw) as unknown;
+    if (!Array.isArray(arr)) return [];
+    return arr
+      .filter((p): p is Record<string, unknown> => !!p && typeof p === "object")
+      .filter((p) => typeof p.model === "string" && typeof p.baseUrl === "string" && typeof p.apiKeyEnv === "string")
+      .map((p, i) => ({
+        name: typeof p.name === "string" && p.name.trim() ? p.name.trim() : `judge${i + 1}`,
+        model: p.model as string,
+        baseUrl: p.baseUrl as string,
+        apiKeyEnv: p.apiKeyEnv as string,
+        minIntervalMs: typeof p.minIntervalMs === "number" ? p.minIntervalMs : undefined,
+        thinking: typeof p.thinking === "boolean" ? p.thinking : undefined,
+      }));
+  } catch {
+    return [];
+  }
+}
+
 // Global default request spacing (ms). Kept as the fallback the three PER-LANE intervals inherit when
 // their own env var is unset, so `LATTICE_LLM_MIN_INTERVAL_MS` alone still tunes every lane at once.
 const llmMinInterval = envInt("LATTICE_LLM_MIN_INTERVAL_MS", 350);
@@ -63,6 +109,14 @@ const base = {
   // healing when they shared a lane). Default: Ollama Cloud via the local proxy (minimax-m3:cloud).
   judgeBaseUrl: envStr("LATTICE_JUDGE_BASE_URL", "http://localhost:11434/v1"),
   judgeApiKey: envStr("LATTICE_JUDGE_API_KEY", ""),
+  // Multi-provider judge failover chain (Rudolfo §4.5). Ordered JSON array in LATTICE_JUDGE_PROVIDERS;
+  // each entry {name, model, baseUrl, apiKeyEnv, minIntervalMs?, thinking?}. Tried in order — on a
+  // provider's exhausted retries the next takes over; all exhausted ⇒ throw (the existing fail-safe: no
+  // mutation, no memo). UNSET ⇒ exactly today's single-provider behavior. Values are NAMES-only (keys
+  // read from apiKeyEnv at build), so /config never leaks a secret. Only heal-eval-validated models
+  // belong here (invariant 16). CAVEAT: don't point a fallback at the SAME account as extraction — an
+  // account-level throttle then hits both lanes at once (measured); the operator assigns keys.
+  judgeProviders: parseJudgeProviders(),
   summaryModel: envStr("LATTICE_SUMMARY_MODEL", "meta/llama-3.1-8b-instruct"),
   // Embedding provider lane (separate from extraction). 'nvidia' is asymmetric (query/passage
   // input_type); 'mistral'/'ollama' are symmetric. base URL / model / key default per provider

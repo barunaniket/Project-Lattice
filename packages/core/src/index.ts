@@ -45,10 +45,20 @@ export {
   judgeContradiction,
   chatComplete,
   withRetry,
+  judgeProviderNames,
+  judgeChainStatus,
 } from "./llm.js";
 export type { InferenceContext, ContradictionContext, JudgeVerdict } from "./llm.js";
-export { laneStats, laneAlerts, laneCosts, recordLaneTokens, resetLaneTokens } from "./llm-telemetry.js";
-export type { LaneStat, LaneAlert, Lane, LaneCost, CostSnapshot } from "./llm-telemetry.js";
+export {
+  laneStats,
+  laneAlerts,
+  laneCosts,
+  recordLaneTokens,
+  resetLaneTokens,
+  judgeProviderStats,
+  resetJudgeProviders,
+} from "./llm-telemetry.js";
+export type { LaneStat, LaneAlert, Lane, LaneCost, CostSnapshot, JudgeProviderStat } from "./llm-telemetry.js";
 
 export {
   reconcileAndCommitGraph,

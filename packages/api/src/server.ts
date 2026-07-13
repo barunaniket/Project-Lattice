@@ -112,6 +112,8 @@ import {
   laneStats,
   laneIntervals,
   laneAlerts,
+  judgeProviderStats,
+  judgeChainStatus,
   dedupCacheStats,
   entityLinkingStats,
   resolutionStats,
@@ -796,8 +798,19 @@ export function startApiServer(scheduler: Scheduler): http.Server {
       learningStats()
         .then((L) => {
           const quality = revertRateAlert(L.revertRate.last7d, L.revertRate.prior7d, config.revertAlertRate);
+          const chain = judgeChainStatus();
+          const chainAlerts = chain.degraded
+            ? [
+                {
+                  kind: "judge_degraded" as const,
+                  severity: "warning" as const,
+                  message: `judge chain degraded: primary '${chain.primary}' unavailable — serving from fallback '${chain.servingFrom}'`,
+                },
+              ]
+            : [];
           const alerts = [
             ...laneAlerts().map((a) => ({ kind: "lane_down" as const, ...a })),
+            ...chainAlerts,
             ...staleLoops,
             ...(quality ? [quality] : []),
             ...costAlerts,
@@ -1126,9 +1139,12 @@ export function startApiServer(scheduler: Scheduler): http.Server {
       // can show "judge paced at Xms, actually waited Yms" — the per-lane-throttle feedback loop.
       const stats = laneStats();
       const intervals = laneIntervals();
-      const lanes = Object.fromEntries(
+      const lanes: Record<string, Record<string, unknown>> = Object.fromEntries(
         (Object.keys(stats) as Array<keyof typeof stats>).map((k) => [k, { ...stats[k], intervalMs: intervals[k] }])
       );
+      // Per-provider judge failover breakdown under lanes.judge (calls/429/latency per provider — a single
+      // provider shows one entry named "default"; multi-provider shows which is serving vs rate-limited).
+      lanes.judge.providers = judgeProviderStats();
       // Process memory (rss/heap, MB) so the soak driver + an ops dashboard can watch growth over time —
       // a leak in the heal-code (memo maps, controller state) shows up here as a climbing RSS.
       const mu = process.memoryUsage();
@@ -1138,7 +1154,17 @@ export function startApiServer(scheduler: Scheduler): http.Server {
         heapTotalMb: +(mu.heapTotal / 1048576).toFixed(1),
         externalMb: +(mu.external / 1048576).toFixed(1),
       };
-      const alerts = laneAlerts(); // ongoing lane outages (judge down => brain silently not healing)
+      const alerts: unknown[] = [...laneAlerts()]; // ongoing lane outages (judge down => brain silently not healing)
+      // Judge failover chain degraded (primary down / serving from a fallback) — distinct from a full
+      // judge-lane outage; only fires with >1 configured provider.
+      const chain = judgeChainStatus();
+      if (chain.degraded) {
+        alerts.push({
+          lane: "judge",
+          severity: "warning",
+          message: `judge chain degraded: primary '${chain.primary}' unavailable — serving from fallback '${chain.servingFrom}'`,
+        });
+      }
       // Dedup active-node cache: size + estimated bytes + warm state, so the soak can confirm the
       // scope-before-load win (the per-cycle embedding haul moved from Memgraph into this cache).
       const dedupCache = dedupCacheStats();

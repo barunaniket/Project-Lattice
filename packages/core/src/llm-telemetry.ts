@@ -64,6 +64,83 @@ export function recordLaneCall(lane: Lane, opMs: number, waitMs: number, rateLim
   if (a.latencies.length > LAT_CAP) a.latencies.shift();
 }
 
+// --- Per-provider judge telemetry (the failover chain). The lane-level `judge` counters above stay the
+// aggregate; these break it down per provider so /metrics shows which provider is serving / rate-limited. ---
+interface JudgeProviderAcc {
+  calls: number;
+  errors: number;
+  rateLimited: number;
+  opMsTotal: number;
+  lastOkAt: number;
+  consecutiveFailures: number;
+}
+const judgeProviderAcc = new Map<string, JudgeProviderAcc>();
+// The provider that last served a call OK — if it isn't the primary (index 0), the chain is degraded.
+let lastJudgeServed: { name: string; index: number; at: number } = { name: "", index: 0, at: 0 };
+
+const blankProvider = (): JudgeProviderAcc => ({ calls: 0, errors: 0, rateLimited: 0, opMsTotal: 0, lastOkAt: 0, consecutiveFailures: 0 });
+
+/** Record one judge PROVIDER attempt (in addition to the lane-level recordLaneCall). */
+export function recordJudgeProviderCall(name: string, opMs: number, rateLimited: boolean, ok: boolean, index: number): void {
+  let a = judgeProviderAcc.get(name);
+  if (!a) {
+    a = blankProvider();
+    judgeProviderAcc.set(name, a);
+  }
+  a.calls += 1;
+  if (!ok) a.errors += 1;
+  if (rateLimited) a.rateLimited += 1;
+  a.opMsTotal += opMs;
+  if (ok) {
+    a.lastOkAt = Date.now();
+    a.consecutiveFailures = 0;
+    lastJudgeServed = { name, index, at: a.lastOkAt };
+  } else {
+    a.consecutiveFailures += 1;
+  }
+}
+
+export interface JudgeProviderStat {
+  calls: number;
+  errors: number;
+  rateLimited: number;
+  avgOpMs: number;
+  lastOkAt: number | null;
+  consecutiveFailures: number;
+}
+
+/** Per-provider snapshot for `/metrics` (`lanes.judge.providers`). */
+export function judgeProviderStats(): Record<string, JudgeProviderStat> {
+  const out: Record<string, JudgeProviderStat> = {};
+  for (const [name, a] of judgeProviderAcc) {
+    out[name] = {
+      calls: a.calls,
+      errors: a.errors,
+      rateLimited: a.rateLimited,
+      avgOpMs: a.calls ? Math.round(a.opMsTotal / a.calls) : 0,
+      lastOkAt: a.lastOkAt || null,
+      consecutiveFailures: a.consecutiveFailures,
+    };
+  }
+  return out;
+}
+
+/** Consecutive failures for one provider (0 if never seen) — the degraded-chain signal. */
+export function judgeProviderConsecutiveFailures(name: string): number {
+  return judgeProviderAcc.get(name)?.consecutiveFailures ?? 0;
+}
+
+/** Who last served a judge call OK, and at what chain position (index 0 = primary). */
+export function lastJudgeServedInfo(): { name: string; index: number; at: number } {
+  return { ...lastJudgeServed };
+}
+
+/** Test helper: clear per-provider judge counters + last-served pointer. */
+export function resetJudgeProviders(): void {
+  judgeProviderAcc.clear();
+  lastJudgeServed = { name: "", index: 0, at: 0 };
+}
+
 /**
  * Record the text volume a call processed (prompt + completion CHARACTERS; ~4 chars/token). Providers
  * don't uniformly echo usage (and the extraction path streams), so a deterministic character estimate

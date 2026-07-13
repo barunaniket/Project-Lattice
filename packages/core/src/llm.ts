@@ -12,8 +12,15 @@ import OpenAI from "openai";
 import { openai } from "./extractor.js";
 import { config } from "./config.js";
 import { createLogger } from "./logger.js";
-import { sleep, throttle, isRateLimit, withTimeout } from "./throttle.js";
-import { laneFor, recordLaneCall, recordLaneTokens } from "./llm-telemetry.js";
+import { sleep, throttle, throttleKey, isRateLimit, withTimeout } from "./throttle.js";
+import {
+  laneFor,
+  recordLaneCall,
+  recordLaneTokens,
+  recordJudgeProviderCall,
+  judgeProviderConsecutiveFailures,
+  lastJudgeServedInfo,
+} from "./llm-telemetry.js";
 
 const log = createLogger("llm");
 
@@ -24,6 +31,63 @@ const judgeClient = new OpenAI({
   baseURL: config.judgeBaseUrl,
   apiKey: config.judgeApiKey || process.env.NVIDIA_API_KEY || "not-needed",
 });
+
+// --- Judge-lane failover chain (Rudolfo §4.5). An ordered list of providers, each its own client +
+// pacing. UNSET LATTICE_JUDGE_PROVIDERS ⇒ a single provider that reuses judgeClient — byte-identical to
+// today. Keys are read from apiKeyEnv here (never stored on config), so /config can't leak them. ---
+// Minimal structural client shape so tests can inject a fake (a real OpenAI client satisfies it).
+interface JudgeClient {
+  chat: { completions: { create: (params: any) => Promise<any> } };
+}
+export interface ResolvedJudgeProvider {
+  name: string;
+  model: string;
+  minIntervalMs: number;
+  thinking?: boolean;
+  client: JudgeClient;
+}
+
+function buildJudgeProviders(): ResolvedJudgeProvider[] {
+  const specs = config.judgeProviders;
+  if (specs.length === 0) {
+    // Default: exactly today's single judge client (same base URL, model, key resolution, pacing).
+    return [{ name: "default", model: config.judgeModel, minIntervalMs: config.judgeMinIntervalMs, client: judgeClient }];
+  }
+  return specs.map((s) => ({
+    name: s.name,
+    model: s.model,
+    minIntervalMs: s.minIntervalMs ?? config.judgeMinIntervalMs,
+    thinking: s.thinking,
+    // maxRetries: 0 — runJudgeFailover owns retry + failover; the SDK's hidden retries would muddy it
+    // (same reasoning as the extraction clients). Key read from the env NAME, never persisted.
+    client: new OpenAI({
+      baseURL: s.baseUrl,
+      apiKey: process.env[s.apiKeyEnv] || "not-needed",
+      timeout: config.llmTimeoutMs,
+      maxRetries: 0,
+    }),
+  }));
+}
+
+let _judgeProviders: ResolvedJudgeProvider[] | null = null;
+function judgeProviders(): ResolvedJudgeProvider[] {
+  return (_judgeProviders ??= buildJudgeProviders());
+}
+
+/** Ordered provider names (primary first) — for /metrics + the degraded-chain alert. */
+export function judgeProviderNames(): string[] {
+  return judgeProviders().map((p) => p.name);
+}
+
+/** The reasoning-off kwarg for a provider (kimi-style `chat_template_kwargs.thinking=false`), or none. */
+function thinkingKwargs(p: ResolvedJudgeProvider): Record<string, unknown> {
+  return p.thinking === false ? { chat_template_kwargs: { thinking: false } } : {};
+}
+
+/** Test hook: inject fake providers (or null to rebuild from config). Not for production use. */
+export function __setJudgeProvidersForTest(providers: ResolvedJudgeProvider[] | null): void {
+  _judgeProviders = providers;
+}
 
 // Per-provider embedding defaults so LATTICE_EMBEDDING_PROVIDER alone is enough; explicit
 // LATTICE_EMBEDDING_* env vars override these.
@@ -240,7 +304,98 @@ export function parseVerdict(raw: string, positive: string, negative: string): J
   return { verdict: false, confidence: 0, reasoning: `unparseable judge output: ${text.slice(0, 120)}`, alternatives: [] };
 }
 
-/** Shared judge call: append the JSON contract, run on the judge lane via withRetry, parse the trace. */
+// Consecutive-failure threshold that marks a lane/provider "down" (mirrors llm-telemetry's ALERT_AFTER).
+const JUDGE_ALERT_AFTER = Math.max(1, Number(process.env.LATTICE_LANE_ALERT_FAILURES ?? 3));
+
+export interface JudgeCallOpts {
+  maxRetries: number;
+  backoffBaseMs: number;
+  timeoutMs: number;
+}
+
+/**
+ * Run a judge completion through the provider FAILOVER chain. Each provider gets its own bounded retry
+ * (paced on its own `judge:<name>` chain, so a slow/spaced fallback never delays a faster one); on that
+ * provider's exhaustion the next takes over; ALL exhausted ⇒ throw — the existing fail-safe path (callers
+ * treat a judge error as: no mutation, NO memo). With a single provider this is byte-for-byte the old
+ * withRetry behavior. `validate` lets a caller mark a 200-but-useless response (e.g. empty content)
+ * retryable. Exported so tests can drive it with fake providers + tight opts (no network, no sleeps).
+ */
+export async function runJudgeFailover(
+  providers: ResolvedJudgeProvider[],
+  label: string,
+  body: Record<string, unknown>,
+  opts: JudgeCallOpts,
+  validate?: (res: any) => boolean
+): Promise<any> {
+  let lastErr: unknown;
+  for (let pi = 0; pi < providers.length; pi++) {
+    const p = providers[pi];
+    for (let attempt = 0; attempt <= opts.maxRetries; attempt++) {
+      const tQueue = Date.now();
+      let tCall = 0;
+      let waited = 0;
+      try {
+        await throttleKey("judge:" + p.name, p.minIntervalMs);
+        tCall = Date.now();
+        waited = tCall - tQueue;
+        const res = await withTimeout(
+          p.client.chat.completions.create({ ...body, model: p.model, ...thinkingKwargs(p) }),
+          opts.timeoutMs,
+          label
+        );
+        if (validate && !validate(res)) throw new Error("empty/invalid judge completion");
+        recordLaneCall("judge", Date.now() - tCall, waited, false, true);
+        recordJudgeProviderCall(p.name, Date.now() - tCall, false, true, pi);
+        return res;
+      } catch (err) {
+        recordLaneCall("judge", tCall ? Date.now() - tCall : 0, waited, isRateLimit(err), false);
+        recordJudgeProviderCall(p.name, tCall ? Date.now() - tCall : 0, isRateLimit(err), false, pi);
+        lastErr = err;
+        if (attempt < opts.maxRetries) {
+          // Rate-limit errors get extra backoff so we stop hammering a throttled endpoint.
+          const delay = opts.backoffBaseMs * 2 ** attempt * (isRateLimit(err) ? 3 : 1);
+          log.warn("judge call failed, retrying", { label, provider: p.name, attempt, delay, err: (err as Error).message });
+          if (delay > 0) await sleep(delay);
+        }
+      }
+    }
+    if (pi < providers.length - 1) {
+      log.warn("judge provider exhausted; failing over", { label, from: p.name, to: providers[pi + 1].name });
+    }
+  }
+  log.error("judge lane exhausted all providers", { label, providers: providers.length });
+  throw lastErr;
+}
+
+/** Judge completion through the CONFIGURED provider chain (the production entry — reads config opts). */
+async function judgeCompletion(label: string, body: Record<string, unknown>, validate?: (res: any) => boolean): Promise<any> {
+  return runJudgeFailover(
+    judgeProviders(),
+    label,
+    body,
+    { maxRetries: config.llmMaxRetries, backoffBaseMs: config.llmBackoffBaseMs, timeoutMs: config.llmTimeoutMs },
+    validate
+  );
+}
+
+/**
+ * Is the judge chain degraded — the primary failing / a fallback serving? Only meaningful with >1
+ * provider (a single provider's total outage is the existing judge-lane-down alert, not "degraded").
+ * Surfaced at /alerts so the operator sees "primary down, running on fallback N".
+ */
+export function judgeChainStatus(): { providers: string[]; degraded: boolean; primary: string; servingFrom: string | null } {
+  const names = judgeProviderNames();
+  if (names.length <= 1) return { providers: names, degraded: false, primary: names[0] ?? "", servingFrom: null };
+  const primary = names[0];
+  const primaryFailing = judgeProviderConsecutiveFailures(primary) >= JUDGE_ALERT_AFTER;
+  const last = lastJudgeServedInfo();
+  const servingFallback = !!last.name && last.name !== primary && last.index > 0;
+  const degraded = primaryFailing || servingFallback;
+  return { providers: names, degraded, primary, servingFrom: degraded ? last.name || null : null };
+}
+
+/** Shared judge call: append the JSON contract, run through the judge failover chain, parse the trace. */
 async function callJudge(
   label: string,
   system: string,
@@ -248,17 +403,14 @@ async function callJudge(
   positive: string,
   negative: string
 ): Promise<JudgeVerdict> {
-  const res = await withRetry(label, () =>
-    judgeClient.chat.completions.create({
-      model: config.judgeModel,
-      messages: [
-        { role: "system", content: system + jsonInstruction(positive, negative) },
-        { role: "user", content: user },
-      ],
-      temperature: 0.1,
-      stream: false,
-    })
-  );
+  const res = await judgeCompletion(label, {
+    messages: [
+      { role: "system", content: system + jsonInstruction(positive, negative) },
+      { role: "user", content: user },
+    ],
+    temperature: 0.1,
+    stream: false,
+  });
   return parseVerdict(res.choices[0]?.message?.content ?? "", positive, negative);
 }
 
@@ -328,9 +480,12 @@ export async function chatComplete(
   opts: { temperature?: number; maxTokens?: number } = {}
 ): Promise<string> {
   try {
-    const out = await withRetry("chatComplete", async () => {
-      const res = await judgeClient.chat.completions.create({
-        model: config.judgeModel,
+    // An empty completion (200 OK, no content) is a transient failure — commonly the model returning
+    // nothing under load. The `validate` predicate marks it retryable, so the failover chain re-attempts
+    // (and fails over on exhaustion); the outer catch returns "" as before, keeping callers fail-safe.
+    const res = await judgeCompletion(
+      "chatComplete",
+      {
         messages: [
           { role: "system", content: system },
           { role: "user", content: user },
@@ -338,14 +493,10 @@ export async function chatComplete(
         temperature: opts.temperature ?? 0.2,
         max_tokens: opts.maxTokens ?? 512,
         stream: false,
-      });
-      const text = res.choices[0]?.message?.content?.trim() ?? "";
-      // An empty completion (200 OK, no content) is a transient failure — commonly the model returning
-      // nothing under load. Throw so withRetry re-attempts with backoff; on exhaustion the outer catch
-      // returns "" as before. This fixes the observed "(could not generate an answer)" blanks under 429.
-      if (!text) throw new Error("empty completion");
-      return text;
-    });
+      },
+      (r) => !!r.choices[0]?.message?.content?.trim()
+    );
+    const out = res.choices[0]?.message?.content?.trim() ?? "";
     recordLaneTokens("judge", system.length + user.length + out.length);
     return out;
   } catch (err) {
@@ -441,24 +592,21 @@ export async function judgeSupersession(ctx: SupersessionContext): Promise<Judge
  */
 export async function judgeImportance(text: string): Promise<boolean> {
   const snippet = text.length > 1500 ? text.slice(0, 1500) : text;
-  const res = await withRetry("judgeImportance", () =>
-    judgeClient.chat.completions.create({
-      model: config.judgeModel,
-      messages: [
-        {
-          role: "system",
-          content:
-            "You are a memory gatekeeper for a company knowledge graph. Decide if a message " +
-            "contains a DURABLE fact worth remembering long-term: a decision, ownership, a policy, " +
-            "a system relationship, a deadline, or an access/config change. Casual chatter, " +
-            "greetings, jokes, and acknowledgements are NOT durable. Respond with EXACTLY 'YES' or 'NO'.",
-        },
-        { role: "user", content: snippet },
-      ],
-      temperature: 0.1,
-      stream: false,
-    })
-  );
+  const res = await judgeCompletion("judgeImportance", {
+    messages: [
+      {
+        role: "system",
+        content:
+          "You are a memory gatekeeper for a company knowledge graph. Decide if a message " +
+          "contains a DURABLE fact worth remembering long-term: a decision, ownership, a policy, " +
+          "a system relationship, a deadline, or an access/config change. Casual chatter, " +
+          "greetings, jokes, and acknowledgements are NOT durable. Respond with EXACTLY 'YES' or 'NO'.",
+      },
+      { role: "user", content: snippet },
+    ],
+    temperature: 0.1,
+    stream: false,
+  });
   const decision = res.choices[0]?.message?.content?.trim().toUpperCase() ?? "";
   return decision.includes("YES") && !decision.includes("NO");
 }
@@ -470,24 +618,21 @@ export async function judgeImportance(text: string): Promise<boolean> {
  */
 export async function judgeChunkHasFact(text: string): Promise<boolean> {
   const snippet = text.length > 1200 ? text.slice(0, 1200) : text;
-  const res = await withRetry("judgeChunkHasFact", () =>
-    judgeClient.chat.completions.create({
-      model: config.judgeModel,
-      messages: [
-        {
-          role: "system",
-          content:
-            "You scan a document chunk for a knowledge graph. Answer YES if it states a DURABLE " +
-            "fact — a named entity's decision, ownership, policy, dependency, deadline, or system " +
-            "relationship. Answer NO for boilerplate, narration, pleasantries, or vague text. " +
-            "Respond with EXACTLY 'YES' or 'NO'.",
-        },
-        { role: "user", content: snippet },
-      ],
-      temperature: 0.1,
-      stream: false,
-    })
-  );
+  const res = await judgeCompletion("judgeChunkHasFact", {
+    messages: [
+      {
+        role: "system",
+        content:
+          "You scan a document chunk for a knowledge graph. Answer YES if it states a DURABLE " +
+          "fact — a named entity's decision, ownership, policy, dependency, deadline, or system " +
+          "relationship. Answer NO for boilerplate, narration, pleasantries, or vague text. " +
+          "Respond with EXACTLY 'YES' or 'NO'.",
+      },
+      { role: "user", content: snippet },
+    ],
+    temperature: 0.1,
+    stream: false,
+  });
   const decision = res.choices[0]?.message?.content?.trim().toUpperCase() ?? "";
   return decision.includes("YES") && !decision.includes("NO");
 }
