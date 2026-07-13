@@ -229,6 +229,7 @@ Environment-driven (`packages/core/src/config.ts`). Common knobs:
 | `LATTICE_EXTRACTION_MODEL` | `moonshotai/kimi-k2.6` | extraction lane model |
 | `LATTICE_NVIDIA_BASE_URL` | NVIDIA | extraction endpoint (point at Ollama to run local) |
 | `LATTICE_JUDGE_MODEL` / `LATTICE_JUDGE_BASE_URL` | `minimax-m3:cloud` / Ollama | judge lane (dedup/supersession/importance/answer) |
+| `LATTICE_JUDGE_PROVIDERS` | *(unset)* | ordered JSON failover chain for the judge lane, e.g. `[{"name":"minimax","model":"minimax-m3:cloud","baseUrl":"…","apiKeyEnv":"OLLAMA_API_KEY"},{"name":"gemini","model":"gemini-2.0-flash","baseUrl":"…","apiKeyEnv":"GEMINI_API_KEY","minIntervalMs":1000}]`. Tried in order; all exhausted ⇒ fail-safe throw. Unset = single provider. Keys read from `apiKeyEnv` (never in `/config`); only heal-eval-validated models belong here |
 | `LATTICE_EMBEDDING_PROVIDER` | `mistral` | `mistral` / `nvidia` / `ollama` (bge-m3) |
 | `LATTICE_IMPORTANCE_MODE` | `hybrid` | what the brain studies: `hybrid` / `heuristic` / `llm` / `all` / `off` |
 | `LATTICE_IMPORTANCE_KEYWORDS_EXTRA` | *(empty)* | comma-separated **domain lexicon** for the deployment (e.g. a clinic: `protocol,triage,discharge,formulary`) — added to the generic keyword core; grown further by the learned-keywords loop |

@@ -81,6 +81,27 @@ export function laneIntervals(): Record<Lane, number> {
   return { extraction: intervalFor("extraction"), embedding: intervalFor("embedding"), judge: intervalFor("judge") };
 }
 
+// Arbitrary keyed pacing chains, on top of the fixed lanes. The judge-lane failover uses one chain per
+// PROVIDER (key `judge:<name>`, its own interval), so a slow/spaced fallback (e.g. Gemini's RPM) never
+// delays a faster provider (e.g. the NVIDIA fallback) — the per-provider-independence the brief requires.
+const keyedChains = new Map<string, LaneChain>();
+
+/** Wait for this key's turn, spacing consecutive calls on the SAME key ≥ `intervalMs` apart. */
+export function throttleKey(key: string, intervalMs: number): Promise<void> {
+  let lc = keyedChains.get(key);
+  if (!lc) {
+    lc = { chain: Promise.resolve(), lastCallAt: 0 };
+    keyedChains.set(key, lc);
+  }
+  const cur = lc;
+  cur.chain = cur.chain.then(async () => {
+    const wait = intervalMs - (Date.now() - cur.lastCallAt);
+    if (wait > 0) await sleep(wait);
+    cur.lastCallAt = Date.now();
+  });
+  return cur.chain;
+}
+
 /** True for provider rate-limit errors (HTTP 429), which deserve extra backoff. */
 export function isRateLimit(err: unknown): boolean {
   const status = (err as { status?: number })?.status;
