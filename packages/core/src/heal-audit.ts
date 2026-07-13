@@ -262,6 +262,9 @@ async function revertDedup(tx: ManagedTransaction, eventId: string, before: Dedu
   // edge, so the undo isn't a clean inverse. The stamp is ON CREATE-only, so the survivor's PRE-existing
   // edges (never stamped) are untouched — only edges this merge introduced are removed.
   await tx.run(`MATCH ()-[r:CONNECTION]->() WHERE r.consolidated_by_event = $eventId DELETE r`, { eventId });
+  // A Tier-2 merge also wrote a SAME_AS equivalence edge stamped with this heal id — remove it too, so an
+  // un-merge is a clean inverse (dedup merges never wrote one, so this is a no-op for them).
+  await tx.run(`MATCH ()-[r:SAME_AS]->() WHERE r.resolved_by_event = $eventId DELETE r`, { eventId });
   // Un-tombstone the duplicate.
   await tx.run(
     `MATCH (n:LatticeNode { id: $id })

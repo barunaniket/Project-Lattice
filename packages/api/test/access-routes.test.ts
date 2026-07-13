@@ -19,6 +19,9 @@ describe("route table (default-deny)", () => {
     expect(requiredRoleFor("GET", "/communities")).toBe("editor");
     expect(requiredRoleFor("POST", "/procedures/run")).toBe("editor");
     expect(requiredRoleFor("GET", "/procedures/run/run_abc")).toBe("editor");
+    // Tier-3 identity resolution: the human-defer queue read + confirm/reject action are editor-gated.
+    expect(requiredRoleFor("GET", "/resolve/queue")).toBe("editor");
+    expect(requiredRoleFor("POST", "/resolve/act")).toBe("editor");
   });
 
   it("operations and governance are admin-gated", () => {

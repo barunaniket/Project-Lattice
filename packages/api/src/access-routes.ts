@@ -41,6 +41,7 @@ const RULES: RouteRule[] = [
   { pattern: /^\/proposed-patterns\/act$/, role: "editor" },
   { pattern: /^\/procedures\/(act|refresh)$/, role: "editor" },
   { pattern: /^\/procedures\/run(\/|$)/, role: "editor" },
+  { pattern: /^\/resolve\/act$/, role: "editor" }, // Tier-3 human confirm/reject (editor or admin)
   { pattern: /^\/heal\/(proposals\/resolve|unfreeze)$/, role: "editor" },
   { pattern: /^\/ontology\/propose$/, role: "editor" },
   { pattern: /^\/constraints\/refresh$/, role: "editor" },
@@ -60,6 +61,7 @@ const RULES: RouteRule[] = [
   { pattern: /^\/howto$/, role: "editor" },
   { pattern: /^\/procedures$/, role: "editor" },
   { pattern: /^\/procedures\/runs$/, role: "editor" },
+  { pattern: /^\/resolve\/queue$/, role: "editor" }, // Tier-3 human-defer review queue
   { pattern: /^\/proposed-patterns(\/refresh)?$/, role: "editor" },
   { pattern: /^\/ontology$/, role: "editor" },
   { pattern: /^\/constraints(\/violations)?$/, role: "editor", methods: ["GET"] },

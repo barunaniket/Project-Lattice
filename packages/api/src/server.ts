@@ -114,6 +114,10 @@ import {
   laneAlerts,
   dedupCacheStats,
   entityLinkingStats,
+  resolutionStats,
+  mentionQueueCounts,
+  listMentions,
+  actOnDeferredMention,
   healTimings,
   config,
   createLogger,
@@ -467,6 +471,39 @@ export function startApiServer(scheduler: Scheduler): http.Server {
         resolveContradiction(id, resolution, resolvedBy)
           .then((ok) => sendJson(res, ok ? 200 : 404, { ok, id, resolution }))
           .catch((err) => sendJson(res, 500, { error: "resolve failed", message: (err as Error).message }));
+      });
+      return;
+    }
+
+    // Tier-3 identity resolution (Rudolfo §3.4): the human-defer queue + act endpoint.
+    //   GET  /resolve/queue[?status=deferred|pending|failed]  -> mentions awaiting a human, with candidate
+    //   POST /resolve/act {mentionId, action:'confirm'|'reject', targetId?, actor?}
+    //        confirm -> merge the mention's entity into the candidate (same reversible machinery, §3.3
+    //        guard still applies); reject -> record distinct (memoized) + resolve the mention to itself.
+    if (url.pathname === "/resolve/queue") {
+      const raw = url.searchParams.get("status") ?? "deferred";
+      if (!["deferred", "pending", "failed", "resolved"].includes(raw)) {
+        sendJson(res, 400, { error: "status must be deferred|pending|failed|resolved" });
+        return;
+      }
+      listMentions(raw, 100)
+        .then((queue) => sendJson(res, 200, { status: raw, queue }))
+        .catch((err) => sendJson(res, 500, { error: "resolve queue failed", message: (err as Error).message }));
+      return;
+    }
+    if (url.pathname === "/resolve/act" && req.method === "POST") {
+      readJsonBody(req).then((body) => {
+        const mentionId = typeof body.mentionId === "string" ? body.mentionId : "";
+        const action = body.action as "confirm" | "reject";
+        if (!mentionId || !["confirm", "reject"].includes(action)) {
+          sendJson(res, 400, { error: "need {mentionId, action: 'confirm'|'reject', targetId?, actor?}" });
+          return;
+        }
+        const targetId = typeof body.targetId === "string" && body.targetId ? body.targetId : undefined;
+        const actor = typeof body.actor === "string" && body.actor ? body.actor : "human";
+        actOnDeferredMention(mentionId, action, actor, targetId)
+          .then((result) => sendJson(res, result.ok ? 200 : 400, result))
+          .catch((err) => sendJson(res, 500, { error: "resolve act failed", message: (err as Error).message }));
       });
       return;
     }
@@ -1108,15 +1145,21 @@ export function startApiServer(scheduler: Scheduler): http.Server {
       // Entity-linking directory: size + full-list vs top-k selections, so the reference-list
       // slimming is observable (topKServed > 0 means the graph outgrew full-list mode).
       const entityLinking = entityLinkingStats();
+      // Entity-resolution audit counters: remaps / ambiguities / anchor conflicts since process start,
+      // so the identity spine (:ResolveEvent) is observable (conflicts > 0 ⇒ two entities claim one anchor).
+      const resolution = resolutionStats();
       // Estimated token volume + spend per lane (T5 cost tracking; rates are opt-in env knobs).
       const costs = laneCosts();
       // Per-healer wall-clock (ms) of the last cycle — attributes where cycle time goes (the
       // scope-before-load work targets integrity / reasoner / dedup specifically).
       const healMs = healTimings();
-      // Procedure-run counts are a quick DB count; fold them in but never let them break /metrics.
-      procedureRunCounts()
-        .then((procedureRuns) => sendJson(res, 200, { now, loops: heartbeats, lanes, memory, alerts, costs, dedupCache, entityLinking, healMs, procedureRuns }))
-        .catch(() => sendJson(res, 200, { now, loops: heartbeats, lanes, memory, alerts, costs, dedupCache, entityLinking, healMs }));
+      // Procedure-run + Tier-2 mention-queue counts are quick DB counts; fold them in but never let them
+      // break /metrics (the mentions block shows the async resolve queue depth: pending/deferred/failed).
+      Promise.all([procedureRunCounts(), mentionQueueCounts()])
+        .then(([procedureRuns, mentions]) =>
+          sendJson(res, 200, { now, loops: heartbeats, lanes, memory, alerts, costs, dedupCache, entityLinking, resolution, mentions, healMs, procedureRuns })
+        )
+        .catch(() => sendJson(res, 200, { now, loops: heartbeats, lanes, memory, alerts, costs, dedupCache, entityLinking, resolution, healMs }));
       return;
     }
 

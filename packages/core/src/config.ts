@@ -198,6 +198,45 @@ const base = {
   dedupCacheEnabled: envBool("LATTICE_DEDUP_CACHE", true),
   dedupCacheRewarmCycles: envInt("LATTICE_DEDUP_CACHE_REWARM_CYCLES", 50),
 
+  // --- Entity resolution observability (Rudolfo §3, P0 Phase A) ---
+  // Every identity decision (remap / ambiguous / anchor-conflict) writes a :ResolveEvent audit,
+  // mirroring :HealEvent. The log self-trims to the newest N so it can't grow unbounded once comms
+  // connectors start attaching anchors (one event per anchor-bearing commit).
+  resolveEventRetention: envInt("LATTICE_RESOLVE_EVENT_RETENTION", 2000),
+  // Ambiguous-anchor pairs (a node whose anchors matched MULTIPLE existing entities — the graph already
+  // held duplicates) are handed to the dedup backstop as top-priority, anchor-corroborated candidates
+  // (§3.4). This caps how many such candidates the dedup healer injects ahead of similarity pairs per
+  // cycle; the rest wait for the next cycle (they are never dropped, only deferred).
+  anchorDedupBatch: envInt("LATTICE_ANCHOR_DEDUP_BATCH", 100),
+
+  // --- Tier 2 resolution: async judge-gated SAME_AS (Rudolfo §3.4, P0 Phase B) ---
+  // Entities committed WITHOUT a Tier-1 strong-anchor resolution stage a durable :Mention (the
+  // :BrainTask pattern). A low-cadence, OFF-LOCK worker pulls pending mentions, generates weak-signal
+  // candidates (normalized-name / alias / embedding), and calls judgeSameEntity — a confirmed match
+  // merges through the standard dedup-merge machinery (reversible). The judge NEVER runs in the mutation
+  // lock (v1's mistake, reversed against measured judge-lane saturation). Kill switch stops both the
+  // minting and the worker.
+  resolveTier2Enabled: envBool("LATTICE_RESOLVE_TIER2_ENABLED", true),
+  resolveWorkerIntervalMs: envInt("LATTICE_RESOLVE_WORKER_INTERVAL_MS", 45_000),
+  // Judge calls per worker cycle (the scarce lane) and mentions drained per cycle (candidate-less
+  // mentions cost no judge call, so the mention cap bounds the cheap work; the budget bounds the LLM).
+  resolveWorkerBudget: envInt("LATTICE_RESOLVE_WORKER_BUDGET", 15),
+  resolveWorkerBatch: envInt("LATTICE_RESOLVE_WORKER_BATCH", 50),
+  // Embedding cosine at/above which a name-overlapping entity is a weak-signal MERGE candidate worth a
+  // judge call (name-exact / alias hits are candidates regardless of embedding).
+  resolveSimThreshold: envFloat("LATTICE_RESOLVE_SIM_THRESHOLD", 0.85),
+  // Tier-3 defer floor (Rudolfo §3.4): a candidate scoring in [deferThreshold, simThreshold) is too weak
+  // to auto-judge but too strong to silently ignore — the mention is DEFERRED to the human review queue
+  // instead of resolving to a (possibly duplicate) new entity. Must be < resolveSimThreshold.
+  resolveDeferThreshold: envFloat("LATTICE_RESOLVE_DEFER_THRESHOLD", 0.72),
+  // Max weak-signal candidates fetched per mention (bounds the cosine scan to name-overlapping entities).
+  resolveCandidateMax: envInt("LATTICE_RESOLVE_CANDIDATE_MAX", 25),
+  // A confident SAME-ENTITY DISTINCT verdict is memoized (own memo, not the dedup one) with this TTL so a
+  // settled mention-pair isn't re-judged; expiry self-corrects a wrong split.
+  sameEntityMemoTtlMs: envInt("LATTICE_SAME_ENTITY_MEMO_TTL_MS", 7 * 24 * 60 * 60_000),
+  // Retry ceiling before a mention goes to the DLQ (a judge that keeps erroring never blocks the queue).
+  maxMentionAttempts: envInt("LATTICE_MAX_MENTION_ATTEMPTS", 5),
+
   // --- Timeline healer ---
   // Max supersession-judge LLM calls per cycle. Retirement only happens on a confirmed
   // SUPERSEDES verdict, so multi-valued relations (a source legitimately related to many

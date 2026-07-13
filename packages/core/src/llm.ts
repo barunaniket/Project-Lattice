@@ -279,6 +279,44 @@ export async function judgeDuplicate(labelA: string, labelB: string): Promise<Ju
   );
 }
 
+export interface SameEntityContext {
+  /** What the incoming source called this reference (the mention's display name). */
+  mentionName: string;
+  /** The provisional entity's type (Person/System/…) and the source class that raised the mention. */
+  mentionType: string;
+  mentionSourceClass?: string | null;
+  /** An existing entity that weak signals (name/alias/embedding) proposed as the same real thing. */
+  candidateLabel: string;
+  candidateType: string;
+  /** Why this candidate was proposed ("normalized-name" | "alias" | "embedding") — context, not proof. */
+  signal: string;
+}
+
+/**
+ * The Tier-2 identity judge (Rudolfo §3.4): do two references denote the SAME real-world entity —
+ * a person/system/team — accounting for name variants (Bob/Robert), handles, and role context, NOT
+ * merely similar-sounding? This can MERGE two entities, so the bar is high: MATCH only when the
+ * evidence genuinely identifies them as one thing; on any doubt (incl. an unparseable response) the
+ * verdict is DISTINCT so the async worker fails safe (never merges on uncertainty). Runs on the judge
+ * lane, OFF the mutation lock (the worker calls it outside `graphMutationLock`).
+ */
+export async function judgeSameEntity(ctx: SameEntityContext): Promise<JudgeVerdict> {
+  return callJudge(
+    "judgeSameEntity",
+    "You are the identity-resolution judge for a company knowledge graph. Decide whether two " +
+      "references denote the SAME real-world entity (the same individual person, the same system, the " +
+      "same team) — accounting for name variants (e.g. Bob/Robert, initials, handles) and role context " +
+      "— versus two genuinely DIFFERENT entities that merely share a similar name or type. Merging is " +
+      "destructive, so be conservative: answer MATCH only when the evidence genuinely identifies them as " +
+      "one and the same; when unsure, answer DISTINCT.",
+    `Do these two references denote the same real-world ${ctx.mentionType === ctx.candidateType ? ctx.mentionType.toLowerCase() : "entity"}?\n` +
+      `1. "${ctx.mentionName}" [${ctx.mentionType}${ctx.mentionSourceClass ? `, source: ${ctx.mentionSourceClass}` : ""}] (a new mention)\n` +
+      `2. "${ctx.candidateLabel}" [${ctx.candidateType}] (an existing entity; proposed by ${ctx.signal})`,
+    "MATCH",
+    "DISTINCT"
+  );
+}
+
 /**
  * General-purpose chat completion on the JUDGE lane (minimax/Ollama) — NOT the rate-limited NVIDIA
  * extraction lane. Used for community summaries and query routing (reasoning tasks that shouldn't

@@ -32,6 +32,8 @@ import { runCommitmentSweep } from "./commitments.js";
 import { resumeDueRuns } from "./skills/executor.js";
 import { onGraphMutation } from "./events.js";
 import { runCausalAnalysis } from "./healers/causal.js";
+import { runResolvePass } from "./resolve-worker.js";
+import { recoverMentions } from "./mentions.js";
 import { config } from "./config.js";
 import { loadRuntimeConfig } from "./runtime-config.js";
 import { createLogger } from "./logger.js";
@@ -57,6 +59,7 @@ export async function startDaemon(): Promise<Scheduler> {
   await ensureTraitCache(); // warm the behavioral trait registry (healers read it; v0 = hardcoded core map)
   await recoverInFlight(); // re-queue anything stuck 'processing' from a previous crash
   await recoverBrainTasks(); // re-queue async brain tasks stuck from a previous crash
+  await recoverMentions(); // re-queue Tier-2 mentions stuck 'processing' from a previous crash
   await recoverProcedureRuns(); // resume procedure runs left mid-tick by a previous crash
 
   const scheduler = new Scheduler();
@@ -85,6 +88,8 @@ export async function startDaemon(): Promise<Scheduler> {
   scheduler.startLoop("calibration", () => config.calibrationIntervalMs, async () => ({ items: await runCalibrationUpdate() }));
   // Causal analysis: derive a causal subgraph (intervention -> downstream change), judge-gated, lowest authority.
   scheduler.startLoop("causal", () => config.causalIntervalMs, async () => ({ items: await runCausalAnalysis() }));
+  // Tier-2 resolution (Rudolfo §3.4): async, off-lock judge-gated SAME_AS over the pending :Mention queue.
+  scheduler.startLoop("resolve", () => config.resolveWorkerIntervalMs, async () => ({ items: await runResolvePass() }));
   // Knowledge-gap digest (D6): daily tick, generates a deterministic weekly report (no LLM).
   scheduler.startLoop("report", () => config.reportIntervalMs, async () => ({ items: await runKnowledgeReport() }));
   // Formal integrity constraints (§2.5): declarative business rules, report-only (no LLM, no mutation).

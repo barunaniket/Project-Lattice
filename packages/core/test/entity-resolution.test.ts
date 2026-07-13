@@ -5,6 +5,7 @@ import {
   nodeRefKeys,
   computeIdentityRemap,
   applyRemap,
+  anchorCandidatePairs,
 } from "../src/entity-resolution.js";
 import type { GraphFragment } from "../src/extractor.js";
 
@@ -34,12 +35,16 @@ describe("entity-resolution — anchor normalization (the identity-key hygiene)"
 
 describe("entity-resolution — computeIdentityRemap (deterministic resolution rules)", () => {
   it("remaps a node whose anchor points at exactly ONE existing entity", () => {
-    const { remap, ambiguous } = computeIdentityRemap(
+    const { remap, ambiguous, remapDetail } = computeIdentityRemap(
       [{ id: "john_slack", external_refs: ["email:john@acme.com"] }],
       new Map([["email:john@acme.com", "person_john"]])
     );
     expect(remap.get("john_slack")).toBe("person_john");
     expect(ambiguous).toBe(0);
+    // The audit detail carries the fragment→canonical mapping AND the anchor keys that matched.
+    expect(remapDetail).toEqual([
+      { fragmentId: "john_slack", canonicalId: "person_john", keys: ["email:john@acme.com"] },
+    ]);
   });
 
   it("no remap when no anchor matches → a genuinely new entity", () => {
@@ -48,7 +53,7 @@ describe("entity-resolution — computeIdentityRemap (deterministic resolution r
   });
 
   it("AMBIGUOUS (anchors match multiple entities) → no remap, counted (leave to dedup healer)", () => {
-    const { remap, ambiguous } = computeIdentityRemap(
+    const { remap, ambiguous, ambiguousGroups } = computeIdentityRemap(
       [{ id: "n1", external_refs: ["email:a@x.io", "slack_uid:u1"] }],
       new Map([
         ["email:a@x.io", "e1"],
@@ -57,6 +62,12 @@ describe("entity-resolution — computeIdentityRemap (deterministic resolution r
     );
     expect(remap.size).toBe(0);
     expect(ambiguous).toBe(1);
+    // The ambiguity group carries the bridging node, the matched entities, and the anchor keys — the
+    // exact hand-off the dedup backstop turns into a top-priority candidate (§3.4).
+    expect(ambiguousGroups).toHaveLength(1);
+    expect(ambiguousGroups[0].nodeId).toBe("n1");
+    expect(new Set(ambiguousGroups[0].entities)).toEqual(new Set(["e1", "e2"]));
+    expect(new Set(ambiguousGroups[0].keys)).toEqual(new Set(["email:a@x.io", "slack_uid:u1"]));
   });
 
   it("no remap when the node id already IS the canonical id (idempotent)", () => {
@@ -98,5 +109,34 @@ describe("entity-resolution — applyRemap (fragment rewrite)", () => {
     const frag = { document_date: "", nodes: [{ id: "a", type: "System", label: "A" }], edges: [] } as unknown as GraphFragment;
     applyRemap(frag, new Map());
     expect(frag.nodes[0].id).toBe("a");
+  });
+});
+
+describe("entity-resolution — anchorCandidatePairs (the §3.4 anchor-corroborated hand-off)", () => {
+  it("emits every pair among the bridging node ∪ its matched entities", () => {
+    const pairs = anchorCandidatePairs([{ nodeId: "n1", entities: ["e1", "e2"], keys: ["email:a@x.io"] }]);
+    // {n1, e1, e2} → C(3,2) = 3 pairs, each order-independent, carrying the corroborating keys.
+    const keys = pairs.map((p) => `${p.aId}|${p.bId}`).sort();
+    expect(keys).toEqual(["e1|e2", "e1|n1", "e2|n1"]);
+    expect(pairs.every((p) => p.keys.includes("email:a@x.io"))).toBe(true);
+  });
+
+  it("dedups a pair that two ambiguity groups both imply", () => {
+    const pairs = anchorCandidatePairs([
+      { nodeId: "n1", entities: ["e1", "e2"], keys: ["email:a@x.io"] },
+      { nodeId: "n2", entities: ["e1", "e2"], keys: ["slack_uid:u1"] },
+    ]);
+    // e1|e2 is implied by both groups but must appear exactly once (order-independent dedup).
+    expect(pairs.filter((p) => `${p.aId}|${p.bId}` === "e1|e2")).toHaveLength(1);
+  });
+
+  it("collapses a node id that is ALSO one of its matched entities (self-anchor case)", () => {
+    // person_x owns one of its own anchors AND shares another with person_y → hits {person_x, person_y}.
+    const pairs = anchorCandidatePairs([{ nodeId: "person_x", entities: ["person_x", "person_y"], keys: [] }]);
+    expect(pairs.map((p) => `${p.aId}|${p.bId}`)).toEqual(["person_x|person_y"]);
+  });
+
+  it("no groups → no pairs", () => {
+    expect(anchorCandidatePairs([])).toEqual([]);
   });
 });

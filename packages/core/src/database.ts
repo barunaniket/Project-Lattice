@@ -9,7 +9,16 @@ import { config } from "./config.js";
 import { Provenance } from "./provenance.js";
 import { markNodesDirty } from "./healers/heal-scope.js";
 import { flagCardinalityBreaches } from "./cardinality.js";
-import { resolveFragmentIdentity, upsertExternalRefs } from "./entity-resolution.js";
+import {
+  resolveFragmentIdentity,
+  upsertExternalRefs,
+  anchorCandidatePairs,
+  nodeRefKeys,
+  type AnchorConflict,
+} from "./entity-resolution.js";
+import { recordResolveEvent } from "./resolve-audit.js";
+import { persistAnchorDupCandidates } from "./healers/anchor-candidates.js";
+import { mintMentions } from "./mentions.js";
 import { createLogger } from "./logger.js";
 
 const log = createLogger("database");
@@ -144,7 +153,9 @@ export async function reconcileAndCommitGraph(
     // anchor (email/slack_uid/crm_id/…) onto its canonical entity BEFORE the MERGE, so a real entity is
     // ONE node across sources. Mutates `fragment` in place (node ids + edge endpoints -> canonical ids);
     // a no-op for fragments with no anchors (all of today's traffic). In-session, so inside the lock.
-    await resolveFragmentIdentity(session, fragment);
+    const resolveOutcome = await resolveFragmentIdentity(session, fragment);
+    // Conflicts surface from upsertExternalRefs (post-MERGE); default empty for the no-nodes path.
+    let anchorConflicts: AnchorConflict[] = [];
 
     // --- Nodes: ONE UNWIND upsert for the whole fragment, then batch-embed only changed labels. ---
     if (fragment.nodes.length > 0) {
@@ -216,7 +227,48 @@ export async function reconcileAndCommitGraph(
 
       // Register this fragment's strong identity anchors in the :ExternalRef index (idempotent), so a
       // later mention of the same entity from another source resolves to THIS node. Post-MERGE, in-lock.
-      await upsertExternalRefs(session, fragment);
+      ({ conflicts: anchorConflicts } = await upsertExternalRefs(session, fragment));
+    }
+
+    // --- Resolution audit + anchor-corroborated dedup hand-off (Rudolfo §3, P0 Phase A). ---
+    // If this commit made ANY identity decision (a remap, an ambiguity, or an anchor conflict), record a
+    // :ResolveEvent (I3) and hand every ambiguous pair to the dedup backstop as a top-priority, anchor-
+    // corroborated candidate (§3.4) — never left to lexical luck. All in-session, so atomic with the
+    // commit. A fragment with no anchors (today's traffic) skips this entirely — a pure no-op.
+    if (resolveOutcome.resolved > 0 || resolveOutcome.ambiguous > 0 || anchorConflicts.length > 0) {
+      await persistAnchorDupCandidates(session, anchorCandidatePairs(resolveOutcome.ambiguousGroups));
+      await recordResolveEvent(session, {
+        sourceRef: sourceRef ?? sourceDoc,
+        documentDate,
+        method: "strong-anchor",
+        resolved: resolveOutcome.resolved,
+        ambiguous: resolveOutcome.ambiguous,
+        remap: resolveOutcome.remapDetail,
+        ambiguousGroups: resolveOutcome.ambiguousGroups,
+        conflicts: anchorConflicts,
+      });
+    }
+
+    // --- Tier-2 :Mention staging (Rudolfo §3.4, P0 Phase B). Mint a durable pending mention per identity
+    // REFERENCE (never per fact, §3.2) for every committed entity that did NOT resolve via a Tier-1 strong
+    // anchor (and isn't the ambiguous node already handed to dedup) — the weak-signal candidates the async
+    // resolve worker judges OFF-LOCK. Deterministic + in-lock (atomic with the commit); the judge is not.
+    if (config.resolveTier2Enabled && fragment.nodes.length > 0) {
+      const tier1Canonical = new Set(resolveOutcome.remapDetail.map((r) => r.canonicalId));
+      const ambiguousIds = new Set(resolveOutcome.ambiguousGroups.map((g) => g.nodeId));
+      const refs = fragment.nodes
+        .filter((n) => !tier1Canonical.has(n.id) && !ambiguousIds.has(n.id))
+        .map((n) => ({
+          entityId: n.id,
+          displayName: n.label,
+          externalId: nodeRefKeys(n as { external_refs?: string[] }).join(",") || null,
+        }));
+      await mintMentions(session, refs, {
+        sourceRef: sourceRef ?? sourceDoc,
+        sourceClass,
+        authority: sourceAuthority,
+        documentDate,
+      });
     }
 
     // --- Edges: ONE UNWIND temporal upsert keyed by (source, type, target). ---

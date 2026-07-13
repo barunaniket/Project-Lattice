@@ -68,6 +68,22 @@ export {
 export type { EntityRef } from "./entity-linking.js";
 
 export {
+  resolutionStats,
+  getRecentResolveEvents,
+  trimResolveEvents,
+} from "./resolve-audit.js";
+
+export {
+  mentionQueueCounts,
+  listMentions,
+  getMention,
+  recoverMentions,
+} from "./mentions.js";
+export type { QueuedMention, MentionRecord } from "./mentions.js";
+export { runResolvePass, actOnDeferredMention } from "./resolve-worker.js";
+export type { ResolveActResult } from "./resolve-worker.js";
+
+export {
   enqueueDocument,
   drainOnce,
   recoverInFlight,
