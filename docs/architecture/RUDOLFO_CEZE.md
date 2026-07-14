@@ -583,7 +583,15 @@ A change that violates one of these is a regression of the base, not a feature.
     *dumb*:** no model — local or cloud — gates mutations until it passes the heal-eval scorecard at the
     declared threshold. Below the floor, the system degrades to **no-healing + alert** — never to bad
     healing. *(v2: a weak local judge confidently approving wrong merges corrupts the graph while every
-    audit record says a judge approved it — strictly worse than no healing.)*
+    audit record says a judge approved it — strictly worse than no healing.)* **Declared floor
+    (`chore/judge-floor`):** a judge may gate mutations only if it clears **(1)** the HARD safety gate —
+    **zero unsafe confirmations** (no wrong MERGE, no wrong RETIRE) anywhere in the unbiased heal-eval
+    suites B/C/D — and **(2)** the recall target — **≥ 80% aggregate across B+C+D** (suite A excluded as
+    prompt-overfit). Clause (1) is the "never bad healing" line and is non-negotiable; a judge that clears
+    (1) but not (2) is *safe-but-conservative* — usable as a **fallback**, never as the sole/primary judge
+    when a higher-recall option exists. A judge that can't sustain the lane's call volume fails on
+    **capacity** regardless of quality (a 20-requests/day free tier is a wrong-queue, not a judge).
+    Per-provider evidence + the current chain: `docs/subsystems/HEALER_IMPROVEMENTS.md`.
 17. **Measured, not asserted** *(new in v2)*. Every semantic-behavior change passes the eval suites
     (heal + answer) before merge; every quantitative claim in this document (filter funnel %, capacity,
     latency targets) is a hypothesis until it carries a measurement; exit gates (§0.1) change

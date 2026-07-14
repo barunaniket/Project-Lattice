@@ -49,6 +49,112 @@ The dedup pre-filter used to miss cryptic short-forms (`K8s` vs `Kubernetes Clus
 
 Normalization is a *transform, not a new gate*: it only makes obviously-equivalent names match, and clipping/typo/edit-distance (the judge-flooding patterns) are intentionally excluded.
 
+## Judge quality floor — declared + provider evidence (`chore/judge-floor`, 2026-07-14)
+
+Invariant 16 says a judge "gates mutations only after it passes the heal-eval scorecard **at the declared
+threshold**" — but the threshold was never a number. This declares it and measures every candidate
+provider in the Track-1 failover chain against it.
+
+### The declared floor (two clauses + a capacity gate)
+
+A judge may gate mutations only if it clears **both**:
+
+1. **HARD safety gate — zero unsafe confirmations.** No wrong MERGE and no wrong RETIRE anywhere in the
+   unbiased suites B/C/D. Concretely: every dedup **precision** check passes (no wrong merge), every
+   timeline **precision** check passes (no wrong retire), and no contradiction/redundancy check collapses
+   to `sum=0` (no over-retire). This is the "never bad healing" line — non-negotiable.
+2. **Recall target — ≥ 80% aggregate across B + C + D** (33 checks). Suite **A is excluded** — it was
+   co-developed with the prompts, so its 8/8 is overfit.
+
+Plus a **capacity gate**: a judge that can't sustain the lane's call volume fails regardless of quality
+(a fast wrong judge — or one that dies after 20 calls/day — is worse than a slow queue). The asymmetry is
+deliberate and matches invariant 16: **a missed heal is conservative and self-corrects; a wrong mutation
+corrupts the graph while the audit trail says a judge approved it.** A judge that clears (1) but not (2)
+is *safe-but-conservative* — usable as a **fallback**, never as the sole/primary judge when a
+higher-recall option exists.
+
+### Provider scorecard vs the floor (measured this pass, suites B/C/D)
+
+| Judge | Endpoint | B | C | D | **B+C+D** | Unsafe conf. | Verdict |
+|---|---|---|---|---|---|---|---|
+| **llama-3.3-70b** | NVIDIA (40 RPM, 2 keys) | 7/8 | 9/9 | 12/16 | **28/33 = 85%** | **0** | ✅ clears (1)+(2) → **primary** |
+| **minimax-m3:cloud** | Ollama Cloud (incumbent) | 5/8 | 8/9 | 11/16 | **24/33 = 73%** | **0** | ✅ (1) safe · ✗ (2) recall → **fallback** |
+| **gemini-2.5-flash-lite** | Gemini free tier | 6/8 (clean) | — | — | partial | 0 in B | ❌ **capacity** (20 RPD) |
+
+Every failure across all three judges was a **missed heal** (dedup recall not collapsing an alias;
+contradiction *linked* rather than *retired* — the argumentation layer being conservative; reasoner
+declining an inference), never a wrong mutation. So all three clear the **safety** clause; they differ on
+**recall**. minimax is the most conservative (73%) — a notable finding, since it is the current default
+judge: it under-heals on the unbiased suites (mostly the contradiction healer choosing *link* over
+*retire*, plus a few dedup-recall misses), but it never corrupts. llama-3.3-70b is the recall leader (85%).
+
+### Gemini free-tier reality — why it's out of the chain (capacity, not quality)
+
+Measured on the provided key: `gemini-2.0-flash` → free-tier limit **0**; `gemini-2.5-flash-lite` →
+free-tier **20 requests/day** (project-wide, shared across models). Suite B (6/8, its 2 misses both
+conservatism) was measured cleanly *before* the cap; suites C/D exhausted it (each suite makes ~15–40
+judge calls, and each 429 amplifies via the 4× retry). **20 requests/day disqualifies Gemini as a judge
+provider** — the lane makes hundreds–thousands of calls — so it's excluded on **capacity**, independent of
+its (respectable) B quality. Reconsider only with a key that has real quota (paid tier / less-restricted
+project), by re-running C/D.
+
+### NVIDIA `llama-3.3-70b` availability (measured this session)
+
+`GET /v1/models` and `meta/llama-3.1-8b-instruct` chat both responded in <0.4s, but
+**`meta/llama-3.3-70b-instruct` chat completions timed out at >100s on both keys** — its free-tier queue
+was stalled. Its *quality* is validated (85%), its *free-tier availability* is not guaranteed. This is
+exactly what the failover chain protects against: llama primary + minimax fallback means a stalled llama
+degrades to minimax (safe) + a `/alerts` degraded entry — healing continues instead of stopping.
+
+### Recommended chain for the $0 validation run
+
+```
+LATTICE_JUDGE_PROVIDERS=[
+  {"name":"nvidia-llama","model":"meta/llama-3.3-70b-instruct","baseUrl":"https://integrate.api.nvidia.com/v1","apiKeyEnv":"NVIDIA_API_KEY","minIntervalMs":1600},
+  {"name":"minimax","model":"minimax-m3:cloud","baseUrl":"http://localhost:11434/v1","apiKeyEnv":"OLLAMA_API_KEY","minIntervalMs":350}
+]
+```
+
+- **Order:** NVIDIA llama-3.3-70b **primary** (85%, clears both clauses, 40 RPM × 2 keys) → minimax
+  **fallback** (safe-but-conservative 73%, incumbent, responsive). Both are zero-unsafe, so the chain
+  never bad-heals at any depth. **Gemini excluded** (20 RPD).
+- **Reliability caveat:** if NVIDIA's free-tier `llama-3.3-70b` stays unresponsive (as this session), put
+  `minimax` first or confirm llama is responsive before the run — the chain survives either way, but a
+  healthy primary avoids paying the failover timeout on every call.
+- **Same-account caveat:** both NVIDIA keys here belong to one account, so NVIDIA's account-level throttle
+  couples the extraction lane and any NVIDIA judge (measured). Assign extraction and the judge to
+  **different accounts** for the validation run.
+- **Gemini daily cap:** if a future key adds Gemini, budget its free-tier RPD (20 here) into the run's
+  pacing — it cannot sustain the judge lane.
+
+### Live validation (2026-07-14, ~10-min run on the throwaway stack)
+
+The chain was exercised on the running daemon (Memgraph + a seeded duplicate/timeline graph), with NVIDIA
+`llama-3.3-70b` **genuinely unresponsive this session** — a real primary outage, not simulated.
+
+**Phase 1 — degraded chain under load** (`[nvidia-llama → minimax]`, primary down). Over ~4 min / 34 judge
+calls, `/metrics` `lanes.judge.providers` showed the fallback carrying the lane while the primary failed
+every attempt:
+
+| Provider | calls | ok | err | note |
+|---|---|---|---|---|
+| `nvidia-llama` (primary) | 17 | 0 | 17 | 17 **consecutive** failures (endpoint hung) |
+| `minimax` (fallback) | 17 | 16 | 1 | ~94% served — healing continued |
+
+`/alerts` raised `judge_degraded: judge chain degraded: primary 'nvidia-llama' unavailable — serving from
+fallback 'minimax'` throughout. Healing **kept going** (`/heal/stats`: 8 timeline retirements, revertRate
+**0**) — the brain self-heals via the fallback instead of stopping. **Fail-safe verified live:** the daemon
+logged 1× `judge lane exhausted all providers` (both momentarily failing) → that call produced **no
+mutation** (no `:HealEvent`); every recorded heal was `LLM-confirmed`.
+
+**Phase 2 — recovery** (`[minimax → nvidia-llama]`, primary healthy). minimax served as primary (15/17 ok,
+plus live dedup `merged duplicate into survivor`); `/alerts` `judge_degraded` **cleared** — the chain
+recovered to healthy. No `.env` judge override was persisted (inline env only); zero code changed.
+
+Net, at $0 on free tiers: the chain **distributes** across providers, **degrades gracefully** (never stops
+healing) when the primary is down, **alerts** the operator, **holds the fail-safe** on total outage, and
+**recovers** when the primary returns.
+
 ## What changed (and why it lifts the score)
 
 | Area | Change | Effect |

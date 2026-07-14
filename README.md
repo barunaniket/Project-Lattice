@@ -238,6 +238,17 @@ Environment-driven (`packages/core/src/config.ts`). Common knobs:
 **All-local profile (no rate limits, matches production):** point extraction + embeddings + judge at Ollama —
 `LATTICE_NVIDIA_BASE_URL=http://localhost:11434/v1`, a pulled extraction model, `LATTICE_EMBEDDING_PROVIDER=ollama`.
 
+**$0 validation-run judge chain (heal-eval-gated — see [HEALER_IMPROVEMENTS.md](docs/subsystems/HEALER_IMPROVEMENTS.md)):**
+only models that clear the declared quality floor (zero unsafe confirmations + ≥80% aggregate over heal-eval
+suites B/C/D) belong in `LATTICE_JUDGE_PROVIDERS`. Measured chain — NVIDIA `llama-3.3-70b` (85%, primary) →
+`minimax-m3:cloud` (73%, safe-but-conservative fallback):
+```
+LATTICE_JUDGE_PROVIDERS=[{"name":"nvidia-llama","model":"meta/llama-3.3-70b-instruct","baseUrl":"https://integrate.api.nvidia.com/v1","apiKeyEnv":"NVIDIA_API_KEY","minIntervalMs":1600},{"name":"minimax","model":"minimax-m3:cloud","baseUrl":"http://localhost:11434/v1","apiKeyEnv":"OLLAMA_API_KEY","minIntervalMs":350}]
+```
+Gemini Flash is **excluded** — its free tier here is **20 requests/day**, far too low to serve the judge lane
+(capacity, not quality). **Same-account caveat:** don't share one NVIDIA account between the extraction lane and
+an NVIDIA judge — the account-level throttle then couples both lanes (measured); assign different accounts.
+
 ---
 
 ## Project structure
