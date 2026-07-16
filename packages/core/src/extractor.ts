@@ -62,7 +62,7 @@ export type GraphFragment = z.infer<typeof GraphFragmentSchema>;
 // then sanitizeFragment drops anything outside core+periphery — recording each drop as ontology
 // evidence — before the strict schema validates. (Previously ONE unknown type failed the whole
 // fragment parse: every other fact in the document was lost and the sighting was invisible.)
-const RawFragmentSchema = z.object({
+export const RawFragmentSchema = z.object({
   document_date: z
     .string()
     .default(() => new Date().toISOString().split("T")[0]),

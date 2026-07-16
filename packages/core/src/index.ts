@@ -69,6 +69,9 @@ export {
   edgeKey,
 } from "./database.js";
 
+export { commitSenderAnchors, senderLabel } from "./ingest-anchors.js";
+export type { SenderAnchor } from "./ingest-anchors.js";
+
 export {
   selectRelevantEntities,
   normalizeForLink,

@@ -159,7 +159,7 @@ npm run demo                                       # drop 2 sample dated docs in
 npm run backfill -- ./company-export               # bulk-ingest a folder of files (the "bootstrap" path)
 npm run connect:slack  -- ./slack-export           # import a Slack export (comms)
 npm run connect:notion -- ./notion-export          # import a Notion markdown export (docs)
-npm run connect:email  -- ./mail.mbox              # import .eml files / an .mbox archive (comms)
+npm run connect:email  -- ./mail.mbox              # import .eml files / an .mbox archive (comms); mints a Person identity anchor per unique sender From: (Tier-1 cross-source join)
 npm run connect:structured -- ./owners.csv ./owners.map.json   # map a CSV/JSON straight into the graph — NO LLM (class 2, authority 1.0);
                                                    #   mapping `refs` declare identity anchors (email/employee_id/crm_id…) so the
                                                    #   same real person unifies across CRM/HRIS exports (entity resolution fires)
