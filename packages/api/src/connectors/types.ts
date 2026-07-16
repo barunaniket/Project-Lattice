@@ -23,6 +23,8 @@ export interface ImportResult {
   docs: number;
   skipped: number;
   errors: number;
+  /** Distinct sender identity anchors minted at the door (§4.2) — Person nodes with an `email:` anchor. */
+  anchoredSenders?: number;
 }
 
 export interface Connector {
