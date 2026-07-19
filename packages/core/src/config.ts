@@ -47,6 +47,9 @@ export interface JudgeProviderSpec {
   minIntervalMs?: number;
   /** Reasoning-off mechanism: `false` sends `chat_template_kwargs.thinking=false` (kimi-style); omit for none. */
   thinking?: boolean;
+  /** `max_tokens` ceiling for THIS provider — reasoning models burn budget thinking before emitting the
+   *  verdict, so a bigger ceiling avoids an empty-content completion. Overrides the call's max_tokens. */
+  maxTokens?: number;
 }
 
 /**
@@ -71,6 +74,7 @@ function parseJudgeProviders(): JudgeProviderSpec[] {
         apiKeyEnv: p.apiKeyEnv as string,
         minIntervalMs: typeof p.minIntervalMs === "number" ? p.minIntervalMs : undefined,
         thinking: typeof p.thinking === "boolean" ? p.thinking : undefined,
+        maxTokens: typeof p.maxTokens === "number" ? p.maxTokens : undefined,
       }));
   } catch {
     return [];
@@ -145,6 +149,10 @@ const base = {
   llmMaxRetries: envInt("LATTICE_LLM_MAX_RETRIES", 4),
   llmTimeoutMs: envInt("LATTICE_LLM_TIMEOUT_MS", 60_000),
   llmBackoffBaseMs: envInt("LATTICE_LLM_BACKOFF_BASE_MS", 1_000),
+  // Retry cap for an EMPTY-CONTENT judge completion specifically (distinct from a transport error). An
+  // empty completion is not a transport failure — retrying the same provider rarely helps and burns quota
+  // (a reasoning model returning content:"" repeats it), so cap it low and fail over sooner. 1 = one retry.
+  judgeEmptyMaxRetries: envInt("LATTICE_JUDGE_EMPTY_MAX_RETRIES", 1),
   // Global minimum spacing between two requests, used as the per-lane DEFAULT below. Historically this
   // was ONE shared chain across all lanes, so a free judge/embedding call queued behind the
   // rate-limited extraction lane (verified: froze the soak twice). The throttle is now split into three
