@@ -226,7 +226,8 @@ Environment-driven (`packages/core/src/config.ts`). Common knobs:
 | Variable | Default | What it does |
 |---|---|---|
 | `LATTICE_BOLT_URL` / `LATTICE_QDRANT_URL` | local | Memgraph / Qdrant connections |
-| `LATTICE_EXTRACTION_MODEL` | `moonshotai/kimi-k2.6` | extraction lane model |
+| `LATTICE_EXTRACTION_MODEL` | `moonshotai/kimi-k2.6` | extraction lane model — **probe with one real inference call before a run**: free-tier catalogs churn, and a *listed* model can still 404 on inference (kimi vanished mid-shakedown; `z-ai/glm-5.2` measured ~2s/extraction as a strong swap) |
+| `LATTICE_EXTRACTION_THINKING_KWARGS` | `{"thinking":false}` | the reasoning-off kwarg **shape** for the extraction model (kimi-style default; GLM-series: `{"enable_thinking":false,"clear_thinking":true}`) — model quirks are config, not code |
 | `LATTICE_NVIDIA_BASE_URL` | NVIDIA | extraction endpoint (point at Ollama to run local) |
 | `LATTICE_JUDGE_MODEL` / `LATTICE_JUDGE_BASE_URL` | `minimax-m3:cloud` / Ollama | judge lane (dedup/supersession/importance/answer) |
 | `LATTICE_JUDGE_PROVIDERS` | *(unset)* | ordered JSON failover chain for the judge lane, e.g. `[{"name":"minimax","model":"minimax-m3:cloud","baseUrl":"…","apiKeyEnv":"OLLAMA_API_KEY"},{"name":"gemini","model":"gemini-2.0-flash","baseUrl":"…","apiKeyEnv":"GEMINI_API_KEY","minIntervalMs":1000}]`. Tried in order; all exhausted ⇒ fail-safe throw. Unset = single provider. Keys read from `apiKeyEnv` (never in `/config`); only heal-eval-validated models belong here |
@@ -299,7 +300,12 @@ and CI. **Newest: deterministic cross-source entity resolution v1** — whitelis
 (email/employee_id/crm_id…) resolve records to one canonical node *pre-commit* via a unique `:ExternalRef`
 index; the structured adapter attaches anchors from its mapping, so a CRM export and an HRIS export unify the
 same real people. (Judge-gated weak-signal resolution + the human-defer queue are the next slice — see
-[RUDOLFO_CEZE.md](docs/architecture/RUDOLFO_CEZE.md) §3.4.)
+[RUDOLFO_CEZE.md](docs/architecture/RUDOLFO_CEZE.md) §3.4.) **A first multi-source shakedown has now run
+end-to-end** (2026-07-19: 199 real Enron emails + an employee CSV, $0, unattended — see
+[VALIDATION_RUN_2.md](docs/roadmap/VALIDATION_RUN_2.md) §8): cross-source identity fusion worked (one
+canonical person holding CSV + email facts, spouse correctly kept distinct), 97 audited heals converged,
+zero hallucinations, and the judge failover chain survived a real provider outage — while also surfacing
+the next fixes (reasoning-model output parsing on the judge lane, Tier-3 queue tuning, free-tier model churn).
 
 **Not yet built:** live OAuth/IMAP connectors; SSO / DLP / full multi-tenant permissions; the licensing +
 tamper-protection guardian; multi-user local LLM serving; GNN augmentation; and most of the next-gen cognitive

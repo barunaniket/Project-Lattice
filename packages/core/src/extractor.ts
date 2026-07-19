@@ -338,7 +338,7 @@ function buildParams(systemPrompt: string, jsonSchema: object, unstructuredText:
     max_tokens: config.extractionMaxTokens,
     response_format: { type: "json_object", schema: jsonSchema },
     stream,
-    ...(config.extractionThinking ? {} : { chat_template_kwargs: { thinking: false } }),
+    ...(config.extractionThinking ? {} : { chat_template_kwargs: config.extractionThinkingKwargs }),
   };
 }
 

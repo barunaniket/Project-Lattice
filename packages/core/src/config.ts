@@ -97,6 +97,19 @@ const base = {
   // Disable the model's chain-of-thought ("thinking") for structured extraction — much faster, no
   // quality loss on this task. Sent as chat_template_kwargs.thinking (kimi-k2.6 format). false = off.
   extractionThinking: envBool("LATTICE_EXTRACTION_THINKING", false),
+  // The reasoning-off kwarg SHAPE for the extraction model (lane abstraction, Rudolfo §4.5: a model's
+  // quirks are config, not code). Default is the kimi-style `{"thinking":false}`; GLM-series models
+  // need `{"enable_thinking":false,"clear_thinking":true}` instead. Only sent when
+  // LATTICE_EXTRACTION_THINKING=false (the default); invalid JSON falls back to the kimi default.
+  extractionThinkingKwargs: ((): Record<string, unknown> => {
+    const fallback = { thinking: false };
+    try {
+      const v: unknown = JSON.parse(envStr("LATTICE_EXTRACTION_THINKING_KWARGS", '{"thinking":false}'));
+      return v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : fallback;
+    } catch {
+      return fallback;
+    }
+  })(),
   // Output token ceiling. Higher than before because a batch of messages yields a bigger graph.
   extractionMaxTokens: envInt("LATTICE_EXTRACTION_MAX_TOKENS", 16384),
   // Self-consistency: number of independent extraction samples per document/batch. Nodes/edges are

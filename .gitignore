@@ -30,3 +30,6 @@ Thumbs.db
 # agent runtime artifacts
 packages/agents/.agent-tmp/
 agent-output/
+
+# Graph backups (JSON dumps of live data) — never in git
+backups/
