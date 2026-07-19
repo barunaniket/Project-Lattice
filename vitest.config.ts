@@ -36,6 +36,10 @@ export default defineConfig({
       // Make the (unreachable) LLM judge fail fast so fail-safe tests don't wait on backoff.
       LATTICE_LLM_MAX_RETRIES: "0",
       LATTICE_LLM_TIMEOUT_MS: "4000",
+      // HERMETIC: vitest auto-loads the repo `.env`, so a deployment that persists a judge
+      // failover chain (e.g. the validation-run profile) would leak into the suites that
+      // assert the unset-env default. Empty string ⇒ treated as unset by config.ts.
+      LATTICE_JUDGE_PROVIDERS: "",
     },
   },
 });

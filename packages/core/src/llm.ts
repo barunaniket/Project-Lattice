@@ -526,8 +526,8 @@ export async function reasonComplete(
         temperature: opts.temperature ?? 0.3,
         max_tokens: opts.maxTokens ?? 600,
         stream: false,
-        // Disable kimi's chain-of-thought (same flag the extractor uses) unless explicitly enabled.
-        ...(config.extractionThinking ? {} : { chat_template_kwargs: { thinking: false } }),
+        // Disable the model's chain-of-thought (same configurable kwarg shape the extractor uses).
+        ...(config.extractionThinking ? {} : { chat_template_kwargs: config.extractionThinkingKwargs }),
       } as unknown as Parameters<typeof openai.chat.completions.create>[0])
     );
     const out = (res as { choices: { message?: { content?: string } }[] }).choices[0]?.message?.content?.trim() ?? "";
