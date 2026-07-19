@@ -34,6 +34,7 @@ import { onGraphMutation } from "./events.js";
 import { runCausalAnalysis } from "./healers/causal.js";
 import { runResolvePass } from "./resolve-worker.js";
 import { recoverMentions } from "./mentions.js";
+import { assertJudgeChainValid } from "./llm.js";
 import { config } from "./config.js";
 import { loadRuntimeConfig } from "./runtime-config.js";
 import { createLogger } from "./logger.js";
@@ -46,6 +47,11 @@ export async function startDaemon(): Promise<Scheduler> {
   // place before any store/loop captures them. Only needs the Bolt connection (an envOnly value).
   await loadRuntimeConfig();
   log.info("starting daemon", { ingestIntervalMs: config.ingestIntervalMs, healIntervalMs: config.healIntervalMs });
+
+  // F2: validate the judge failover chain up front — a configured provider whose apiKeyEnv is unset must
+  // fail the boot LOUD (with the provider + var named), not silently shrink the chain and surface only as
+  // a runtime "serving from fallback" degraded alert. No-op when LATTICE_JUDGE_PROVIDERS is unset.
+  assertJudgeChainValid();
 
   await initSchema();
   await ensureCollection(); // RAG vector store (no-op/disabled if Qdrant is down)

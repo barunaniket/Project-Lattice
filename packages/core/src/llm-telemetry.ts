@@ -70,6 +70,8 @@ interface JudgeProviderAcc {
   calls: number;
   errors: number;
   rateLimited: number;
+  /** 200-OK completions with no usable content (reasoning-model wobble) — a quota-burning failure mode. */
+  emptyCompletions: number;
   opMsTotal: number;
   lastOkAt: number;
   consecutiveFailures: number;
@@ -78,7 +80,17 @@ const judgeProviderAcc = new Map<string, JudgeProviderAcc>();
 // The provider that last served a call OK — if it isn't the primary (index 0), the chain is degraded.
 let lastJudgeServed: { name: string; index: number; at: number } = { name: "", index: 0, at: 0 };
 
-const blankProvider = (): JudgeProviderAcc => ({ calls: 0, errors: 0, rateLimited: 0, opMsTotal: 0, lastOkAt: 0, consecutiveFailures: 0 });
+const blankProvider = (): JudgeProviderAcc => ({ calls: 0, errors: 0, rateLimited: 0, emptyCompletions: 0, opMsTotal: 0, lastOkAt: 0, consecutiveFailures: 0 });
+
+/** Record one 200-OK-but-empty-content judge completion for a provider (F1: reasoning-model wobble). */
+export function recordJudgeProviderEmpty(name: string): void {
+  let a = judgeProviderAcc.get(name);
+  if (!a) {
+    a = blankProvider();
+    judgeProviderAcc.set(name, a);
+  }
+  a.emptyCompletions += 1;
+}
 
 /** Record one judge PROVIDER attempt (in addition to the lane-level recordLaneCall). */
 export function recordJudgeProviderCall(name: string, opMs: number, rateLimited: boolean, ok: boolean, index: number): void {
@@ -104,6 +116,7 @@ export interface JudgeProviderStat {
   calls: number;
   errors: number;
   rateLimited: number;
+  emptyCompletions: number;
   avgOpMs: number;
   lastOkAt: number | null;
   consecutiveFailures: number;
@@ -117,6 +130,7 @@ export function judgeProviderStats(): Record<string, JudgeProviderStat> {
       calls: a.calls,
       errors: a.errors,
       rateLimited: a.rateLimited,
+      emptyCompletions: a.emptyCompletions,
       avgOpMs: a.calls ? Math.round(a.opMsTotal / a.calls) : 0,
       lastOkAt: a.lastOkAt || null,
       consecutiveFailures: a.consecutiveFailures,

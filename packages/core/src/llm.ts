@@ -10,7 +10,7 @@
 
 import OpenAI from "openai";
 import { openai } from "./extractor.js";
-import { config } from "./config.js";
+import { config, type JudgeProviderSpec } from "./config.js";
 import { createLogger } from "./logger.js";
 import { sleep, throttle, throttleKey, isRateLimit, withTimeout } from "./throttle.js";
 import {
@@ -18,6 +18,7 @@ import {
   recordLaneCall,
   recordLaneTokens,
   recordJudgeProviderCall,
+  recordJudgeProviderEmpty,
   judgeProviderConsecutiveFailures,
   lastJudgeServedInfo,
 } from "./llm-telemetry.js";
@@ -44,7 +45,37 @@ export interface ResolvedJudgeProvider {
   model: string;
   minIntervalMs: number;
   thinking?: boolean;
+  maxTokens?: number;
   client: JudgeClient;
+}
+
+/**
+ * F2: a configured provider whose `apiKeyEnv` names an UNSET/empty env var used to be silently defaulted
+ * to "not-needed" — a chain shorter/weaker than the operator declared, surfacing only as a runtime
+ * degraded alert. Fail LOUD at build (surfaced at startup by `assertJudgeChainValid`) naming the provider
+ * + the var. Local Ollama needs no real key — set a dummy value (documented in the README).
+ */
+/** Resolve configured provider specs into clients (F2's fail-loud lives here). Exported for tests. */
+export function resolveJudgeProviders(specs: JudgeProviderSpec[]): ResolvedJudgeProvider[] {
+  return specs.map((s) => {
+    const key = process.env[s.apiKeyEnv];
+    if (!key || !key.trim()) {
+      throw new Error(
+        `LATTICE_JUDGE_PROVIDERS: provider '${s.name}' names apiKeyEnv '${s.apiKeyEnv}', but that env var is ` +
+          `unset/empty. Set it before starting the daemon (a dummy value is fine for a local Ollama endpoint).`
+      );
+    }
+    return {
+      name: s.name,
+      model: s.model,
+      minIntervalMs: s.minIntervalMs ?? config.judgeMinIntervalMs,
+      thinking: s.thinking,
+      maxTokens: s.maxTokens,
+      // maxRetries: 0 — runJudgeFailover owns retry + failover; the SDK's hidden retries would muddy it
+      // (same reasoning as the extraction clients). Key read from the env NAME, never persisted.
+      client: new OpenAI({ baseURL: s.baseUrl, apiKey: key, timeout: config.llmTimeoutMs, maxRetries: 0 }),
+    };
+  });
 }
 
 function buildJudgeProviders(): ResolvedJudgeProvider[] {
@@ -53,20 +84,32 @@ function buildJudgeProviders(): ResolvedJudgeProvider[] {
     // Default: exactly today's single judge client (same base URL, model, key resolution, pacing).
     return [{ name: "default", model: config.judgeModel, minIntervalMs: config.judgeMinIntervalMs, client: judgeClient }];
   }
-  return specs.map((s) => ({
-    name: s.name,
-    model: s.model,
-    minIntervalMs: s.minIntervalMs ?? config.judgeMinIntervalMs,
-    thinking: s.thinking,
-    // maxRetries: 0 — runJudgeFailover owns retry + failover; the SDK's hidden retries would muddy it
-    // (same reasoning as the extraction clients). Key read from the env NAME, never persisted.
-    client: new OpenAI({
-      baseURL: s.baseUrl,
-      apiKey: process.env[s.apiKeyEnv] || "not-needed",
-      timeout: config.llmTimeoutMs,
-      maxRetries: 0,
-    }),
-  }));
+  return resolveJudgeProviders(specs);
+}
+
+/**
+ * F1: the usable completion text. Reasoning models (minimax-m3:cloud via Ollama's OpenAI-compat endpoint,
+ * measured) return `message.content: ""` under load with the actual text — verdict JSON included — in
+ * `message.reasoning` / `reasoning_content`. Prefer content; fall back to the reasoning field so a real
+ * verdict is recovered instead of being lost to a fail-safe. Only ever RECOVERS a verdict, never invents.
+ */
+export function completionText(res: any): string {
+  const msg = res?.choices?.[0]?.message ?? {};
+  const content = typeof msg.content === "string" ? msg.content.trim() : "";
+  if (content) return content;
+  const reasoning =
+    typeof msg.reasoning === "string" ? msg.reasoning : typeof msg.reasoning_content === "string" ? msg.reasoning_content : "";
+  return (reasoning ?? "").trim();
+}
+
+/** A 200-OK completion with no usable text (after the reasoning fallback) — retried far LESS than a
+ *  transport error, since retrying the same provider rarely helps and burns quota (F1 retry economics). */
+class EmptyCompletionError extends Error {}
+
+/** Validate the configured judge chain (triggers F2's fail-loud). Called at daemon startup so a
+ *  misconfigured provider crashes the boot with a clear error, not a silent degraded chain at runtime. */
+export function assertJudgeChainValid(): void {
+  judgeProviders();
 }
 
 let _judgeProviders: ResolvedJudgeProvider[] | null = null;
@@ -276,7 +319,14 @@ export function classifyDecision(decision: string, positive: string, negative: s
  * try/catch fails safe there.)
  */
 export function parseVerdict(raw: string, positive: string, negative: string): JudgeVerdict {
-  const text = (raw ?? "").trim();
+  // Robust to reasoning models (matches extractor.ts): drop any chain-of-thought before the verdict and
+  // code fences — a reasoning judge's text (esp. minimax's `reasoning` field) typically ENDS with the
+  // verdict JSON, so keep the tail after the last </think>. The keyword fallback below still catches
+  // a MATCH/DISTINCT that isn't clean JSON, and an ambiguous/absent verdict still fails safe.
+  let s = raw ?? "";
+  const lastThink = s.lastIndexOf("</think>");
+  if (lastThink !== -1) s = s.slice(lastThink + "</think>".length);
+  const text = s.replace(/```json|```/g, "").trim();
   const jsonMatch = text.match(/\{[\s\S]*\}/);
   if (jsonMatch) {
     try {
@@ -311,6 +361,9 @@ export interface JudgeCallOpts {
   maxRetries: number;
   backoffBaseMs: number;
   timeoutMs: number;
+  /** Retry cap for an EMPTY-content completion (F1 retry economics) — far lower than maxRetries.
+   *  Optional so existing callers/tests are unchanged; defaults to `maxRetries` when unset. */
+  emptyMaxRetries?: number;
 }
 
 /**
@@ -340,24 +393,37 @@ export async function runJudgeFailover(
         tCall = Date.now();
         waited = tCall - tQueue;
         const res = await withTimeout(
-          p.client.chat.completions.create({ ...body, model: p.model, ...thinkingKwargs(p) }),
+          p.client.chat.completions.create({
+            ...body,
+            model: p.model,
+            ...thinkingKwargs(p),
+            // Per-provider token headroom (F1): reasoning models burn budget before emitting the verdict.
+            ...(p.maxTokens ? { max_tokens: p.maxTokens } : {}),
+          }),
           opts.timeoutMs,
           label
         );
-        if (validate && !validate(res)) throw new Error("empty/invalid judge completion");
+        if (validate && !validate(res)) throw new EmptyCompletionError("empty/invalid judge completion");
         recordLaneCall("judge", Date.now() - tCall, waited, false, true);
         recordJudgeProviderCall(p.name, Date.now() - tCall, false, true, pi);
         return res;
       } catch (err) {
+        const empty = err instanceof EmptyCompletionError;
         recordLaneCall("judge", tCall ? Date.now() - tCall : 0, waited, isRateLimit(err), false);
         recordJudgeProviderCall(p.name, tCall ? Date.now() - tCall : 0, isRateLimit(err), false, pi);
+        if (empty) recordJudgeProviderEmpty(p.name);
         lastErr = err;
-        if (attempt < opts.maxRetries) {
+        // F1 retry economics: an empty completion isn't a transport failure — cap its retries low and
+        // fail over sooner (retrying the same provider rarely fills content, it just burns quota).
+        const cap = empty ? opts.emptyMaxRetries ?? opts.maxRetries : opts.maxRetries;
+        if (attempt < cap) {
           // Rate-limit errors get extra backoff so we stop hammering a throttled endpoint.
           const delay = opts.backoffBaseMs * 2 ** attempt * (isRateLimit(err) ? 3 : 1);
-          log.warn("judge call failed, retrying", { label, provider: p.name, attempt, delay, err: (err as Error).message });
+          log.warn("judge call failed, retrying", { label, provider: p.name, attempt, delay, empty, err: (err as Error).message });
           if (delay > 0) await sleep(delay);
+          continue;
         }
+        break; // this provider is exhausted for this failure type — fail over to the next (or throw)
       }
     }
     if (pi < providers.length - 1) {
@@ -374,7 +440,12 @@ async function judgeCompletion(label: string, body: Record<string, unknown>, val
     judgeProviders(),
     label,
     body,
-    { maxRetries: config.llmMaxRetries, backoffBaseMs: config.llmBackoffBaseMs, timeoutMs: config.llmTimeoutMs },
+    {
+      maxRetries: config.llmMaxRetries,
+      backoffBaseMs: config.llmBackoffBaseMs,
+      timeoutMs: config.llmTimeoutMs,
+      emptyMaxRetries: config.judgeEmptyMaxRetries,
+    },
     validate
   );
 }
@@ -411,7 +482,7 @@ async function callJudge(
     temperature: 0.1,
     stream: false,
   });
-  return parseVerdict(res.choices[0]?.message?.content ?? "", positive, negative);
+  return parseVerdict(completionText(res), positive, negative);
 }
 
 /**
@@ -494,9 +565,9 @@ export async function chatComplete(
         max_tokens: opts.maxTokens ?? 512,
         stream: false,
       },
-      (r) => !!r.choices[0]?.message?.content?.trim()
+      (r) => !!completionText(r) // empty ONLY if neither content nor reasoning has usable text
     );
-    const out = res.choices[0]?.message?.content?.trim() ?? "";
+    const out = completionText(res);
     recordLaneTokens("judge", system.length + user.length + out.length);
     return out;
   } catch (err) {
@@ -607,7 +678,7 @@ export async function judgeImportance(text: string): Promise<boolean> {
     temperature: 0.1,
     stream: false,
   });
-  const decision = res.choices[0]?.message?.content?.trim().toUpperCase() ?? "";
+  const decision = completionText(res).toUpperCase();
   return decision.includes("YES") && !decision.includes("NO");
 }
 
@@ -633,7 +704,7 @@ export async function judgeChunkHasFact(text: string): Promise<boolean> {
     temperature: 0.1,
     stream: false,
   });
-  const decision = res.choices[0]?.message?.content?.trim().toUpperCase() ?? "";
+  const decision = completionText(res).toUpperCase();
   return decision.includes("YES") && !decision.includes("NO");
 }
 
